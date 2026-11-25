@@ -60,7 +60,7 @@ impl Binding for CanvasEdit {
         CanvasEditInput {
             workspace_id: workspace_id.unwrap_or_default(),
             document_id: text(arguments.get("documentId")).unwrap_or_default(),
-            ops: ops.map(|ops| ops.iter().filter_map(op_of).collect()).unwrap_or_default(),
+            ops: ops.map(|ops| ops.iter().map(op_of).collect()).unwrap_or_default(),
             mode: match arguments.get("mode").and_then(Value::as_str) {
                 Some("apply") => Some(CanvasEditMode::Apply),
                 Some(_) => Some(CanvasEditMode::Propose),
@@ -188,8 +188,9 @@ fn drawn<End>(element: &Value, end: impl Fn(&Value) -> Option<End>) -> Drawn<Opt
 }
 
 /// A draft, whose ends the grammar has held to be there.
-fn whole<End>(drawn: Drawn<Option<End>>) -> Option<Drawn<End>> {
-    Some(Drawn { id: drawn.id, from: drawn.from?, to: drawn.to?, dressing: drawn.dressing })
+fn whole<End: Default>(drawn: Drawn<Option<End>>) -> Drawn<End> {
+    let (from, to) = (drawn.from.unwrap_or_default(), drawn.to.unwrap_or_default());
+    Drawn { id: drawn.id, from, to, dressing: drawn.dressing }
 }
 
 fn edge_end(value: &Value) -> Option<whiteboard_model::spatial::EdgeEnd> {
@@ -200,39 +201,41 @@ fn line_end(value: &Value) -> Option<whiteboard_model::spatial::LineEnd> {
     line_end_of(&plain(value))
 }
 
-/// An op [`grammar::admits`], read into the operation's.
-fn op_of(op: &Value) -> Option<CanvasOp> {
-    let member = |name: &str| op.get(name);
-    let locked = || member("locked").and_then(Value::as_bool).unwrap_or(false);
-    let id = || text(member("id")).unwrap_or_default();
-    Some(match member("op")?.as_str()? {
+/// An op [`grammar::admits`], read into the operation's: every member the
+/// grammar holds to be there is read as given.
+fn op_of(op: &Value) -> CanvasOp {
+    let member = |name: &str| op.get(name).unwrap_or(&Value::Null);
+    let locked = || member("locked").as_bool().unwrap_or(false);
+    let id = || text(Some(member("id"))).unwrap_or_default();
+    match member("op").as_str().unwrap_or_default() {
         "node.add" => {
-            CanvasOp::NodeAdd { node: draft(member("node")?), within: text(member("within")) }
+            CanvasOp::NodeAdd { node: draft(member("node")), within: text(op.get("within")) }
         }
         "node.patch" => {
-            CanvasOp::NodePatch { target: target(op), patch: node_patch(member("patch")?) }
+            CanvasOp::NodePatch { target: target(op), patch: node_patch(member("patch")) }
         }
         "node.splice" => CanvasOp::NodeSplice {
             id: id(),
-            start_line: number(member("startLine"))?,
-            end_line: number(member("endLine"))?,
-            replacement: text(member("replacement"))?,
+            start_line: member("startLine").as_f64().unwrap_or_default(),
+            end_line: member("endLine").as_f64().unwrap_or_default(),
+            replacement: text(Some(member("replacement"))).unwrap_or_default(),
         },
         "node.remove" => CanvasOp::NodeRemove(target(op)),
-        "edge.add" => CanvasOp::EdgeAdd(whole(drawn(member("edge")?, edge_end))?),
-        "edge.patch" => CanvasOp::EdgePatch { id: id(), patch: drawn(member("patch")?, edge_end) },
+        "edge.add" => CanvasOp::EdgeAdd(whole(drawn(member("edge"), edge_end))),
+        "edge.patch" => CanvasOp::EdgePatch { id: id(), patch: drawn(member("patch"), edge_end) },
         "edge.remove" => CanvasOp::EdgeRemove(target(op)),
-        "line.add" => CanvasOp::LineAdd(whole(drawn(member("line")?, line_end))?),
-        "line.patch" => CanvasOp::LinePatch { id: id(), patch: drawn(member("patch")?, line_end) },
+        "line.add" => CanvasOp::LineAdd(whole(drawn(member("line"), line_end))),
+        "line.patch" => CanvasOp::LinePatch { id: id(), patch: drawn(member("patch"), line_end) },
         "line.remove" => CanvasOp::LineRemove(id()),
         "node.lock" => CanvasOp::NodeLock { target: target(op), locked: locked() },
         "edge.lock" => CanvasOp::EdgeLock { target: target(op), locked: locked() },
         "tidy" => CanvasOp::Tidy {
-            scope: member("scope")
+            scope: op
+                .get("scope")
                 .and_then(Value::as_array)
                 .map(|scope| scope.iter().filter_map(Value::as_str).map(str::to_owned).collect()),
-            within: text(member("within")),
+            within: text(op.get("within")),
         },
         _ => CanvasOp::RegionSet,
-    })
+    }
 }

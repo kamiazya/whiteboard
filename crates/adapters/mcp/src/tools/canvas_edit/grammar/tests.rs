@@ -214,6 +214,7 @@ fn a_line_ends_on_a_node_or_at_a_point() {
         end(json!({ "kind": "node", "node": "a", "point": { "x": 1, "y": 2 } })),
         end(json!({ "kind": "edge", "node": "a" })),
         end(json!({ "node": "a" })),
+        end(json!("a")),
         with(&line, "line", Some(json!([]))),
         with(&patch, "id", Some(json!(""))),
         with(&remove, "id", None),
