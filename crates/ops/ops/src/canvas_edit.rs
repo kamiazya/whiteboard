@@ -231,8 +231,10 @@ pub enum CanvasEditPending {
     Placement,
     /// A write the content sync declines: more than one root changed.
     Declined,
-    /// An answer spelling facets in an order only npm loro's hash map knows.
-    StoredOrder,
+    /// What the snapshot of the board after the batch leaves pending: facets
+    /// in an order only npm loro's hash map knows, or a text cut inside a
+    /// surrogate pair.
+    Snapshot(SnapshotPending),
     /// A read or a write this crate's reading of the engine does not hold.
     Undecided,
 }
@@ -392,10 +394,7 @@ async fn edit<P: Ports>(ports: &P, input: &CanvasEditInput) -> Result<CanvasEdit
     let after = board.canvas(&loaded.canvas);
     refuse_invalid(&after, input.ops.len())?;
     let snapshot = project_canvas(&input.document_id, &after, &board.node_locks, &board.edge_locks)
-        .map_err(|pending| match pending {
-            SnapshotPending::StoredOrder => Halt::Pending(CanvasEditPending::StoredOrder),
-            _ => UNDECIDED,
-        })?;
+        .map_err(|pending| Halt::Pending(CanvasEditPending::Snapshot(pending)))?;
     let writes = save::writes(&loaded.canvas, &after, &board, loaded.kinded);
     let located = save::Located { workspace_id: ws, id: &input.document_id, path: &entry.path };
     save::store(ports, &record, located, &writes).await?;

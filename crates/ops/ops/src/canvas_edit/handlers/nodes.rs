@@ -25,20 +25,17 @@ fn published_kind(node: &SpatialNode) -> &'static str {
     }
 }
 
-/// `draftSize`: a group keeps the flat default rather than the board's
-/// width; a text node's height is measured, which is pending here.
-fn draft_size(board: &Board, draft: &NodeDraft) -> Result<(f64, f64), Stop> {
+/// `draftSize` for a node that is not text: a group keeps the flat default
+/// rather than the board's width.
+fn draft_size(board: &Board, draft: &NodeDraft) -> (f64, f64) {
     let group = matches!(draft.kind, DraftKind::Group { .. });
     let (fallback_width, fallback_height) = if group { (400.0, 300.0) } else { (260.0, 120.0) };
     let prevailing = if group { None } else { board.prevailing };
     let width = draft.width.or(prevailing).unwrap_or(fallback_width);
-    if matches!(draft.kind, DraftKind::Text(_)) {
-        return Err(MEASURED);
-    }
-    Ok((width, draft.height.unwrap_or(fallback_height)))
+    (width, draft.height.unwrap_or(fallback_height))
 }
 
-/// The model node a draft becomes.
+/// The model node a draft that is not text becomes.
 fn node_of(draft: &NodeDraft, id: String, at: (f64, f64), size: (f64, f64)) -> SpatialNode {
     let mut node = SpatialNode {
         id,
@@ -50,13 +47,7 @@ fn node_of(draft: &NodeDraft, id: String, at: (f64, f64), size: (f64, f64)) -> S
         ..SpatialNode::default()
     };
     match &draft.kind {
-        DraftKind::Text(text) => {
-            node.resource = Some(NodeResource {
-                mime_type: TEXT_MIME.to_owned(),
-                content: Some(text.clone()),
-                ..NodeResource::default()
-            });
-        }
+        DraftKind::Text(_) => {}
         DraftKind::File { file, subpath } => {
             node.resource = Some(NodeResource {
                 mime_type: FILE_MIME.to_owned(),
@@ -85,7 +76,12 @@ pub(super) fn add(board: &mut Board, draft: &NodeDraft, within: Option<&str>) ->
         )
         .into());
     }
-    let (width, height) = draft_size(board, draft)?;
+    // A text node's height is measured, which is pending here; so is a
+    // placement inside a group.
+    if matches!(draft.kind, DraftKind::Text(_)) {
+        return Err(MEASURED);
+    }
+    let (width, height) = draft_size(board, draft);
     if within.is_some() {
         return Err(Stop::Pending(CanvasEditPending::Placement));
     }

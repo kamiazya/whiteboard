@@ -104,6 +104,13 @@ fn the_edge_and_line_ceiling_counts_both_against_the_board_as_loaded() {
         let grown = board.refuse_growth(&loaded, 0, "line.add");
         assert_eq!(grown.is_err(), refused, "{edges} edges and {lines} lines loaded");
     }
+    let past = SpatialCanvas {
+        edges: vec![whiteboard_model::spatial::CanvasEdge::default(); 1001],
+        lines: Some((0..1000).map(ink).collect()),
+        ..SpatialCanvas::default()
+    };
+    let board = Board::new(&past, &[], &[]);
+    assert_eq!(board.refuse_growth(&past, 0, "edge.lock"), Ok(()), "a board no larger");
 }
 
 #[test]
@@ -123,6 +130,7 @@ fn a_splice_may_grow_a_text_to_its_limit_and_shrink_one_past_it() {
     let past = apply(&mut board, &splice("short", "y".repeat(8193)), 1).expect_err("past");
     assert!(refusal(&past).contains("8192-character limit"), "{}", refusal(&past));
     assert_eq!(apply(&mut board, &splice("long", "z".repeat(8500)), 2), Ok(()));
+    assert_eq!(apply(&mut board, &splice("long", "y".repeat(8500)), 2), Ok(()), "no longer");
     let longer = apply(&mut board, &splice("long", "z".repeat(8501)), 3).expect_err("grows");
     assert!(refusal(&longer).contains("8192-character limit"), "{}", refusal(&longer));
 }

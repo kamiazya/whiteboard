@@ -57,8 +57,10 @@ impl Cursor {
 /// `contentBottomLeft`: the left of everything, a gutter below its bottom;
 /// the origin for an empty board.
 fn bottom_left(nodes: &[SpatialNode]) -> (f64, f64) {
-    let Some(first) = nodes.first() else { return (0.0, 0.0) };
-    let (mut left, mut bottom) = (first.x, first.y + first.height);
+    if nodes.is_empty() {
+        return (0.0, 0.0);
+    }
+    let (mut left, mut bottom) = (f64::INFINITY, f64::NEG_INFINITY);
     for node in nodes {
         left = left.min(node.x);
         bottom = bottom.max(node.y + node.height);
@@ -81,7 +83,10 @@ fn prevailing_width(nodes: &[SpatialNode]) -> Option<f64> {
     }
     let mut best: Option<(f64, usize)> = None;
     for (width, count) in counts {
-        let wins = best.is_none_or(|(held, most)| count > most || (count == most && width > held));
+        // The widths are distinct, so a count and a width order them wholly.
+        let wins = best.is_none_or(|(held, most)| {
+            (count, width).partial_cmp(&(most, held)) == Some(Ordering::Greater)
+        });
         if wins {
             best = Some((width, count));
         }
