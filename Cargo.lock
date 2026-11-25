@@ -1858,6 +1858,7 @@ dependencies = [
  "serde_json",
  "wasm-bindgen-test",
  "whiteboard-api-contracts",
+ "whiteboard-canvas-render",
  "whiteboard-codec",
  "whiteboard-crdt",
  "whiteboard-facet-engine",

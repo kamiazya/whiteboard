@@ -705,6 +705,14 @@ export const ThreadEditOpRefused = (opIndex: number, op: string, detail: string)
   `ops[${opIndex}] (${op}) could not be applied: ${detail}. Nothing was written.`
 
 /**
+ * One op of a `wb_canvas_edit` batch that cannot be applied to the canvas as it stands, or the
+ * canvas the batch would leave (op `batch`); the batch is refused whole, so nothing of it was
+ * written.
+ */
+export const CanvasEditOpRefused = (opIndex: number, op: string, detail: string) =>
+  `ops[${opIndex}] (${op}) could not be applied: ${detail}. Nothing was written.`
+
+/**
  * A `document.move` op naming neither a path to move the document to nor a name to rename it
  * to.
  */

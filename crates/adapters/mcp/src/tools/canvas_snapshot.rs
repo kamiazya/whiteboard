@@ -49,7 +49,7 @@ impl Binding for CanvasSnapshot {
 }
 
 /// The snapshot in the order the TypeScript builds it.
-fn snapshot_json(snapshot: &CanvasSnapshotOutput) -> Json {
+pub(super) fn snapshot_json(snapshot: &CanvasSnapshotOutput) -> Json {
     let count = |n: usize| Json::Number(f64::from(u32::try_from(n).unwrap_or(u32::MAX)));
     Json::Object(vec![
         ("documentId", Json::Text(snapshot.document_id.clone())),

@@ -67,6 +67,7 @@ pub mod code {
     pub const PASSAGE_NOT_APPLICABLE: &str = "passage_not_applicable";
     pub const OPEN_CHANGES_CEILING: &str = "open_changes_ceiling";
     pub const THREAD_EDIT_OP_REFUSED: &str = "thread_edit_op_refused";
+    pub const CANVAS_EDIT_OP_REFUSED: &str = "canvas_edit_op_refused";
     pub const DOCUMENT_MOVE_NEEDS_TARGET: &str = "document_move_needs_target";
     pub const WORKSPACE_EDIT_OP_REFUSED: &str = "workspace_edit_op_refused";
     pub const NOT_A_SPATIAL_DOCUMENT: &str = "not_a_spatial_document";
@@ -139,6 +140,7 @@ pub const CODES: &[&str] = &[
     code::PASSAGE_NOT_APPLICABLE,
     code::OPEN_CHANGES_CEILING,
     code::THREAD_EDIT_OP_REFUSED,
+    code::CANVAS_EDIT_OP_REFUSED,
     code::DOCUMENT_MOVE_NEEDS_TARGET,
     code::WORKSPACE_EDIT_OP_REFUSED,
     code::NOT_A_SPATIAL_DOCUMENT,

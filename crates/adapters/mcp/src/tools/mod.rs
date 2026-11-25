@@ -11,6 +11,7 @@
 //! operation's refusal.
 
 mod body_edit;
+mod canvas_edit;
 mod canvas_snapshot;
 mod document_get;
 mod document_list;
@@ -28,8 +29,8 @@ mod workspace_edit;
 
 use serde_json::{Map, Value, json};
 use whiteboard_ops::{
-    BodyEdit, CanvasSnapshot, DocumentGet, DocumentList, DocumentSearch, FacetList, FacetSet,
-    Operation, Ports, ThreadEdit, VersionList, VersionRestore, VersionSave, ViewportSet,
+    BodyEdit, CanvasEdit, CanvasSnapshot, DocumentGet, DocumentList, DocumentSearch, FacetList,
+    FacetSet, Operation, Ports, ThreadEdit, VersionList, VersionRestore, VersionSave, ViewportSet,
     WorkspaceEdit, with_resolved_workspace,
 };
 
@@ -55,6 +56,7 @@ pub const PENDING_TOOLS: &[&str] = &[
 /// they do is not ported, but a call is judged and answered as far as the
 /// operation answers it, and the rest is `Tool <name> not found`.
 pub const PARTLY_BOUND_TOOLS: &[&str] = &[
+    "wb_canvas_edit",
     "wb_canvas_snapshot",
     "wb_facet_set",
     "wb_thread_edit",
@@ -136,6 +138,7 @@ impl<P: Ports> ToolCatalogue for OpsCatalogue<P> {
             ThreadEdit::NAME => run::<ThreadEdit, P>(&self.ports, arguments).await,
             WorkspaceEdit::NAME => run::<WorkspaceEdit, P>(&self.ports, arguments).await,
             CanvasSnapshot::NAME => run::<CanvasSnapshot, P>(&self.ports, arguments).await,
+            CanvasEdit::NAME => run::<CanvasEdit, P>(&self.ports, arguments).await,
             _ => Err(ToolError::NotFound),
         }
     }

@@ -623,6 +623,12 @@ refusals! {
     ThreadEditOpRefused { detail: String, op: String, op_index: u64 }
         => code::THREAD_EDIT_OP_REFUSED, 400, format!("ops[{op_index}] ({op}) could not be applied: {detail}. Nothing was written.");
     example { detail: "thread \"t1\" is not on this document".to_owned(), op: "thread.resolve".to_owned(), op_index: 1 };
+    /// One op of a `wb_canvas_edit` batch that cannot be applied to the canvas as it stands, or
+    /// the canvas the batch would leave (op `batch`); the batch is refused whole, so nothing of
+    /// it was written.
+    CanvasEditOpRefused { detail: String, op: String, op_index: u64 }
+        => code::CANVAS_EDIT_OP_REFUSED, 400, format!("ops[{op_index}] ({op}) could not be applied: {detail}. Nothing was written.");
+    example { detail: "node \"n1\" is not on the canvas".to_owned(), op: "node.patch".to_owned(), op_index: 0 };
     /// A `document.move` op naming neither a path to move the document to nor a name to rename
     /// it to.
     DocumentMoveNeedsTarget

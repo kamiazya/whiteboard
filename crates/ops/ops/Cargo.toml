@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 whiteboard-api-contracts = { path = "../api-contracts" }
+whiteboard-canvas-render = { path = "../../core/canvas-render" }
 whiteboard-codec = { path = "../../core/codec" }
 whiteboard-crdt = { path = "../../core/crdt" }
 whiteboard-facet-engine = { path = "../../core/facet-engine" }
