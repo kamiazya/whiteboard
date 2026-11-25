@@ -292,3 +292,6 @@ pub(super) fn admits(op: &Value) -> bool {
         _ => false,
     }
 }
+
+#[cfg(test)]
+mod tests;

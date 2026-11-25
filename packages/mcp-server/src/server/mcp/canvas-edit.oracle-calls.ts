@@ -67,6 +67,7 @@ export const boardOpsForTests: Message[] = [
   { op: 'edge.add', edge: { id: 'e2', from: { node: 'm1' }, to: { node: 'm2', end: 'arrow' } } },
   { op: 'edge.add', edge: { id: 'eL', from: { node: 't2' }, to: { node: 'L' } } },
   { op: 'edge.add', edge: { id: 'e3', from: { node: 'f1', side: 'bottom' }, to: { node: 'lk' } } },
+  { op: 'edge.add', edge: { id: 'e5', from: { node: 'm2' }, to: { node: 'f1' } } },
   {
     op: 'line.add',
     line: {
@@ -530,13 +531,13 @@ function edits(ids: Ids, crowded: Ids): Asked[] {
         {
           op: 'line.patch',
           id: 'l9',
-          patch: { label: 'moved', from: { kind: 'point', point: { x: 9, y: 9 } } },
+          patch: { from: { kind: 'point', point: { x: 9, y: 9 } } },
         },
       ]),
     ],
     ['a line removed', board([{ op: 'line.remove', id: 'l9' }])],
-    ['a tidy of the board', board([{ op: 'tidy' }])],
     ['a tidy within a group', board([{ op: 'tidy', within: 'g1' }], { follow: false })],
+    ['a tidy of the board', board([{ op: 'tidy' }])],
     ['a tidy of a board that is tidy', board([{ op: 'tidy' }])],
     ['every edge of a board removed', plain([{ op: 'edge.remove', all: true }])],
     ['a node removed', plain([{ op: 'node.remove', id: 'p3' }])],
