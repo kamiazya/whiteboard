@@ -134,21 +134,30 @@ export function crowdBatchesForTests(): Message[][] {
 
 const at = (ids: Ids, path: string): string => ids[path] ?? ''
 
-/** The calls that refuse, each over a board as the build left it. */
-function refusals(ids: Ids, crowded: Ids): Asked[] {
-  const board = (ops: Message[], more: Message = {}): Message => ({
+/** A batch, applied, on one of the boards `ids` names. */
+const on =
+  (ids: Ids, path: string) =>
+  (ops: Message[], more: Message = {}): Message => ({
     workspaceId: W,
-    documentId: at(ids, 'board'),
+    documentId: at(ids, path),
     mode: 'apply',
     ops,
     ...more,
   })
-  const crowd = (ops: Message[]): Message => ({
+
+/** A batch, applied, on the crowd's board. */
+const crowdOf =
+  (crowded: Ids) =>
+  (ops: Message[]): Message => ({
     workspaceId: C,
     documentId: at(crowded, 'crowded'),
     mode: 'apply',
     ops,
   })
+
+/** The calls that refuse, each over a board as the build left it (1). */
+function refusals1(ids: Ids, _crowded: Ids): Asked[] {
+  const board = on(ids, 'board')
   return [
     ['a node that is not on the board', board([{ op: 'node.patch', id: 'nope', patch: { x: 1 } }])],
     ['a locked node patched', board([{ op: 'node.patch', id: 'L', patch: { x: 1 } }])],
@@ -186,6 +195,13 @@ function refusals(ids: Ids, crowded: Ids): Asked[] {
       'a splice starting past the last line',
       board([{ op: 'node.splice', id: 't1', startLine: 3, endLine: 3, replacement: 'x' }]),
     ],
+  ]
+}
+
+/** The calls that refuse, each over a board as the build left it (2). */
+function refusals2(ids: Ids, _crowded: Ids): Asked[] {
+  const board = on(ids, 'board')
+  return [
     [
       'a splice that grows the text past its limit',
       board([
@@ -218,6 +234,13 @@ function refusals(ids: Ids, crowded: Ids): Asked[] {
     ['an edge removal of no edge', board([{ op: 'edge.remove', id: 'nope' }])],
     ['edges inside an empty group', board([{ op: 'edge.lock', within: 'g2', locked: true }])],
     ['every edge, one of them locked', board([{ op: 'edge.remove', all: true }])],
+  ]
+}
+
+/** The calls that refuse, each over a board as the build left it (3). */
+function refusals3(ids: Ids, _crowded: Ids): Asked[] {
+  const board = on(ids, 'board')
+  return [
     [
       'a line id already taken',
       board([
@@ -257,6 +280,13 @@ function refusals(ids: Ids, crowded: Ids): Asked[] {
       ]),
     ],
     ['a line patch of no line', board([{ op: 'line.patch', id: 'nope', patch: { label: 'x' } }])],
+  ]
+}
+
+/** The calls that refuse, each over a board as the build left it (4). */
+function refusals4(ids: Ids, _crowded: Ids): Asked[] {
+  const board = on(ids, 'board')
+  return [
     [
       'a line moved to no node',
       board([{ op: 'line.patch', id: 'l1', patch: { to: { kind: 'node', node: 'zz' } } }]),
@@ -293,6 +323,14 @@ function refusals(ids: Ids, crowded: Ids): Asked[] {
       { workspaceId: W, documentId: NOTHING, ops: [{ op: 'tidy' }] },
     ],
     ['a markdown document', { workspaceId: W, documentId: at(ids, 'note'), ops: [{ op: 'tidy' }] }],
+  ]
+}
+
+/** The calls that refuse, each over a board as the build left it (5). */
+function refusals5(ids: Ids, crowded: Ids): Asked[] {
+  const board = on(ids, 'board')
+  const crowd = crowdOf(crowded)
+  return [
     [
       'every node of an empty board',
       {
@@ -327,6 +365,13 @@ function refusals(ids: Ids, crowded: Ids): Asked[] {
       'a node past the canvas ceiling',
       crowd([{ op: 'node.add', node: { type: 'group', x: 0, y: 100 } }]),
     ],
+  ]
+}
+
+/** The calls that refuse, each over a board as the build left it (6). */
+function refusals6(_ids: Ids, crowded: Ids): Asked[] {
+  const crowd = crowdOf(crowded)
+  return [
     [
       'a line past the edge and line ceiling',
       crowd([
@@ -346,19 +391,9 @@ function refusals(ids: Ids, crowded: Ids): Asked[] {
   ]
 }
 
-/** The edits, each changing one root of one board, in the order they land. */
-function edits(ids: Ids, crowded: Ids): Asked[] {
-  const on =
-    (path: string) =>
-    (ops: Message[], more: Message = {}): Message => ({
-      workspaceId: W,
-      documentId: at(ids, path),
-      mode: 'apply',
-      ops,
-      ...more,
-    })
-  const board = on('board')
-  const plain = on('plain')
+/** The edits, each changing one root of one board, in the order they land (1). */
+function edits1(ids: Ids, _crowded: Ids): Asked[] {
+  const board = on(ids, 'board')
   return [
     ['a lock', board([{ op: 'node.lock', id: 't1', locked: true }])],
     ['an unlock', board([{ op: 'node.lock', id: 't1', locked: false }])],
@@ -395,6 +430,13 @@ function edits(ids: Ids, crowded: Ids): Asked[] {
     ['a hex colour', board([{ op: 'node.patch', id: 'm1', patch: { color: '#A0b1C2' } }])],
     ['a group relabelled', board([{ op: 'node.patch', id: 'g1', patch: { label: 'Group one' } }])],
     ['every node in a group moved', board([{ op: 'node.patch', within: 'g1', patch: { y: 30 } }])],
+  ]
+}
+
+/** The edits, each changing one root of one board, in the order they land (2). */
+function edits2(ids: Ids, _crowded: Ids): Asked[] {
+  const board = on(ids, 'board')
+  return [
     [
       'two patches of one node',
       board([
@@ -415,6 +457,13 @@ function edits(ids: Ids, crowded: Ids): Asked[] {
       board([{ op: 'node.splice', id: 't1', startLine: 0, endLine: 3, replacement: 'short' }]),
     ],
     ['an empty group removed', board([{ op: 'node.remove', id: 'g2' }])],
+  ]
+}
+
+/** The edits, each changing one root of one board, in the order they land (3). */
+function edits3(ids: Ids, _crowded: Ids): Asked[] {
+  const board = on(ids, 'board')
+  return [
     [
       'a file node where it was asked',
       board([
@@ -450,6 +499,13 @@ function edits(ids: Ids, crowded: Ids): Asked[] {
         { op: 'node.add', node: { type: 'group', width: 50, height: 60 } },
       ]),
     ],
+  ]
+}
+
+/** The edits, each changing one root of one board, in the order they land (4). */
+function edits4(ids: Ids, _crowded: Ids): Asked[] {
+  const board = on(ids, 'board')
+  return [
     [
       'a node placed and then tidied',
       board([
@@ -477,6 +533,13 @@ function edits(ids: Ids, crowded: Ids): Asked[] {
       'an edge given no id',
       board([{ op: 'edge.add', edge: { from: { node: 'f1' }, to: { node: 't2' } } }]),
     ],
+  ]
+}
+
+/** The edits, each changing one root of one board, in the order they land (5). */
+function edits5(ids: Ids, _crowded: Ids): Asked[] {
+  const board = on(ids, 'board')
+  return [
     [
       'an edge patched',
       board([
@@ -513,6 +576,14 @@ function edits(ids: Ids, crowded: Ids): Asked[] {
         },
       ]),
     ],
+  ]
+}
+
+/** The edits, each changing one root of one board, in the order they land (6). */
+function edits6(ids: Ids, _crowded: Ids): Asked[] {
+  const board = on(ids, 'board')
+  const plain = on(ids, 'plain')
+  return [
     [
       'a line given no id',
       board([
@@ -545,8 +616,14 @@ function edits(ids: Ids, crowded: Ids): Asked[] {
     ['a node on an empty board', plain([{ op: 'node.add', node: { type: 'group' } }])],
     [
       'a board that states no kind, claimed',
-      on('unkinded')([{ op: 'node.lock', id: 'u1', locked: false }]),
+      on(ids, 'unkinded')([{ op: 'node.lock', id: 'u1', locked: false }]),
     ],
+  ]
+}
+
+/** The edits, each changing one root of one board, in the order they land (7). */
+function edits7(_ids: Ids, crowded: Ids): Asked[] {
+  return [
     [
       'a lock past the ceiling, the board no larger',
       {
@@ -558,15 +635,9 @@ function edits(ids: Ids, crowded: Ids): Asked[] {
   ]
 }
 
-/** What the Rust ops layer leaves pending, last. */
-function pending(ids: Ids): Asked[] {
-  const board = (ops: Message[], more: Message = {}): Message => ({
-    workspaceId: W,
-    documentId: at(ids, 'board'),
-    mode: 'apply',
-    ops,
-    ...more,
-  })
+/** What the Rust ops layer leaves pending, last (1). */
+function pending1(ids: Ids, _crowded: Ids): Asked[] {
+  const board = on(ids, 'board')
   return [
     ['a stencil', board([{ op: 'node.patch', id: 'f1', patch: {}, stencil: 'visual.datastore' }])],
     [
@@ -607,6 +678,13 @@ function pending(ids: Ids): Asked[] {
       board([{ op: 'node.add', node: { type: 'file', file: 'in.md' }, within: 'g1' }]),
     ],
     ['a region set', board([{ op: 'region.set', within: 'g1', nodes: ['m1'] }])],
+  ]
+}
+
+/** What the Rust ops layer leaves pending, last (2). */
+function pending2(ids: Ids, _crowded: Ids): Asked[] {
+  const board = on(ids, 'board')
+  return [
     [
       'a proposal by default',
       {
@@ -649,5 +727,21 @@ function pending(ids: Ids): Asked[] {
 export function calls(record: Message): Asked[] {
   const ids = record.ids as Ids
   const crowded = record.crowded as Ids
-  return [...refusals(ids, crowded), ...edits(ids, crowded), ...pending(ids)]
+  return [
+    ...refusals1(ids, crowded),
+    ...refusals2(ids, crowded),
+    ...refusals3(ids, crowded),
+    ...refusals4(ids, crowded),
+    ...refusals5(ids, crowded),
+    ...refusals6(ids, crowded),
+    ...edits1(ids, crowded),
+    ...edits2(ids, crowded),
+    ...edits3(ids, crowded),
+    ...edits4(ids, crowded),
+    ...edits5(ids, crowded),
+    ...edits6(ids, crowded),
+    ...edits7(ids, crowded),
+    ...pending1(ids, crowded),
+    ...pending2(ids, crowded),
+  ]
 }

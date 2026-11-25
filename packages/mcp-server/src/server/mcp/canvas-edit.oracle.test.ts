@@ -210,17 +210,8 @@ async function buildCrowd(call: Call): Promise<Record<string, string>> {
   return crowded
 }
 
-async function buildRecord(): Promise<Message> {
-  const known = [SEGMENT, CROWD]
-  const deps = await freshDeps(known)
-  const call = await caller(deps)
-  const ids = idsOf(
-    await landed(call, 'wb_workspace_edit', {
-      workspaceId: W,
-      actor: 'claude-code/2.1',
-      ops: documentsForTests,
-    }),
-  )
+/** The boards, built through the tool, then what no tool would store. */
+async function buildBoards(call: Call, ids: Record<string, string>): Promise<void> {
   await apply(call, W, ids.board, boardOpsForTests)
   await apply(call, W, ids.board, boardLocksForTests)
   await apply(call, W, ids.plain, plainOpsForTests)
@@ -245,6 +236,20 @@ async function buildRecord(): Promise<Message> {
       to: { node: 'd1' },
     })
   })
+}
+
+async function buildRecord(): Promise<Message> {
+  const known = [SEGMENT, CROWD]
+  const deps = await freshDeps(known)
+  const call = await caller(deps)
+  const ids = idsOf(
+    await landed(call, 'wb_workspace_edit', {
+      workspaceId: W,
+      actor: 'claude-code/2.1',
+      ops: documentsForTests,
+    }),
+  )
+  await buildBoards(call, ids)
   const crowded = await buildCrowd(call)
   const registry = (await deps.documentIndex.listWorkspaces()).filter(
     (row) => row.workspaceId === W || row.workspaceId === C,

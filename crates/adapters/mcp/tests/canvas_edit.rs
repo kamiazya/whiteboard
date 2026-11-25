@@ -303,6 +303,17 @@ fn viewport(ports: &Fakes, from: usize) -> Value {
     Value::Array(told.collect())
 }
 
+#[cfg(test)]
+/// A pending call: answered as a pending tool that told no page, moved no
+/// viewport and reported no write.
+fn held_pending(ports: &Fakes, answer: &Value, requested: usize, case: &str) {
+    let message = &answer["error"]["message"];
+    assert_eq!(message, &json!("Tool wb_canvas_edit not found"), "{case} is pending");
+    assert_eq!(activity(ports), json!([]), "{case}: a pending call told no page");
+    assert_eq!(viewport(ports, requested), json!([]), "{case}: and moved no viewport");
+    assert_eq!(written(ports), json!([]), "{case}: a pending call reported no write");
+}
+
 #[test]
 fn every_recorded_call_is_answered_as_the_daemon_answered_it() {
     let mut lines = CASES.lines();
@@ -329,14 +340,7 @@ fn every_recorded_call_is_answered_as_the_daemon_answered_it() {
             Some(C | "crowd")
         ));
         if PENDING.contains(&case) {
-            assert_eq!(
-                answer["error"]["message"],
-                json!("Tool wb_canvas_edit not found"),
-                "{case} is pending"
-            );
-            assert_eq!(activity(ports), json!([]), "{case}: a pending call told no page");
-            assert_eq!(viewport(ports, requested), json!([]), "{case}: and moved no viewport");
-            assert_eq!(written(ports), json!([]), "{case}: a pending call reported no write");
+            held_pending(ports, &answer, requested, case);
             held_to(ports, &expected, addressed, case);
             pending += 1;
             continue;
