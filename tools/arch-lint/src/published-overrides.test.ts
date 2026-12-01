@@ -87,9 +87,9 @@ const LEDGER: Record<string, { verdict: Verdict; reason: string }> = {
     verdict: 'in-range',
     reason: "a peer, satisfied by the daemon's own ^4.13.7",
   },
-  'hono@<4.13.7 <- @kamiazya/whiteboard-mcp ^4.13.7': {
+  'hono@<4.13.7 <- @kamiazya/whiteboard-mcp ^4.13.16': {
     verdict: 'outside-selector',
-    reason: 'the published manifest asks for ^4.13.7 itself',
+    reason: 'the published manifest asks for ^4.13.16 itself',
   },
   'hono@<4.13.7 <- @modelcontextprotocol/sdk ^4.11.4': {
     verdict: 'in-range',
