@@ -671,8 +671,14 @@ jobs:
   widget-smoke:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    env:
-      WHITEBOARD_CHROME_PATH: /usr/bin/google-chrome-stable
+    # No WHITEBOARD_CHROME_PATH here, unlike the other browser jobs: the
+    # runner's full Chrome 158 (image 20261122) aborts with
+    # "site_instance_impl.cc Check failed: has_site_" as soon as a page adds a
+    # sandbox="allow-scripts" srcdoc iframe — reproduced with a minimal page
+    # carrying nothing of ours — while Playwright's headless shell of the same
+    # build does not. Until a runner image ships a full Chrome without the
+    # crash, the smoke runs on the headless shell installed below; put the
+    # env back then, since the full browser is what a user's host runs.
     steps:
       # Two commits, so the merge commit's first parent (the base tip) is
       # there to diff against.
@@ -706,6 +712,10 @@ jobs:
       - name: Build canvas-viewer widget
         if: steps.scope.outputs.run == 'true'
         run: pnpm --filter @kamiazya/whiteboard-canvas-viewer build:widget
+
+      - name: Install Playwright headless shell
+        if: steps.scope.outputs.run == 'true'
+        run: pnpm --filter @kamiazya/whiteboard-canvas-viewer exec playwright install --only-shell chromium
 
       - name: Widget smoke
         if: steps.scope.outputs.run == 'true'
