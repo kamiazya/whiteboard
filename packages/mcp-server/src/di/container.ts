@@ -27,6 +27,7 @@ import { liveDocuments, workspaceDocuments } from '../server/store/live-document
 import { globalStoreScope, type StoreScope } from '../server/store/store-scope.js'
 import { FileVersionStore } from '../server/store/version-store.js'
 import { callerNamespaceOfRequest } from '../server/workspace-handle.js'
+import { coreTrapAsEngineTrap } from '../shared/core-trap.js'
 import { agentVersionHistory } from './agent-version-history.js'
 import { STORE_SCOPE } from './store-scope-token.js'
 
@@ -107,10 +108,11 @@ export function resolveServerDeps(
     // declares a theme's family exactly where the PNG export would: from the
     // faces this daemon can measure, never from a second list.
     textMeasurer: () => createExportTextMeasurer({ fontsDir: scope.layout.fontsDir }),
-    // The Rust core a layout routes through, as its environment switch says
-    // (ADR-0054's CoreImpl). The OKF envelope, the JSON Canvas codec and the
-    // facet write are installed at boot, with no switch.
+    // The Rust core every layout, note and query is answered by (ADR-0054),
+    // the instance the OKF envelope, the JSON Canvas codec and the facet
+    // write are installed from at boot.
     layoutCore: core.layoutCore,
+    asEngineTrap: coreTrapAsEngineTrap,
     // Where a family a theme names can be downloaded. The catalogue is the
     // daemon's — the same one the font installer takes an id from — and
     // server-core cannot import it (daemon-client depends on server-core, so

@@ -1,17 +1,28 @@
 import {
-  countSpatialNodes,
-  judgeStateWithinTextLimits,
-  projectWorkspaceDocument,
-  readWorkspaceNodes,
-  reconcileDocContent,
-  statedKindSplit,
+  openStandalone,
+  type RecordSession,
+  type RecordView,
+  type SyncTextBreach,
+  type WorkspaceNode,
 } from '@kamiazya/whiteboard-loro-adapter'
 import type { DocumentKind } from '@kamiazya/whiteboard-model'
-import { documentPathSchema, isSelfOrDescendant } from '@kamiazya/whiteboard-model'
+import {
+  bytesToBase64,
+  documentPathSchema,
+  isSelfOrDescendant,
+  messageOf,
+} from '@kamiazya/whiteboard-model'
 import { DocumentPathTakenError } from '@kamiazya/whiteboard-ports'
-import type { Frontiers, LoroDoc } from 'loro-crdt'
+import { getLogger } from '../log.js'
 import type { LiveDocuments, RestoreProgressEvent, ServerDeps } from '../server-deps.js'
+import { RestoredDocumentIdMissingError } from './restore-refusals.js'
 import { DocumentKindChangedError, textBreachRefusal } from './sync-write-refusals.js'
+
+/** What a restore reaches: the history, the live documents, the record it writes into, and the write observer. */
+export type RestoreDeps = Pick<
+  ServerDeps,
+  'versions' | 'liveDocuments' | 'workspaceDocuments' | 'documentWritten'
+>
 
 export interface RestoreVersionInput {
   readonly workspaceId: string
@@ -60,13 +71,15 @@ export type RestoreVersionResult =
  * document, the past state, and how to narrate the write.
  */
 interface RestoreContext {
+  readonly deps: RestoreDeps
   readonly workspaceId: string
   /** The SOURCE document, whose history holds the version. */
   readonly path: string
   readonly versionId: string
-  /** The live doc at `path`, loaded before the version is resolved. */
-  readonly doc: LoroDoc
-  readonly past: LoroDoc
+  /** The past document, opened as a record of its own, for what is judged of it. */
+  readonly past: RecordSession
+  /** The same past document as the bytes a write at the record's node takes. */
+  readonly pastBytes: Uint8Array
   readonly label: string | undefined
   readonly progress: RestoreProgress
 }
@@ -114,46 +127,51 @@ interface RestoreContext {
  * write judged (`withinSyncLimits`).
  */
 export async function restoreVersion(
-  deps: Pick<ServerDeps, 'versions' | 'liveDocuments'>,
+  deps: RestoreDeps,
   input: RestoreVersionInput,
   progress: RestoreProgress = () => {},
 ): Promise<RestoreVersionResult> {
   const { versions, liveDocuments: live } = deps
   const { workspaceId, path, versionId } = input
   return live.withWriteLock(workspaceId, async () => {
-    const doc = await live.get(workspaceId, path)
-    const past = await versions.load(workspaceId, versionId)
-    if (past === null) return { kind: 'not-found' }
-    // A version id is unique per WORKSPACE, so `load` alone would answer
-    // another document's past state — and the reconcile below would then
-    // overwrite this document with unrelated content. The history named by
-    // `path` has to hold the id; one that does not is, to this caller, a
-    // version that does not exist. The same row carries the label the
-    // progress events show.
-    const owned = (await versions.list(workspaceId, path)).find((v) => v.id === versionId)
-    if (owned === undefined) return { kind: 'not-found' }
+    const pastBytes = await versions.load(workspaceId, versionId)
+    if (pastBytes === null) return { kind: 'not-found' }
+    const standalone = await openStandalone(pastBytes)
+    try {
+      // A version id is unique per WORKSPACE, so `load` alone would answer
+      // another document's past state — and the reconcile below would then
+      // overwrite this document with unrelated content. The history named by
+      // `path` has to hold the id; one that does not is, to this caller, a
+      // version that does not exist. The same row carries the label the
+      // progress events show.
+      const owned = (await versions.list(workspaceId, path)).find((v) => v.id === versionId)
+      if (owned === undefined) return { kind: 'not-found' }
 
-    const ctx: RestoreContext = {
-      workspaceId,
-      path,
-      versionId,
-      doc,
-      past,
-      label: owned.label,
-      progress,
-    }
+      const ctx: RestoreContext = {
+        deps,
+        workspaceId,
+        path,
+        versionId,
+        past: standalone.session,
+        pastBytes,
+        label: owned.label,
+        progress,
+      }
 
-    // The three modes the header describes, in the order they take
-    // precedence. A `targetPath` equal to `path` collapses into in-place,
-    // which is why it is compared rather than merely present.
-    const { targetPath } = input
-    if (targetPath !== undefined && targetPath !== path) {
-      return await restoreToTarget(live, versions, ctx, targetPath, input)
+      // The three modes the header describes, in the order they take
+      // precedence. A `targetPath` equal to `path` collapses into in-place,
+      // which is why it is compared rather than merely present.
+      const { targetPath } = input
+      if (targetPath !== undefined && targetPath !== path) {
+        return await restoreToTarget(live, versions, ctx, targetPath, input)
+      }
+      if (input.subtree === true) {
+        return await restoreSubtree(live, versions, ctx)
+      }
+      return await restoreInPlace(live, versions, ctx)
+    } finally {
+      standalone.release()
     }
-    if (input.subtree === true) {
-      return await restoreSubtree(live, versions, ctx)
-    }
-    return await restoreInPlace(live, versions, ctx)
   })
 }
 
@@ -163,14 +181,17 @@ async function restoreInPlace(
   versions: Pick<ServerDeps, 'versions'>['versions'],
   ctx: RestoreContext,
 ): Promise<RestoreVersionResult> {
-  const { workspaceId, path, doc, past, label, progress, versionId } = ctx
-  const changed = await reconcileAndSave(live, workspaceId, path, doc, past, {
+  const { workspaceId, path, label, versionId } = ctx
+  const written = await writePast(ctx, path, {
     label,
     kind: null,
     recorded: await live.kind(workspaceId, path),
-    progress,
   })
-  if (changed) await recordMerge(versions, workspaceId, path, doc, versionId)
+  // A document gone from the record between the history lookup and the write
+  // (another process over the same data directory holds no lock of ours) is
+  // one that does not exist, as the lookup would have answered a moment later.
+  if (written === null) return { kind: 'not-found' }
+  if (written.changed) await recordMerge(versions, workspaceId, path, versionId)
   return { kind: 'restored-in-place' }
 }
 
@@ -185,29 +206,25 @@ async function restoreOntoExisting(
   ctx: RestoreContext,
   targetPath: string,
 ): Promise<RestoreVersionResult> {
-  const { workspaceId, path, past, label, progress, versionId } = ctx
+  const { workspaceId, path, label, versionId } = ctx
   const sourceKind = await live.kind(workspaceId, path)
   const targetKind = await live.kind(workspaceId, targetPath)
   if (sourceKind !== null && targetKind !== null && sourceKind !== targetKind) {
     return { kind: 'kind-mismatch', targetPath, sourceKind, targetKind }
   }
-  const targetDoc = await live.get(workspaceId, targetPath)
   // A target that records no kind is declared by the first write that
   // reaches it, so it takes the source's — the shape the merged content
   // has — and a kind-aware consumer (editor routing) opens it correctly.
-  const changed = await reconcileAndSave(live, workspaceId, targetPath, targetDoc, past, {
+  const written = await writePast(ctx, targetPath, {
     label,
     kind: targetKind === null ? sourceKind : null,
     recorded: targetKind ?? sourceKind,
-    progress,
+    countElements: true,
   })
-  if (changed) await recordMerge(versions, workspaceId, targetPath, targetDoc, versionId)
-  return {
-    kind: 'restored-to-target',
-    targetPath,
-    documentId: await documentIdAt(live, workspaceId, targetPath),
-    elementCount: countSpatialNodes(targetDoc),
-  }
+  if (written === null) return { kind: 'not-found' }
+  const { changed, documentId, elementCount } = written
+  if (changed) await recordMerge(versions, workspaceId, targetPath, versionId)
+  return { kind: 'restored-to-target', targetPath, documentId, elementCount }
 }
 
 /** Mode 2: restore the past state into a DIFFERENT document. */
@@ -218,7 +235,7 @@ async function restoreToTarget(
   targetPath: string,
   input: RestoreVersionInput,
 ): Promise<RestoreVersionResult> {
-  const { workspaceId, path, past, versionId } = ctx
+  const { workspaceId } = ctx
 
   if (!documentPathSchema.safeParse(targetPath).success) {
     return { kind: 'invalid-target-path' }
@@ -232,14 +249,26 @@ async function restoreToTarget(
 
   if (targetAlreadyExists) return await restoreOntoExisting(live, versions, ctx, targetPath)
 
-  // Genuinely new document: no live doc and no connected clients, so
-  // there is nothing to reconcile against. The restored content is
-  // whatever the source stores, so the new row carries the source's own
-  // kind rather than the store default.
+  return createTarget(live, versions, ctx, targetPath)
+}
+
+/**
+ * Genuinely new document: no live doc and no connected clients, so there is
+ * nothing to reconcile against. The restored content is whatever the source
+ * stores, so the new row carries the source's own kind rather than the store
+ * default.
+ */
+async function createTarget(
+  live: LiveDocuments,
+  versions: Pick<ServerDeps, 'versions'>['versions'],
+  ctx: RestoreContext,
+  targetPath: string,
+): Promise<RestoreVersionResult> {
+  const { workspaceId, path, past, pastBytes, versionId } = ctx
   const sourceKind = await live.kind(workspaceId, path)
-  withinSyncLimits(past, targetPath, sourceKind)
+  await withinSyncLimits(past, targetPath, sourceKind)
   try {
-    await live.save(workspaceId, targetPath, past, {
+    await live.create(workspaceId, targetPath, pastBytes, {
       overwrite: false,
       ...(sourceKind !== null ? { kind: sourceKind } : {}),
     })
@@ -249,27 +278,16 @@ async function restoreToTarget(
     }
     throw err
   }
-  // Guard against a stale cache entry from a since-deleted document at
-  // this path being served instead of the just-written snapshot.
-  live.evict(workspaceId, targetPath)
-  await recordMerge(versions, workspaceId, targetPath, past, versionId)
+  await recordMerge(versions, workspaceId, targetPath, versionId)
+  const documentId = await documentIdAt(live, workspaceId, targetPath)
+  // A document a restore creates is written like any other: its checkpoint and
+  // compaction are scheduled by the same observer.
+  await announceWritten(ctx.deps, workspaceId, documentId, targetPath)
   return {
     kind: 'restored-to-target',
     targetPath,
-    documentId: await documentIdAt(live, workspaceId, targetPath),
-    elementCount: countSpatialNodes(past),
-  }
-}
-
-/**
- * The restore landed but the target's row lists no document id, so the
- * caller cannot be told which document now holds it. Named, so a server-mode
- * caller reads this rather than a bare internal error.
- */
-class RestoredDocumentIdMissingError extends Error {
-  constructor(public readonly targetPath: string) {
-    super(`restored document has no id: ${targetPath}`)
-    this.name = 'RestoredDocumentIdMissingError'
+    documentId,
+    elementCount: await past.read({ query: 'spatialNodeCount' }, assertedAs<number>()),
   }
 }
 
@@ -297,15 +315,27 @@ async function documentIdAt(
  * it can project — every one judged before the rollback's first deletion, so
  * a refusal leaves the subtree as it was rather than half rolled back.
  */
-function judgedPastSubtree(pastWorkspace: LoroDoc, inSubtree: (path: string) => boolean) {
-  const pastDocs = readWorkspaceNodes(pastWorkspace).flatMap((node) =>
+async function judgedPastSubtree(pastWorkspace: RecordView, inSubtree: (path: string) => boolean) {
+  const nodes = await pastWorkspace.read(
+    { query: 'nodes' },
+    { parse: (value) => value as WorkspaceNode[] },
+  )
+  const pastDocs = nodes.flatMap((node) =>
     node.type === 'document' && inSubtree(node.path) ? [node] : [],
   )
   const restoring = pastDocs.flatMap((node) => {
-    const pastDoc = projectWorkspaceDocument(pastWorkspace, node.meta.documentId)
-    return pastDoc === null ? [] : [{ node, pastDoc }]
+    const bytes = pastWorkspace.exportProjection(node.meta.documentId)
+    return bytes === null ? [] : [{ node, bytes }]
   })
-  for (const { node, pastDoc } of restoring) withinSyncLimits(pastDoc, node.path, node.meta.kind)
+  // One past document open at a time: each is judged and given back.
+  for (const { node, bytes } of restoring) {
+    const { session, release } = await openStandalone(bytes)
+    try {
+      await withinSyncLimits(session, node.path, node.meta.kind)
+    } finally {
+      release()
+    }
+  }
   return { pastDocs, restoring }
 }
 
@@ -320,7 +350,9 @@ async function restoreSubtree(
   const pastWorkspace = await versions.loadWorkspaceAt(workspaceId, versionId)
   if (pastWorkspace === null) return { kind: 'subtree-needs-workspace-version' }
   const inSubtree = (p: string) => isSelfOrDescendant(p, path)
-  const { pastDocs, restoring } = judgedPastSubtree(pastWorkspace, inSubtree)
+  const { pastDocs, restoring } = await judgedPastSubtree(pastWorkspace, inSubtree).finally(() =>
+    pastWorkspace.release(),
+  )
   const pastIds = new Set(pastDocs.map((node) => node.meta.documentId))
   // A row without an id cannot be correlated to the version and is left
   // alone.
@@ -343,14 +375,14 @@ async function restoreSubtree(
         await live.delete(workspaceId, row.path)
       }
     }
-    for (const { node, pastDoc } of restoring) {
+    for (const { node, bytes } of restoring) {
       const row = rowsById.get(node.meta.documentId)
-      const changed = await restoreOneDocument(live, workspaceId, node, pastDoc, row)
+      const changed = await restoreOneDocument(ctx, node, bytes, row)
       // Every document the rollback moved gains the point, not just the
       // one that was addressed: leaving the rest unrecorded would make
       // this the one mode whose history reads as a straight line through
       // a merge. One it did not move gains none.
-      if (changed) await recordMerge(versions, workspaceId, node.path, pastDoc, versionId)
+      if (changed) await recordMerge(versions, workspaceId, node.path, versionId)
     }
   } finally {
     await progress({ workspaceId, path, phase: 'complete' })
@@ -364,42 +396,40 @@ async function restoreSubtree(
  * whether that changed anything.
  */
 async function restoreOneDocument(
-  live: LiveDocuments,
-  workspaceId: string,
+  ctx: RestoreContext,
   node: { readonly path: string; readonly meta: { readonly kind?: DocumentKind } },
-  pastDoc: LoroDoc,
+  pastBytes: Uint8Array,
   liveRow: { readonly path: string } | undefined,
 ): Promise<boolean> {
-  if (liveRow === undefined) {
-    // Deleted since the version: recreated under the SAME documentId's row
-    // lineage as far as the tree is concerned (the write-through places it
-    // by path + kind).
-    await live.save(workspaceId, node.path, pastDoc, { kind: node.meta.kind })
-    live.evict(workspaceId, node.path)
+  const { deps, workspaceId } = ctx
+  const live = deps.liveDocuments
+  // Deleted since the version: recreated under the SAME documentId's row
+  // lineage as far as the tree is concerned (the write-through places it
+  // by path + kind).
+  const recreate = async () => {
+    await live.create(workspaceId, node.path, pastBytes, { kind: node.meta.kind })
+    await announceWritten(
+      deps,
+      workspaceId,
+      await documentIdAt(live, workspaceId, node.path),
+      node.path,
+    )
     return true
   }
+  if (liveRow === undefined) return recreate()
   const moved = liveRow.path !== node.path
   if (moved) {
     await live.rename(workspaceId, liveRow.path, node.path)
   }
-  const liveDoc = await live.get(workspaceId, node.path)
-  const before = liveDoc.frontiers()
-  reconcileDocContent(liveDoc, pastDoc)
-  await live.save(workspaceId, node.path, liveDoc, { overwrite: true, kind: node.meta.kind })
-  return moved || !sameFrontiers(before, liveDoc.frontiers())
-}
-
-/**
- * Whether a reconcile left the doc where it was: it writes only what differs,
- * so a restore onto content that already matches commits nothing. Such a
- * restore records no merge point — lineage is never retired, so one per
- * repeat would grow the history by a row that says nothing.
- */
-function sameFrontiers(a: Frontiers, b: Frontiers): boolean {
-  return (
-    a.length === b.length &&
-    a.every((id, i) => id.peer === b[i]?.peer && id.counter === b[i]?.counter)
+  const written = await writePastAtNode(
+    deps,
+    workspaceId,
+    node.path,
+    pastBytes,
+    node.meta.kind ?? null,
   )
+  // A row the record no longer holds is a document to recreate, not one to write into.
+  return written === null ? recreate() : moved || written.changed
 }
 
 /**
@@ -411,15 +441,24 @@ function sameFrontiers(a: Frontiers, b: Frontiers): boolean {
  * Refused rather than restored without it, since a version that says it is
  * another kind is not the version the caller chose with one field changed.
  */
-function withinSyncLimits(
-  past: LoroDoc,
+async function withinSyncLimits(
+  past: RecordSession,
   path: string,
   recorded: DocumentKind | null | undefined,
-): void {
-  const breach = judgeStateWithinTextLimits(past)
-  if (breach !== null) throw textBreachRefusal(breach, { path })
-  const split = statedKindSplit(past, recorded)
-  if (split !== null) throw new DocumentKindChangedError(split.recorded, split.kind)
+): Promise<void> {
+  const judged = await past.read({ query: 'documentJudgement' }, assertedAs<PastJudgement>())
+  if (judged.textLimitBreach !== null) throw textBreachRefusal(judged.textLimitBreach, { path })
+  // An envelope stating nothing defers to the record; one stating the kind it
+  // records is no split.
+  if (recorded != null && judged.statedKind !== null && judged.statedKind !== recorded) {
+    throw new DocumentKindChangedError(recorded, judged.statedKind)
+  }
+}
+
+/** What judging the past document answers: its breach of a sync limit and the kind its envelope states. */
+interface PastJudgement {
+  readonly textLimitBreach: SyncTextBreach | null
+  readonly statedKind: DocumentKind | null
 }
 
 /**
@@ -436,36 +475,147 @@ async function recordMerge(
   versions: Pick<ServerDeps, 'versions'>['versions'],
   workspaceId: string,
   path: string,
-  doc: LoroDoc,
   restoredFrom: string,
 ): Promise<void> {
   try {
-    await versions.save(workspaceId, path, doc, { auto: true, restoredFrom })
+    await versions.save(workspaceId, path, { auto: true, restoredFrom })
   } catch {
     // See above.
   }
 }
 
-// Reconciles `past` onto `doc` (the LIVE doc for workspaceId/targetPath),
-// then persists — shared by the in-place restore and the overwrite-an-
-// existing-document restore, because both must mutate the same document
-// instance any connected client already holds. Answers whether the reconcile
-// moved the document.
-async function reconcileAndSave(
-  live: LiveDocuments,
+/** What writing the past state at a document's node left: whether it moved the content, and the document's size. */
+interface Written {
+  readonly changed: boolean
+  readonly documentId: string
+  /** Counted only when the caller answers it: a restore in place does not. */
+  readonly elementCount: number
+}
+
+interface NodeEntry {
+  readonly documentId: string
+  readonly kind: DocumentKind
+}
+
+// The engine answers in the shapes the loro-adapter readers return; this
+// package asserts the type and holds no schema of its own for it.
+const assertedAs = <T>() => ({ parse: (value: unknown) => value as T })
+
+/**
+ * Writes the past state as the content of the document at `path`, at its node
+ * of the workspace record, then saves the record and drops the per-document
+ * projections cut from it. Every part runs inside the hold the caller has on
+ * the workspace write lock, and a throw anywhere after the record is opened
+ * drops the record unsaved: the write already landed in it, and kept it would
+ * ride the next ordinary save by anyone.
+ *
+ * Content and name are the keeper's one whole-content write — the content, then
+ * the name a note at a generated path takes from its heading — split only so
+ * that "changed" answers whether the CONTENT moved: an identical past writes no
+ * operation, and a restore repeated over it records no merge point.
+ */
+async function writePastAtNode(
+  deps: RestoreDeps,
   workspaceId: string,
+  path: string,
+  pastBytes: Uint8Array,
+  requestedKind: DocumentKind | null,
+  countElements = false,
+): Promise<Written | null> {
+  const { workspaceDocuments } = deps
+  let written: Written | null
+  try {
+    written = await workspaceDocuments.withRecord(workspaceId, async (record) => {
+      const wrote = await writeIntoRecord(record, path, pastBytes, requestedKind, countElements)
+      if (wrote !== null) await record.save()
+      return wrote
+    })
+  } catch (err) {
+    workspaceDocuments.evict(workspaceId)
+    throw err
+  }
+  // Nothing to write into: nothing was changed, and the record is as it was.
+  if (written === null) return null
+  if (written.changed) await announceWritten(deps, workspaceId, written.documentId, path)
+  return written
+}
+
+/** The writes into the opened record: the kind when asked, the content, then the name; `null` when no document holds `path`. */
+async function writeIntoRecord(
+  record: RecordSession,
+  path: string,
+  pastBytes: Uint8Array,
+  requestedKind: DocumentKind | null,
+  countElements: boolean,
+): Promise<Written | null> {
+  const entry = await record.read(
+    { query: 'workspaceDocumentEntry', args: { path } },
+    assertedAs<NodeEntry | null>(),
+  )
+  if (entry === null) return null
+  const { documentId } = entry
+  // An EXPLICIT kind is an intentional sync request (a different-kind source's
+  // content onto a target that records none); a plain restore leaves it.
+  if (requestedKind !== null && entry.kind !== requestedKind) {
+    record.write([
+      { op: 'updateWorkspaceDocumentMeta', args: { documentId, patch: { kind: requestedKind } } },
+    ])
+  }
+  const content = record.write([
+    {
+      op: 'writeWorkspaceDocumentContent',
+      args: { documentId, source: bytesToBase64(pastBytes) },
+    },
+  ])
+  record.write([{ op: 'seedNameFromTitle', args: { documentId } }])
+  const elementCount = countElements
+    ? await record.read({ query: 'spatialNodeCount', args: { documentId } }, assertedAs<number>())
+    : 0
+  return { documentId, changed: content.localUpdate !== undefined, elementCount }
+}
+
+/**
+ * Tells the composition root a document was written, as a save does. After the
+ * bytes are safe and never allowed to undo them: a scheduler that throws must
+ * not turn a restore that landed into a failed one.
+ */
+async function announceWritten(
+  deps: RestoreDeps,
+  workspaceId: string,
+  documentId: string,
+  path: string,
+): Promise<void> {
+  try {
+    await deps.documentWritten({ workspaceId, documentId, path })
+  } catch (err) {
+    getLogger('restore-version').warning(
+      'the document-written observer failed after a successful restore',
+      { workspaceId, documentId, err: messageOf(err) },
+    )
+  }
+}
+
+/**
+ * Writes the past onto the document at `targetPath` for a restore in place or
+ * onto an existing target, narrating it with progress events: `complete` is
+ * sent from a `finally`, or a client overlay can stay locked forever. A past
+ * that breaks a limit is refused before anything is written, and the record is
+ * dropped as for any failure here.
+ */
+async function writePast(
+  ctx: RestoreContext,
   targetPath: string,
-  doc: LoroDoc,
-  past: LoroDoc,
   options: {
     label: string | undefined
     kind: DocumentKind | null
     /** The kind the target will record once saved, which the past envelope is held to. */
     recorded: DocumentKind | null
-    progress: RestoreProgress
+    /** Whether the answer carries the size of the restored document. */
+    countElements?: boolean
   },
-): Promise<boolean> {
-  const { label, kind, recorded, progress } = options
+): Promise<Written | null> {
+  const { deps, workspaceId, past, pastBytes, progress } = ctx
+  const { label, kind, recorded, countElements } = options
   await progress({
     workspaceId,
     path: targetPath,
@@ -474,24 +624,13 @@ async function reconcileAndSave(
   })
   try {
     try {
-      withinSyncLimits(past, targetPath, recorded)
-      const before = doc.frontiers()
-      reconcileDocContent(doc, past)
-      await live.save(workspaceId, targetPath, doc, {
-        overwrite: true,
-        ...(kind !== null ? { kind } : {}),
-      })
-      return !sameFrontiers(before, doc.frontiers())
+      await withinSyncLimits(past, targetPath, recorded)
     } catch (err) {
-      // reconcileDocContent mutates the live doc in place before the save
-      // runs, so any failure here leaves the cache ahead of durable state.
-      // Evict it so the next read reloads the last persisted snapshot.
-      live.evict(workspaceId, targetPath)
+      deps.workspaceDocuments.evict(workspaceId)
       throw err
     }
+    return await writePastAtNode(deps, workspaceId, targetPath, pastBytes, kind, countElements)
   } finally {
-    // Always send complete, even on error, or a client overlay can stay
-    // locked forever.
     await progress({ workspaceId, path: targetPath, phase: 'complete' })
   }
 }

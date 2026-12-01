@@ -33,6 +33,7 @@
     "verify:git-hooks": "node packages/mcp-server/scripts/verify-git-hooks.mjs",
     "typecheck": "pnpm -r typecheck",
     "rust:check": "node tools/checks/src/rust-check.mjs",
+    "rust:cross-target": "cargo xtask cross-target",
     "rust:build:wasm": "node tools/checks/src/rust-build-wasm.mjs",
     "rust:build:wasm:oracle": "node tools/checks/src/rust-build-wasm.mjs --oracle",
     "rust:fuzz:pr": "node tools/checks/src/rust-fuzz.mjs pr",
@@ -84,11 +85,11 @@
     "secretlint": "secretlint --secretlintignore .secretlintignore \"**/*\"",
     "test:scripts": "node --test --test-reporter=spec .claude/scripts/*.test.mjs .claude/workflows/lib/*.test.mjs tests/e2e/distribution/*.test.mjs",
     "prepare": "lefthook install || echo WARNING: lefthook install failed - git hooks are NOT active. Re-run pnpm lefthook install once fixed.",
-    "bench": "vitest bench --reporter=default --project \"canvas-render-node (bench)\" --project \"canvas-render-rust (bench)\" --project \"search-node (bench)\""
+    "bench": "vitest bench --reporter=default --project \"canvas-render-node (bench)\" --project \"canvas-render-rust (bench)\""
   },
   "devDependencies": {
     "@biomejs/biome": "^2.5.3",
-    "@cyclonedx/cyclonedx-npm": "^5.0.0",
+    "@cyclonedx/cyclonedx-npm": "^6.0.1",
     "@huggingface/transformers": "^4.2.0",
     "@secretlint/secretlint-rule-pattern": "13.0.5",
     "@secretlint/secretlint-rule-preset-recommend": "13.0.5",

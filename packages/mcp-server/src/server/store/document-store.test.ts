@@ -130,10 +130,9 @@ describe('route saves and tool writes serialize on the workspace document', () =
   // The route flow exactly as live-doc.ts and workspace-document.ts run it: resolve the doc
   // AND persist it inside one workspace-lock hold.
   async function routeWrite(path: string, marker: string): Promise<void> {
-    const { getDoc } = await import('./document-store.js')
     const { withWorkspaceWriteLock } = await import('./workspace-lock.js')
     await withWorkspaceWriteLock(SESSION1, async () => {
-      const doc = await getDoc(SESSION1, path)
+      const doc = await loadDocument(SESSION1, path)
       doc.getMap('nodes').set(marker, { id: marker })
       doc.commit()
       await saveDocument(SESSION1, path, doc, { overwrite: true })
@@ -155,33 +154,25 @@ describe('route saves and tool writes serialize on the workspace document', () =
     expect(reloaded.getMap('nodes').keys().sort()).toEqual(['agent', 'base', 'web'])
   })
 
-  // Sequential shape of the same guarantee, pinning the MECHANISM: the tool
-  // surface reads and writes THROUGH the cached projection the route path
-  // mutates, so a tool save is a CRDT merge into the same lineage — the
-  // live cached doc gains the tool's op instead of being left stale (or
-  // evicted, which would break every per-document socket's lineage).
+  // Sequential shape of the same guarantee: a tool save lands in the workspace
+  // record itself, so the route flow that follows reads it and writes on top.
   it("a route save after an out-of-band tool write preserves both writers' ops", async () => {
-    const { resolveDocumentIdAtPath, getDoc } = await import('./document-store.js')
-    const { peekDoc } = await import('./doc-cache.js')
+    const { resolveDocumentIdAtPath } = await import('./document-store.js')
 
     const seed = new LoroDoc()
     seed.getMap('nodes').set('base', { id: 'base' })
     seed.commit()
     await saveDocument(SESSION1, 'merge-race', seed, { overwrite: true })
-    // Warm the projection cache the way a WS session would.
-    await getDoc(SESSION1, 'merge-race')
-    expect(peekDoc(SESSION1, 'merge-race')).toBeDefined()
 
     const { routed } = await toolStores()
     const documentId = (await resolveDocumentIdAtPath(SESSION1, 'merge-race'))!
     await toolWrite(routed, documentId, 'agent')
 
-    // The cached projection STAYS, and already carries the tool's op —
-    // a WS session holding it keeps its lineage and sees the edit.
-    const cached = peekDoc(SESSION1, 'merge-race')
-    expect(cached).toBeDefined()
-    expect(cached!.getMap('nodes').keys().sort()).toEqual(['agent', 'base'])
-    // The route flow writes through the same instance and both ops survive.
+    expect((await loadDocument(SESSION1, 'merge-race')).getMap('nodes').keys().sort()).toEqual([
+      'agent',
+      'base',
+    ])
+    // The route flow writes on top of it and both ops survive.
     await routeWrite('merge-race', 'web')
     const reloaded = await loadDocument(SESSION1, 'merge-race')
     expect(reloaded.getMap('nodes').keys().sort()).toEqual(['agent', 'base', 'web'])
@@ -214,7 +205,7 @@ describe('saveDocument / loadDocument', () => {
   it("persists the workspace record's frontier as the live workspace doc's oplog version", async () => {
     const { getDb } = await import('./db/index.js')
     const { LibsqlDocumentStore } = await import('./libsql/libsql-document-store.js')
-    const { getWorkspaceDoc } = await import('./document-store.js')
+    const { workspaceRecordCopy } = await import('./_test-workspace-record.js')
     const doc = new LoroDoc()
     doc.getMovableList('elements').insert(0, 'x')
     doc.commit()
@@ -225,7 +216,7 @@ describe('saveDocument / loadDocument', () => {
     const result = await store.readFrontier({
       docRef: { kind: 'workspace-tree', workspaceId: SESSION1 },
     })
-    const workspaceDoc = await getWorkspaceDoc(SESSION1)
+    const workspaceDoc = await workspaceRecordCopy(SESSION1)
     expect(result?.frontier).toEqual(workspaceDoc.oplogVersion().encode())
   })
 
@@ -647,12 +638,12 @@ describe('listDocuments', () => {
   // left the row saying 'spatial' while the tree node still said
   // 'markdown' — the kind sync above only wrote the row.
   it('an explicit-kind re-save updates the TREE node kind, not only the row', async () => {
-    const { openWorkspaceDocIfStored } = await import('./document-store.js')
+    const { storedWorkspaceRecordCopy } = await import('./_test-workspace-record.js')
     const { resolveWorkspaceDocument } = await import('@kamiazya/whiteboard-loro-adapter')
     await saveDocument(SESSION1, 'note', new LoroDoc(), { kind: 'markdown' })
     await saveDocument(SESSION1, 'note', new LoroDoc(), { overwrite: true, kind: 'spatial' })
 
-    const workspaceDoc = await openWorkspaceDocIfStored(SESSION1)
+    const workspaceDoc = await storedWorkspaceRecordCopy(SESSION1)
     expect(workspaceDoc).not.toBeNull()
     if (workspaceDoc === null) throw new Error('unreachable')
     expect(resolveWorkspaceDocument(workspaceDoc, 'note')?.kind).toBe('spatial')

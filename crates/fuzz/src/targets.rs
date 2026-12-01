@@ -100,9 +100,9 @@ pub fn frontmatter_parse(data: &[u8]) {
     };
     // `serializeOkf` writes a mapping, so only a mapping is held to read
     // back: a root scalar folded onto a line that starts with `%` is a
-    // directive to the subset, in the TypeScript as here. And two writings
-    // `serializeOkf` gets wrong are copied byte for byte, so those do not
-    // read back as themselves either.
+    // directive to the subset, in the TypeScript as here. And a writing
+    // `serializeOkf` gets wrong is copied byte for byte, so that does not
+    // read back as itself either.
     if !matches!(value, Value::Map(_)) || any_string(&value, serialize_okf_loses) {
         return;
     }
@@ -123,12 +123,9 @@ pub fn frontmatter_parse(data: &[u8]) {
 }
 
 /// What `serializeOkf` cannot write back: a last value ending in two
-/// newlines loses one, and a multi-line string with a line that starts with
-/// a space or tab can be folded at a space on that more-indented line, which
-/// a reader keeps as a line break.
+/// newlines loses one.
 fn serialize_okf_loses(text: &str) -> bool {
     text.ends_with("\n\n")
-        || (text.contains('\n') && text.split('\n').any(|line| line.starts_with([' ', '\t'])))
 }
 
 fn any_string(value: &Value, holds: fn(&str) -> bool) -> bool {
@@ -181,8 +178,8 @@ pub fn okf_parse(data: &[u8]) {
     let Ok(doc) = read else {
         return;
     };
-    // Two writings `serializeOkf` gets wrong are copied byte for byte (see
-    // `serialize_okf_loses`), so a document holding either is not held to it.
+    // A writing `serializeOkf` gets wrong is copied byte for byte (see
+    // `serialize_okf_loses`), so a document holding it is not held to it.
     if okf_strings(&doc).into_iter().any(serialize_okf_loses) {
         return;
     }
@@ -608,3 +605,172 @@ pub fn sfnt_parse(data: &[u8]) {
         assert!(v.ascent.is_finite() && v.descent.is_finite() && v.line_gap.is_finite());
     }
 }
+
+/// A deterministic stand-in for the browser's measurer, which a native build
+/// cannot reach: every number a function of the text and the font key, the
+/// empty text with no ascent (as the browser answers it), and a key that does
+/// not name a font left unanswered, so both of the host's outcomes are driven.
+pub struct StandInHost;
+
+impl whiteboard_wasm::spatial_layout::Host for StandInHost {
+    fn measure(&self, text: &str, font: &str) -> Option<[f64; 4]> {
+        // A key ends in the font's size: `[..., sizePx]`.
+        let size: f64 = font.strip_suffix(']')?.rsplit(',').next()?.parse().ok()?;
+        let units = f64::from(u32::try_from(text.chars().count()).unwrap_or(u32::MAX));
+        let ascent = if text.is_empty() { 0.0 } else { size * 0.8 };
+        Some([units * size * 0.55, ascent, size * 0.2, 0.0])
+    }
+}
+
+/// The whole layout's export: a request, read up to the first NUL, a
+/// host-measured one measured by [`StandInHost`]. Every answer is one of the
+/// outcomes (laid out, refused, a markdown section missing, or the fences whose
+/// tokens the host must send; never declined, owner decision q81 D7a), a call
+/// past the cap is refused before it is read, and a
+/// laid-out request naming a content cache is answered the same again.
+///
+/// # Panics
+///
+/// On an answer that is none of those, an input past the cap that is not
+/// refused, or a warm cache that changed the answer.
+pub fn layout_spatial_canvas_wasm(data: &[u8]) {
+    use whiteboard_wasm::input_caps::LAYOUT_SPATIAL_CANVAS;
+    use whiteboard_wasm::spatial_layout::layout_with_host;
+
+    let at = data.iter().position(|&b| b == 0).unwrap_or(data.len());
+    let Ok(request) = std::str::from_utf8(data.get(..at).unwrap_or_default()) else {
+        return;
+    };
+    let answer = layout_with_host(request, Some(&StandInHost));
+    if request.len() > LAYOUT_SPATIAL_CANVAS.max_bytes {
+        assert_eq!(answer, "[\"refused\",\"input-too-large\",\"too-large\"]");
+        return;
+    }
+    assert_layout_answer(&answer);
+    // A request naming a content cache is laid out again over what the first
+    // kept: a warm cache changes timings, never the answer.
+    if answer.starts_with("[\"ok\",") && request.contains("\"cache\"") {
+        assert_eq!(layout_with_host(request, Some(&StandInHost)), answer);
+    }
+}
+
+/// The query export: a request, read up to the first NUL, a host-measured one
+/// measured by [`StandInHost`]. Every answer is laid out, refused or the fences
+/// whose tokens the host must send (never declined, D7a), and a call past the cap is
+/// refused before it is read.
+///
+/// # Panics
+///
+/// On an answer that is none of those, or an input past the cap that is not
+/// refused.
+pub fn layout_query_wasm(data: &[u8]) {
+    use whiteboard_wasm::input_caps::LAYOUT_QUERY;
+    use whiteboard_wasm::spatial_layout::query_with_host;
+
+    let at = data.iter().position(|&b| b == 0).unwrap_or(data.len());
+    let Ok(request) = std::str::from_utf8(data.get(..at).unwrap_or_default()) else {
+        return;
+    };
+    let answer = query_with_host(request, Some(&StandInHost));
+    if request.len() > LAYOUT_QUERY.max_bytes {
+        assert_eq!(answer, "[\"refused\",\"input-too-large\",\"too-large\"]");
+        return;
+    }
+    let laid = answer.starts_with("[\"ok\",[") && answer.ends_with(']');
+    let refused = answer.starts_with("[\"refused\",\"") && answer.ends_with("\"]");
+    let needs = answer.starts_with("[\"needs\",{\"code\":[") && answer.ends_with("]}]");
+    assert!(laid || refused || needs, "{answer:.120} is not an answer");
+}
+
+fn assert_layout_answer(answer: &str) {
+    // The last element of a laid-out answer is a list, or the SVG a request asked for.
+    let drawn = answer.contains(",\"<svg ") && answer.ends_with("</svg>\"]");
+    let laid = answer.starts_with("[\"ok\",{\"nodes\":[") && (answer.ends_with("]]") || drawn);
+    let refused = answer.starts_with("[\"refused\",\"") && answer.ends_with("\"]");
+    let needs = answer.starts_with("[\"needs\",{\"code\":[") && answer.ends_with("]}]");
+    let missing = answer == "[\"missing\",\"section\"]";
+    assert!(laid || refused || needs || missing, "{answer:.120} is not an answer");
+}
+
+/// The font registration's export: the faces' wire and the bytes they point
+/// into, split at the first NUL. Every answer is a handle or a refusal, a call
+/// past the cap is refused before it is read, and a handle measures a layout
+/// (whatever the fuzzed faces hold) until it is released, after which the
+/// layout names the handle unknown.
+///
+/// # Panics
+///
+/// On an answer that is neither, an input past the cap that is not refused,
+/// a layout over the handle that is not an answer or names the handle unknown,
+/// or a release that does not forget it.
+pub fn register_layout_fonts_wasm(data: &[u8]) {
+    use whiteboard_wasm::input_caps::REGISTER_LAYOUT_FONTS;
+    use whiteboard_wasm::spatial_layout::{
+        layout_spatial_canvas, register_layout_fonts, release_layout_fonts,
+    };
+
+    let at = data.iter().position(|&b| b == 0).unwrap_or(data.len());
+    let (faces, bytes) = data.split_at(at);
+    let Ok(faces) = std::str::from_utf8(faces) else {
+        return;
+    };
+    let bytes = bytes.get(1..).unwrap_or_default();
+    let answer = register_layout_fonts(bytes, faces);
+    if faces.len() + bytes.len() > REGISTER_LAYOUT_FONTS.max_bytes {
+        assert_eq!(answer, "[\"refused\",\"input-too-large\",\"too-large\"]");
+        return;
+    }
+    let handle = answer.strip_prefix("[\"ok\",").and_then(|rest| rest.strip_suffix(']'));
+    let Some(handle) = handle.and_then(|h| h.parse::<u32>().ok()) else {
+        let refused = answer.starts_with("[\"refused\",\"") && answer.ends_with("\"]");
+        assert!(refused, "{answer:.120} is not an answer");
+        return;
+    };
+    let request = format!(
+        "[\"m\",\"canvas\",[\"m\",\"nodes\",[\"s\",[\"m\",\"id\",\"a\",\"x\",0,\"y\",0,\"width\",160,\"height\",80,\"resource\",[\"m\",\"mimeType\",\"text/markdown\",\"content\",\"Hamburgefonstiv \\u00e9\"]]],\"edges\",[\"s\"]],\"measure\",[\"m\",\"kind\",\"fonts\",\"handle\",{handle}],\"mode\",\"light\",\"expand\",true]"
+    );
+    let lost = "[\"refused\",\"malformed\",\"font-handle\"]";
+    let held = layout_spatial_canvas(&request, None);
+    assert_layout_answer(&held);
+    assert_ne!(held, lost, "{handle} was answered but names no faces");
+    assert!(release_layout_fonts(handle), "{handle} was not held");
+    assert_eq!(layout_spatial_canvas(&request, None), lost);
+}
+
+/// `search_op`, the one export a host calls for every search question, on any
+/// UTF-8 text read as up to [`SEARCH_REQUESTS_PER_INPUT`] requests, one per
+/// line, answered in order by a fresh instance: the held indexes and label sets
+/// a sequence mints, uses and releases belong to that input alone, so no
+/// earlier input decides what this one reaches. Each answer must be one JSON
+/// text, `["ok", ...]` or `["refused", code]` with a code from the refusal
+/// vocabulary, a request past its cap refused as too large, and the export
+/// must never panic or run past its budget.
+///
+/// # Panics
+///
+/// When the export panics or answers off its shape.
+pub fn search_wasm(data: &[u8]) {
+    use whiteboard_wasm::input_caps::SEARCH_OP;
+    use whiteboard_wasm::search::search_ops_in_fresh_instance;
+
+    let Ok(input) = std::str::from_utf8(data) else {
+        return;
+    };
+    let requests: Vec<&str> = input.split('\n').take(SEARCH_REQUESTS_PER_INPUT).collect();
+    let answers = search_ops_in_fresh_instance(requests.iter().copied());
+    for (request, answer) in requests.iter().zip(&answers) {
+        if request.len() > SEARCH_OP.max_bytes {
+            assert_eq!(answer, "[\"refused\",\"input-too-large\"]");
+            continue;
+        }
+        let ok = answer.starts_with("[\"ok\"") && answer.ends_with(']');
+        let refused = answer == "[\"refused\",\"malformed\"]"
+            || answer == "[\"refused\",\"input-too-large\"]";
+        assert!(ok || refused, "{answer:.120} is not an answer");
+    }
+}
+
+/// How many requests one fuzz input may name: enough for a handle's whole
+/// life (mint, fill, query, release) and some interleaving, few enough that
+/// one input stays one quick run.
+pub const SEARCH_REQUESTS_PER_INPUT: usize = 32;

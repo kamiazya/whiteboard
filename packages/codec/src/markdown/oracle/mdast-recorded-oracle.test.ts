@@ -1,30 +1,22 @@
-import { readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { toWellFormed } from '../../test-utils/frontmatter-oracle/oracle.js'
-import { generated } from '../../test-utils/mdast-oracle/corpus.js'
-import {
-  answer,
-  type Case,
-  isFrozen,
-  type Meta,
-  meta,
-  record,
-  withTree,
-} from '../../test-utils/mdast-oracle/oracle.js'
 
 /**
- * The committed recording of what `parseMarkdownBody` answers equals what it
- * answers today, and the Rust parser replays it
- * (`crates/core/markdown/tests/mdast_oracle.rs`), apart from the differences
- * that test's ledger tolerates. The repository documents and the spec
- * examples are frozen inputs, so editing a doc never moves this file; the
- * generated inputs are checked against their generator. Re-record after a
- * deliberate change with
- * `WHITEBOARD_RECORD_ORACLE=1 pnpm vitest run --project codec-node mdast-recorded`.
+ * The committed recording of what `parseMarkdownBody` answered, which the Rust
+ * parser replays (`crates/core/markdown/tests/mdast_oracle.rs`), apart from the
+ * differences that test's ledger tolerates. The recording is frozen: it has no
+ * writer, since the TypeScript parser it was recorded from is gone, so editing
+ * a document in the repository never moves it. What is checked here is what
+ * it covers.
  */
 const FILE = new URL('./mdast.jsonl', import.meta.url)
 
+type Meta = { kind: 'meta'; seed: number; random: number; pastBound: string }
+type Case = { i: string; t: string; h: string; l: number[]; x: string; m?: unknown }
 type Line = Meta | Case
+
+/** The sets whose trees are recorded in full: small, and read by a person. */
+const withTree = (id: string): boolean => /^(cm#|gfm#|d\d)/.test(id)
 
 const read = (): Line[] =>
   readFileSync(FILE, 'utf8')
@@ -32,21 +24,10 @@ const read = (): Line[] =>
     .split('\n')
     .map((line) => JSON.parse(line) as Line)
 
-if (process.env.WHITEBOARD_RECORD_ORACLE === '1') {
-  const frozen = read()
-    .filter((l): l is Case => !('kind' in l) && isFrozen(l.i))
-    .map(({ i, t }) => ({ i, t }))
-  writeFileSync(
-    FILE,
-    `${record(frozen)
-      .map((r) => JSON.stringify(r))
-      .join('\n')}\n`,
-  )
-}
-
 describe('the recorded mdast oracle', () => {
   const lines = read()
   const cases = lines.filter((l): l is Case => !('kind' in l))
+  const random = lines.find((l): l is Meta => 'kind' in l)?.random
 
   it('reaches every kind of input the Rust parser is held to', () => {
     const of = (prefix: RegExp) => cases.filter((c) => prefix.test(c.i)).length
@@ -55,28 +36,16 @@ describe('the recorded mdast oracle', () => {
     expect(of(/^cv/), 'canvas text nodes').toBeGreaterThan(100)
     expect(of(/^cm#/), 'CommonMark examples').toBe(652)
     expect(of(/^gfm#/), 'GFM extension examples').toBe(24)
-    expect(of(/^r\d/), 'random token strings').toBe(meta().random)
+    expect(of(/^r\d/), 'random token strings').toBe(random)
     expect(of(/^f\d/), 'hostile families').toBeGreaterThan(300)
     expect(of(/^d\d/), 'wiki-link, embed and shortcode cases').toBeGreaterThan(30)
     expect(of(/^b\d/), 'inputs past a bound').toBeGreaterThan(4)
   })
 
-  it('records the generated inputs the generator produces today', () => {
-    const recorded = cases.filter((c) => !isFrozen(c.i)).map(({ i, t }) => ({ i, t }))
-    expect(recorded.map((c) => c.i)).toEqual(generated().map((c) => c.i))
-    const parted = generated().findIndex((c, n) => toWellFormed(c.t) !== recorded[n]?.t)
-    expect(parted, 'the first generated input that is no longer recorded').toBe(-1)
-  })
-
-  it('equals what parseMarkdownBody answers today', { timeout: 300_000 }, () => {
-    const parted = cases.find((c) => {
-      const now = answer(c.t)
-      return now.h !== c.h || (withTree(c.i) && JSON.stringify(now.tree) !== JSON.stringify(c.m))
-    })
-    expect(
-      parted?.i,
-      'the first recorded case the TypeScript no longer answers as recorded',
-    ).toBeUndefined()
+  it("records a rail excerpt for every input, one line, and not merely the body's source", () => {
+    expect(cases.every((c) => typeof c.x === 'string' && !/\s{2}|^\s|\s$/.test(c.x))).toBe(true)
+    expect(cases.filter((c) => c.x !== '').length).toBeGreaterThan(5_000)
+    expect(cases.filter((c) => c.x !== c.t.trim()).length).toBeGreaterThan(1_000)
   })
 
   it('keeps the trees of the sets read by a person', () => {

@@ -137,6 +137,11 @@ function scanFiles(): string[] {
  * it is not.
  */
 const FILE_SIZE_GRANDFATHER: Record<string, number> = {
+  // The sync write's refusal classes: each builds its client-facing sentence from
+  // the generated message functions, so it carries the argument plumbing the
+  // inline templates used to hide. The placement refusals at its end are the
+  // next module to leave.
+  'packages/server-core/src/operations/sync-write-refusals.ts': 831,
   // The editor's command union — one arm per thing a person can change, with
   // the write each arm makes — and the canonical-emptiness rules those writes
   // share (`withCanvasFacet`). It is wide because the matrix in
@@ -160,14 +165,6 @@ const FILE_SIZE_GRANDFATHER: Record<string, number> = {
   // lines were for, so it is not met that way.
   // +2: `tagLibrary`, so a board the preview embeds is coloured by intent.
   'apps/web/src/components/markdown-editor/MarkdownEditor.tsx': 905, // +1: the formatting bar's roving-tab wiring
-  // The ink TERMS left for `edge-ink.ts` — how a path's ink is
-  // measured, separately from what the named rules charge for it. The next
-  // shrink is the PREFERENCE half (candidate generation, from
-  // `facingLaneWindow` through `shouldAdoptCandidate`) as a sibling the same
-  // way: it reads only `fullyContains` from the penalty half, which moves to
-  // `edge-geometry.ts` first, and the penalty half (`PENALTY_RULES` and the
-  // cost tuple) reads `bendCount` and `fullyContains` and none of the rest.
-  'packages/canvas-render/src/layout/edges/edge-rules.ts': 845,
   // The file browser's host: the column area's four views as a discriminated
   // union built once and drawn by one switch, and `refreshAndSelect`, the one
   // rule five flows used to repeat. Its pieces — the toolbar, the last-write
@@ -222,30 +219,7 @@ const FILE_SIZE_GRANDFATHER: Record<string, number> = {
   // beside the canvas (the effect itself is `thread-commands.ts`), and a
   // snapshot still holding the retired comments plane is refused there, next
   // to the corrupt-record refusal it mirrors.
-  'apps/web/src/lib/document-sync-session.ts': 1297, // +20: a document a live update made unreadable takes no further write, queued ones included
-  // The markdown typesetter: one block per mdast kind, the inline run walker
-  // (`layoutPhrasing`) with its emoji, icon and image projections, embeds, and
-  // the fit that decides what is cut when a body does not fit. Each inner step
-  // is a named function carrying its reason, which is where the lines go. The
-  // code block (`mdast-code-block.ts`), the table (`mdast-table.ts`) and the
-  // vocabulary they share with the typesetter (`mdast-layout-options.ts`) are
-  // sibling modules; the vocabulary went first, so neither imports the
-  // typesetter back. The next shrink is the inline writer out of
-  // `layoutPhrasing`, benched before and after. Raised by 9 for the nested-
-  // layout budget, which has to be spent where an embed is resolved.
-  'packages/canvas-render/src/layout/nodes/mdast-blocks.ts': 1395, // +44: a stand-alone picture laid out at its natural size (layoutFigure)
-  // The side-choice SEARCH: the cost model's application to a whole canvas,
-  // the trial machinery of `createConfigScore`, the repair pass and the
-  // regions. The side vocabulary (`edge-sides.ts`), the anchor pass
-  // (`edge-anchors.ts`) and the router (`edge-router.ts`) are sibling modules
-  // — measured before cutting, the search reads all three and none reads the
-  // search, so the vocabulary went first and no module imports the file it
-  // left. What remains over budget is the search's own, and the next shrink
-  // is the trial scorer as a module of its own. The anchor contract's doc sits
-  // here too, on `assignEdgeAnchors`, the export a reader hovers. Raised by 34
-  // for the layout's routing budget, which every search and route here spends
-  // from and so is threaded through each of them.
-  'packages/canvas-render/src/layout/edges/spatial-edges.ts': 1097,
+  'apps/web/src/lib/document-sync-session.ts': 1236, // the session's own pipeline: debounce, publish, undo, removal and unreadable-record handling around one engine document
   // The gesture REDUCER: every pointer phase's decision for every tool and
   // every kind of element, each arm carrying the reason it is where it is.
   // What has already left: the per-kind hit-tests (`element-pick.ts`,
@@ -401,15 +375,9 @@ const TEST_FILE_SIZE_GRANDFATHER: Record<string, number> = {
   'apps/web/src/pages/DaemonIndexPage.test.tsx': 2077,
   'apps/web/src/pages/SettingsPage.test.tsx': 839,
   'apps/web/src/pages/use-browser-document-controller.test.ts': 1253,
-  'packages/canvas-render/src/layout/edges/edge-rules.properties.test.ts': 843,
-  'packages/canvas-render/src/layout/edges/edge-rules.test.ts': 1061,
-  'packages/canvas-render/src/layout/nodes/mdast-blocks.test.ts': 1331,
-  'packages/canvas-render/src/layout/spatial-canvas.properties.test.ts': 965,
   // The curved-line layout case: the seam the
   // freehand pen rides, from facet through style to a rounded scene node.
-  'packages/canvas-render/src/layout/spatial-canvas.test.ts': 1259, // +19: the empty-frame tint case
-  'packages/canvas-render/src/quality/drawing-score.test.ts': 843,
-  'packages/canvas-render/src/svg/backend.test.ts': 1185,
+  'packages/canvas-render/src/quality/drawing-score.test.ts': 844, // +1: the layout core it lays out through (S18h2)
   // +1: the import of `afterAllFloor`, which keeps the reach floor from failing
   // a run that filtered the property feeding it away.
   'packages/canvas-render/src/tidy.test.ts': 1177,
@@ -470,7 +438,7 @@ const TEST_FILE_SIZE_GRANDFATHER: Record<string, number> = {
   // The describes that stand alone (`region.set`, `node.add within a group`,
   // line ops) live in `canvas-edit.<topic>.test.ts` siblings over
   // `_test-canvas-edit.ts`; what remains is the tool's core and sizing cases.
-  'packages/server-core/src/tools/canvas-edit.test.ts': 1948,
+  'packages/server-core/src/tools/canvas-edit.test.ts': 1950, // +2: the layout core it sizes through (S18h2)
   'packages/server-core/src/tools/facet-set.test.ts': 1320,
 }
 
@@ -531,7 +499,8 @@ const SCRIPT_FILE_SIZE_GRANDFATHER: Record<string, number> = {
   // The errands the LLM-driven tool-surface eval asks a model to run, each
   // with its prompt and the outcome it is graded by. It is a table, so it
   // grows by the number of tasks the eval holds.
-  'packages/mcp-server/scripts/eval/tasks.mjs': 1047,
+  // +1: the core-backed reader's import (`lib/spatial-reader.mjs`), replacing codec's deleted TypeScript one.
+  'packages/mcp-server/scripts/eval/tasks.mjs': 1048,
   // The stdio round-trip smoke: every registered tool exercised through one
   // spawned server, whose state each step builds on. The next shrink is the
   // steps leaving as modules that take the shared client, the way the
@@ -548,7 +517,9 @@ const SCRIPT_FILE_SIZE_GRANDFATHER: Record<string, number> = {
   // packages/mcp-server/scripts/smoke/lib/folder-rename.mjs.
   // +8: the retired comment.add refused, and canvas_view's threads checked whole now that its scene carries none.
   // +3: wb_workspace_edit and canvas_view checked to answer the canonical id; the check is smoke/lib/canonical-workspace-id.mjs.
-  'packages/mcp-server/scripts/smoke/mcp-e2e-smoke.mjs': 2734,
+  // +2: canvas_view's widget picture in `_meta`; the check is smoke/lib/canvas-view-picture.mjs.
+  // +2: wb_scene_render of a note, whole, by section, and a missing heading; the check is smoke/lib/note-render.mjs.
+  'packages/mcp-server/scripts/smoke/mcp-e2e-smoke.mjs': 2738,
   // The server backup/restore/support-bundle CLI scenarios, which share one
   // seeded data dir, two spawned servers and one leak pass over everything
   // they printed. What has left: the JWT, TLS, CLI-runner and readiness
@@ -635,6 +606,13 @@ const RUST_FILE_SIZE_GRANDFATHER: Record<string, number> = {
   // The Unicode punctuation table, generated upstream from the Unicode data:
   // one character a line, 9,369 of them.
   'crates/core/markdown/src/vendored/util/unicode.rs': 9388,
+  // The CRDT document-engine contract's Rust types, generated from the schema:
+  // a struct and its derives per message and a match arm per enum value, so it
+  // grows with the contract.
+  'crates/core/model/src/generated/crdt.rs': 1093,
+  // What search asks of Unicode, generated by tests/unicode_tables.rs: eight
+  // numbers a line, 3,813 folds and the two property tables' edges.
+  'crates/core/search/src/tables.rs': 1271,
 }
 
 /** The over-budget Rust files a ledger does not name, under `repoRoot`'s `crates/`. */

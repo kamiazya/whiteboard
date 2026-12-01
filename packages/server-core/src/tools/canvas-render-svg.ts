@@ -1,26 +1,25 @@
-import type { MeasureText, ReferenceGraph } from '@kamiazya/whiteboard-canvas-render'
+import type {
+  LayoutCore,
+  LayoutRefusal,
+  MeasureText,
+  ReferenceGraph,
+} from '@kamiazya/whiteboard-canvas-render'
 import {
-  renderSceneToSvg,
-  type Scene,
+  type CorePictureAsk,
+  type PicturedScene,
   selectCanvasFragment,
-  selectMarkdownSection,
   spatialRenderStyleSchema,
 } from '@kamiazya/whiteboard-canvas-render'
-import { parseMarkdownBody, resolveReferences } from '@kamiazya/whiteboard-codec'
-import {
-  readAnnotations,
-  readDocumentKind,
-  readMarkdownBody,
-} from '@kamiazya/whiteboard-loro-adapter'
 import type { DocumentKind, SpatialCanvas } from '@kamiazya/whiteboard-model'
 import { documentIdSchema, LABEL_MAX_CHARS, utf16Max } from '@kamiazya/whiteboard-model'
 import type { TagLibrary } from '@kamiazya/whiteboard-plugin-visual'
-import type { LoroDoc } from 'loro-crdt'
 import { z } from 'zod'
-import { loadDocument } from '../document-io.js'
-import { composeCanvasScene, sceneEnvelope } from '../render/compose-canvas-scene.js'
-import { composeMarkdownScene } from '../render/compose-markdown-scene.js'
+import { type DocumentSession, withDocument } from '../document-session.js'
+import { annotationsOf, canvasOf, kindOf, markdownBodyOf } from '../document-session-reads.js'
+import { composeCanvasPicture, sceneEnvelope } from '../render/compose-canvas-scene.js'
+import { composeMarkdownPicture } from '../render/compose-markdown-scene.js'
 import { loadReferenceGraph } from '../render/reference-graph.js'
+import { REFUSAL_NOTE, refusalNote } from '../render/refusal-note.js'
 import { fontAvailableOf, resolveTextMeasurer } from '../render/text-measurer.js'
 import { unknownStyleRefusal } from '../render/unknown-style.js'
 import type { ServerDeps } from '../server-deps.js'
@@ -96,7 +95,13 @@ class FragmentNotFoundError extends Error {
 }
 
 /**
- * The scene a MARKDOWN document renders as, from its body.
+ * The SVG's envelope: the scene's own document bounds (`sceneEnvelope`), so the
+ * viewBox starts where the drawing starts and makes room for the legend.
+ */
+const SCENE_RENDER_SVG: CorePictureAsk = { viewBox: 'document' }
+
+/**
+ * The picture a MARKDOWN document renders as, from its body.
  *
  * One function per kind, dispatched on the kind alone: the two differ in what
  * they read (a body against a canvas), what a fragment SELECTS (a section
@@ -104,41 +109,48 @@ class FragmentNotFoundError extends Error {
  * two arms of one `if`, those three differences were interleaved with the
  * setup shared around them.
  */
-async function markdownScene(
+async function markdownPicture(
   deps: ServerDeps,
   input: CanvasRenderSvgInput,
-  doc: LoroDoc,
+  session: DocumentSession,
   measure: MeasureText,
   fontAvailable: ReturnType<typeof fontAvailableOf>,
-): Promise<Scene> {
-  const body = readMarkdownBody(doc)
+  onRefused: (refusal: LayoutRefusal) => void,
+): Promise<PicturedScene> {
+  const body = await markdownBodyOf(session)
   const loaded = input.embedReferences
     ? await loadReferenceGraph(deps, input.workspaceId, { bodies: [body] })
     : undefined
-  const references = loaded?.seams
-  const whole = resolveReferences(parseMarkdownBody(body), references?.resolveAlias)
-  const root = input.fragment === undefined ? whole : selectMarkdownSection(whole, input.fragment)
-  if (root === undefined) {
+  const picture = composeMarkdownPicture(
+    body,
+    measure,
+    {
+      references: loaded?.seams,
+      style: input.style,
+      fontAvailable,
+      onRefused,
+      ...(input.fragment === undefined ? {} : { section: input.fragment }),
+      ...(await laidOutBy(deps)),
+      ...(await drawnTagLibrary(deps, input.workspaceId, [], loaded?.graph)),
+    },
+    SCENE_RENDER_SVG,
+  )
+  if (picture === undefined) {
     throw new FragmentNotFoundError(input.documentId, input.fragment ?? '', 'markdown')
   }
-  const scene = composeMarkdownScene(root, measure, {
-    references,
-    style: input.style,
-    fontAvailable,
-    ...(await drawnTagLibrary(deps, input.workspaceId, [], loaded?.graph)),
-  })
-  return scene
+  return picture
 }
 
-/** The scene a SPATIAL document renders as, from its canvas. */
-async function canvasScene(
+/** The picture a SPATIAL document renders as, from its canvas. */
+async function canvasPicture(
   deps: ServerDeps,
   input: CanvasRenderSvgInput,
-  doc: LoroDoc,
+  session: DocumentSession,
   canvas: SpatialCanvas,
   measure: MeasureText,
   fontAvailable: ReturnType<typeof fontAvailableOf>,
-): Promise<Scene> {
+  onRefused: (refusal: LayoutRefusal) => void,
+): Promise<PicturedScene> {
   const part = input.fragment === undefined ? canvas : selectCanvasFragment(canvas, input.fragment)
   if (part === undefined) {
     throw new FragmentNotFoundError(input.documentId, input.fragment ?? '', 'spatial')
@@ -146,20 +158,76 @@ async function canvasScene(
   const loaded = input.embedReferences
     ? await loadReferenceGraph(deps, input.workspaceId, { canvases: [part] })
     : undefined
-  const core = await deps.layoutCore?.()
-  const scene = composeCanvasScene(part, measure, {
+  const options = {
     references: loaded?.seams,
-    ...(core === undefined ? {} : { core }),
+    ...(await laidOutBy(deps)),
     style: input.style,
     fontAvailable,
+    onRefused,
     // Colour by intent (ADR-0040 decision 5).
     ...(await drawnTagLibrary(deps, input.workspaceId, [part], loaded?.graph)),
     // With comments asked for, the export draws what the editor draws: a
     // thread about a passage of a node's text is a highlight behind those
     // words, a node set an outline around them.
-    ...(input.comments ? { threads: readAnnotations(doc) } : { commentLayer: false }),
-  })
-  return scene
+    ...(input.comments
+      ? { threads: await annotationsOf(session) }
+      : { commentLayer: false as const }),
+  }
+  return composeCanvasPicture(part, measure, options, SCENE_RENDER_SVG)
+}
+
+/**
+ * `wb_scene_render`'s output, carrying under `REFUSAL_NOTE` the words that say
+ * the document is drawn as a refusal (the layout past a cap the core holds it
+ * to), when it is; the output itself is unchanged, since the SVG is the notice.
+ */
+export type CanvasRenderSvgAnswer = CanvasRenderSvgOutput & { readonly [REFUSAL_NOTE]?: string }
+
+async function renderDocument(
+  deps: ServerDeps,
+  input: CanvasRenderSvgInput,
+): Promise<CanvasRenderSvgAnswer> {
+  const refusal = unknownStyleRefusal(input.style)
+  if (refusal !== undefined) throw new UnknownRenderStyleError(refusal)
+  await assertDocumentInWorkspace(deps.documentIndex, input.workspaceId, input.documentId)
+  return withDocument(deps, input.workspaceId, input.documentId, (session) =>
+    renderSession(deps, input, session),
+  )
+}
+
+async function renderSession(
+  deps: ServerDeps,
+  input: CanvasRenderSvgInput,
+  session: DocumentSession,
+): Promise<CanvasRenderSvgAnswer> {
+  const canvas = await canvasOf(session)
+  const measurer = await resolveTextMeasurer(deps)
+  const { measure } = measurer
+  const fontAvailable = fontAvailableOf(measurer)
+  // The doc's own recorded kind wins; the index row is the fallback for
+  // a document that predates kinds (wb_document_get's read path). Neither
+  // known reads as spatial, the kind every pre-kind document was.
+  const kind =
+    (await kindOf(session)) ??
+    (
+      await deps.documentIndex.resolveDocumentById({
+        workspaceId: input.workspaceId,
+        documentId: input.documentId,
+      })
+    )?.kind
+
+  let refused: LayoutRefusal | undefined
+  const onRefused = (said: LayoutRefusal) => {
+    refused = said
+  }
+  const { scene, svg } =
+    kind === 'markdown'
+      ? await markdownPicture(deps, input, session, measure, fontAvailable, onRefused)
+      : await canvasPicture(deps, input, session, canvas, measure, fontAvailable, onRefused)
+
+  const envelope = sceneEnvelope(scene)
+  const output = { svg, width: envelope.w, height: envelope.h }
+  return refused === undefined ? output : { ...output, [REFUSAL_NOTE]: refusalNote(refused) }
 }
 
 export function createCanvasRenderSvgTool(deps: ServerDeps) {
@@ -169,39 +237,14 @@ export function createCanvasRenderSvgTool(deps: ServerDeps) {
       'Render a document as SVG — a canvas as its laid-out scene, a markdown document as a page. A one-way projection: the SVG cannot be parsed back into a document. `embedReferences` draws what it links to (file nodes, `![[path]]` embeds, `#Heading` / `#Group` parts); `fragment` renders one part on its own. Comments are left out unless `comments` is true.',
     inputSchema: canvasRenderSvgInputSchema,
     outputSchema: canvasRenderSvgOutputSchema,
-    async execute(input: CanvasRenderSvgInput): Promise<CanvasRenderSvgOutput> {
-      const refusal = unknownStyleRefusal(input.style)
-      if (refusal !== undefined) throw new UnknownRenderStyleError(refusal)
-      await assertDocumentInWorkspace(deps.documentIndex, input.workspaceId, input.documentId)
-      const { doc, canvas } = await loadDocument(deps, input.workspaceId, input.documentId)
-      const measurer = await resolveTextMeasurer(deps)
-      const { measure } = measurer
-      const fontAvailable = fontAvailableOf(measurer)
-      // The doc's own recorded kind wins; the index row is the fallback for
-      // a document that predates kinds (wb_document_get's read path). Neither
-      // known reads as spatial, the kind every pre-kind document was.
-      const kind =
-        readDocumentKind(doc) ??
-        (
-          await deps.documentIndex.resolveDocumentById({
-            workspaceId: input.workspaceId,
-            documentId: input.documentId,
-          })
-        )?.kind
-
-      const scene =
-        kind === 'markdown'
-          ? await markdownScene(deps, input, doc, measure, fontAvailable)
-          : await canvasScene(deps, input, doc, canvas, measure, fontAvailable)
-
-      const envelope = sceneEnvelope(scene)
-      return {
-        svg: renderSceneToSvg(scene, { viewBox: envelope }),
-        width: envelope.w,
-        height: envelope.h,
-      }
-    },
+    execute: (input: CanvasRenderSvgInput): Promise<CanvasRenderSvgAnswer> =>
+      renderDocument(deps, input),
   }
+}
+
+/** The core `ServerDeps` hands a layout, as a spread for the scene options. */
+async function laidOutBy(deps: ServerDeps): Promise<{ core: LayoutCore }> {
+  return { core: await deps.layoutCore() }
 }
 
 /** The tag library as a spread for the scene options: present only when `drawsATag` says one is read. */

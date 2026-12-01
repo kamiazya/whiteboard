@@ -232,7 +232,11 @@ fn zod_chain(ty: &Ty<'_>) -> Chain {
 fn zod_plain_chain(ty: &Ty<'_>) -> Chain {
     match ty {
         Ty::Bool => Chain::new("boolean", vec![]),
-        Ty::Integer => Chain::new("number", vec![])
+        Ty::Integer { unsigned: true } => Chain::new("number", vec![])
+            .then("int", vec![])
+            .then("min", vec!["0".to_owned()])
+            .then("meta", vec!["{ maximum: undefined }".to_owned()]),
+        Ty::Integer { unsigned: false } => Chain::new("number", vec![])
             .then("int", vec![])
             .then("meta", vec!["{ minimum: undefined, maximum: undefined }".to_owned()]),
         Ty::Literal(value) => Chain::new("literal", vec![js_string(value)]),
@@ -432,10 +436,12 @@ pub(super) fn zod(checked: &Checked<'_>, source: &str) -> Result<String, Vec<Str
 
 /// A line holding only a string or template literal and its comma, which biome leaves as
 /// long as the string is: there is nowhere in it to break.
-fn lone_string(line: &str) -> bool {
+pub(super) fn lone_string(line: &str) -> bool {
     let line = line.trim_start();
-    line.strip_prefix('\'').is_some_and(|rest| rest.ends_with("',"))
-        || line.strip_prefix('`').is_some_and(|rest| rest.ends_with("`,"))
+    let line = line.strip_suffix(',').unwrap_or(line);
+    ["'", "\"", "`"]
+        .iter()
+        .any(|quote| line.len() > 1 && line.starts_with(quote) && line.ends_with(quote))
 }
 
 /// `out` when every line after its header fits biome's width: a longer line
@@ -514,7 +520,8 @@ fn rust_ty(ty: &Ty<'_>) -> String {
     match ty {
         Ty::Number { .. } => "f64".to_owned(),
         Ty::Bool => "bool".to_owned(),
-        Ty::Integer => "i64".to_owned(),
+        Ty::Integer { unsigned: true } => "u64".to_owned(),
+        Ty::Integer { unsigned: false } => "i64".to_owned(),
         Ty::Str { .. } | Ty::Literal(_) => "String".to_owned(),
         Ty::Array { item, .. } => format!("Vec<{}>", rust_ty(item)),
         Ty::Ref(name) => (*name).to_owned(),

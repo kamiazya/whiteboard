@@ -77,7 +77,11 @@
       "ignoreIssues": {
         // A generated module exports its whole contract, a schema and its
         // inferred type per definition, whether or not a consumer reads each.
-        "src/generated/spatial.zod.ts": ["exports", "types"]
+        "src/generated/spatial.zod.ts": ["exports", "types"],
+        // The refusals contract exports its whole table, params and code
+        // lists, whether or not a consumer reads each.
+        "src/generated/refusals.ts": ["exports", "types"],
+        "src/generated/refusal-codes.ts": ["exports", "types"]
       }
     },
     "packages/codec": {
@@ -111,6 +115,9 @@
       "project": ["src/**/*.ts"]
     },
     "packages/reference-graph": {
+      // The oracle recorder is run by hand (its header says how) and shares
+      // its replay with the recorded-oracle test.
+      "entry": ["scripts/record-graph-oracle.ts"],
       "project": ["src/**/*.ts"]
     },
     "packages/scene": {
@@ -133,27 +140,20 @@
       "project": ["src/**/*.ts"]
     },
     "packages/workspace-index": {
-      "project": ["src/**/*.ts"]
+      // The oracle recorder is run by hand (its header says how) and shares
+      // its replay and pinned-clock helpers with the recorded-oracle test.
+      "entry": ["scripts/record-index-oracle.ts"],
+      "project": ["src/**/*.ts"],
+      "ignoreIssues": {
+        // The record seam consumers move onto one at a time: the generic
+        // store and the lease-held alias are named by no consumer until the
+        // first of them holds an engine lease.
+        "src/index.ts": ["exports", "types"],
+        "src/workspace-docs.ts": ["types"]
+      }
     },
     "packages/canvas-render": {
-      // A hand-run measurement (QR-22b), not a build step: it bundles the
-      // boundary harness and runs it on Node, Chromium and workerd.
-      "entry": ["scripts/*.mjs"],
-      "project": ["src/**/*.ts", "scripts/**/*.mjs"],
-      // The Rust router shim stands in for `./edge-router.js` under
-      // vitest.rust.config.ts's alias, which knip does not read: the suites
-      // importing DETOUR_REACH_PX and detourCandidates from `./edge-router.js`
-      // reach these re-exports only through it. The side-choice search's shim
-      // stands in for `./spatial-edges.js` the same way, and nothing imports
-      // it by its own path at all.
-      // The boundary harness is read by the bundle scripts/route-layout-boundary.mjs
-      // generates (an entry written as a string), and by the node bench for its
-      // boards alone, so knip sees the rest of its surface unused.
-      "ignoreIssues": {
-        "src/test-utils/wasm/route-layout-boundary.ts": ["exports", "types"],
-        "src/test-utils/wasm/edge-router.ts": ["exports"],
-        "src/test-utils/wasm/spatial-edges.ts": ["files", "exports"]
-      }
+      "project": ["src/**/*.ts"]
     },
     "packages/plugin-visual": {
       // A hand-run regenerator, not a build step: the emoji catalog it
@@ -201,12 +201,6 @@
     // `scripts/measure/search-quality-embedding.mjs` runnable from a clone,
     // which is the only place either is ever run.
     "@huggingface/transformers",
-    // Referenced only as a createRequire().resolve() string in apps/web's
-    // vite.config.ts / vitest.browser.config.ts: the direct devDependency is
-    // what makes that resolve legal under pnpm's strict node_modules, and the
-    // alias it feeds pins the package's DOM-free build so worker chunks that
-    // contain remark can evaluate. Knip only follows import statements.
-    "decode-named-character-reference",
     // docs-snapshots `@docs-assets/*` alias resolves through Vite's
     // `resolve.alias` (vitest.docs-snapshots.config.ts) to files under
     // docs/assets/, not an npm package.

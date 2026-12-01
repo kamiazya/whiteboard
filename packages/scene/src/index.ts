@@ -9,13 +9,8 @@
  * scene is.
  */
 export type {
-  DecorationContext,
-  NodeDecoration,
-  NodeOutline,
   RenderContribution,
   RoutableElement,
-  ScenePoint,
   ShapeContribution,
-  ShapeTable,
 } from './contribution.js'
 export type * from './scene-graph.js'

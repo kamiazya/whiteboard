@@ -6,9 +6,15 @@
  * number instead of a mounted editor.
  */
 
-import type { MeasureText } from '@kamiazya/whiteboard-canvas-render'
-import { referenceSeams } from '@kamiazya/whiteboard-canvas-render'
-import { createFixedMeasure } from '@kamiazya/whiteboard-canvas-render/test-utils'
+import {
+  type CanvasLayoutRequest,
+  constantRatioMeasureText,
+  layoutSpatialCanvasWithAnchors,
+  type MeasureText,
+  referenceWire,
+  type SpatialLayoutOptions,
+} from '@kamiazya/whiteboard-canvas-render'
+import { createFixedMeasure, fakeLayoutCore } from '@kamiazya/whiteboard-canvas-render/test-utils'
 import type { SpatialCanvas, SpatialNode } from '@kamiazya/whiteboard-model'
 import {
   fileNode as buildFileNode,
@@ -17,10 +23,11 @@ import {
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { renderCanvasToSvg } from '../../lib/spatial/scene-render.js'
+import { editorLayoutBase } from '../../lib/spatial/scene-render-core.js'
 import { useFileSeamScene } from './use-file-seam-scene.js'
 
 const measure: MeasureText = () => ({ advanceWidth: 0, ascent: 0, descent: 0, lineGap: 0 })
-const references = referenceSeams(new Map())
+const references = referenceWire(new Map())
 const fixedMeasure = createFixedMeasure({
   advance: (text) => text.length * 6,
   ascent: 10,
@@ -140,5 +147,188 @@ describe('useFileSeamScene fragments', () => {
     await waitFor(() => expect(draw()).toContain('typeset-math'))
     expect(math).toHaveBeenCalledTimes(1)
     expect(result.current.wire.fragments).toEqual([['math:x^2', fragment]])
+  })
+})
+
+describe('useFileSeamScene reference chrome', () => {
+  const inner: SpatialCanvas = canvasOf([
+    buildTextNode({ id: 'i', x: 0, y: 0, width: 120, height: 60, text: 'inside' }),
+  ])
+  const board = canvasOf([
+    buildFileNode({ id: 'fa', file: 'doc-a', x: 0, y: 0, width: 260, height: 180 }),
+    buildFileNode({ id: 'fb', file: 'doc-b', x: 300, y: 0, width: 160, height: 80 }),
+    buildFileNode({ id: 'fg', file: 'doc-gone', x: 0, y: 220, width: 160, height: 80 }),
+    buildFileNode({ id: 'fc', file: 'doc-c', x: 300, y: 220, width: 160, height: 80 }),
+  ])
+  const wire = referenceWire(
+    new Map([
+      ['doc-a', { name: 'Stored A', canvas: inner }],
+      ['doc-b', { name: 'Stored B', body: '# B\n\nprose' }],
+      ['doc-gone', null],
+    ]),
+    { extras: new Map([['doc-b', { label: 'Extra B' }]]) },
+  )
+  const fileRefOptions = [
+    { file: 'doc-a', label: 'Alpha' },
+    { file: 'doc-b', label: 'Beta' },
+    { file: 'doc-elsewhere', label: 'Not on this board' },
+  ]
+  const missingFileRef = (file: string) => file === 'doc-gone'
+
+  it('labels a file node inside a canvas the board loads, as the function overlay did', async () => {
+    const nested = canvasOf([
+      buildFileNode({ id: 'inner-f', file: 'doc-deep', x: 0, y: 0, width: 160, height: 80 }),
+    ])
+    const outer = canvasOf([
+      buildFileNode({ id: 'fo', file: 'doc-outer', x: 0, y: 0, width: 400, height: 300 }),
+    ])
+    const loaded = referenceWire(new Map([['doc-outer', { canvas: nested }]]))
+    const options = [{ file: 'doc-deep', label: 'Deep label' }]
+    const { result } = renderHook(() =>
+      useFileSeamScene({
+        canvas: outer,
+        zoom: 1,
+        references: loaded,
+        fileRefOptions: options,
+        missingFileRef: undefined,
+        resolvedMeasure: fixedMeasure,
+        theme: 'light',
+      }),
+    )
+    await waitFor(() => expect(result.current.wire.expandedFileIds).toEqual(['fo']))
+    const after = renderCanvasToSvg(outer, {
+      measure: fixedMeasure,
+      ...result.current.fileSeamOptions,
+    })
+    expect(after.svg).toContain('Deep label')
+  })
+
+  /** The one request a layout with `options` hands the core, through the editor's own base. */
+  function requestFor(canvas: SpatialCanvas, options: Partial<SpatialLayoutOptions>) {
+    const asked: CanvasLayoutRequest[] = []
+    const core = fakeLayoutCore({
+      layout: {
+        layoutSpatialCanvas: (request) => {
+          asked.push(request)
+          return { scene: { nodes: [] }, anchors: new Map(), degradations: [] }
+        },
+      },
+    })
+    const base = editorLayoutBase({ measure: constantRatioMeasureText })
+    layoutSpatialCanvasWithAnchors(canvas, { ...base, ...options, core })
+    expect(asked).toHaveLength(1)
+    return asked[0]
+  }
+
+  it('keeps the chrome of file nodes past the loading budget, which bounds content only', () => {
+    // 256 is the walk's loading budget (REFERENCE_BUDGET): two more distinct
+    // references than that, the last two labelled and dangling. The budget
+    // bounds what is LOADED; a label and a dangling mark are chrome the host
+    // already holds, so they ride the wire for every node on the board.
+    const many = canvasOf(
+      Array.from({ length: 258 }, (_, i) =>
+        buildFileNode({
+          id: `n${i}`,
+          file: `doc-${i}`,
+          x: (i % 20) * 60,
+          y: Math.floor(i / 20) * 40,
+          width: 50,
+          height: 30,
+        }),
+      ),
+    )
+    const options = [{ file: 'doc-256', label: 'Past the budget' }]
+    const { result } = renderHook(() =>
+      useFileSeamScene({
+        canvas: many,
+        zoom: 1,
+        references: referenceWire(new Map()),
+        fileRefOptions: options,
+        missingFileRef: (file) => file === 'doc-257',
+        resolvedMeasure: constantRatioMeasureText,
+        theme: 'light',
+      }),
+    )
+    const extras = Object.fromEntries(result.current.wire.references?.extras ?? [])
+    expect(extras['doc-256']).toEqual({ label: 'Past the budget' })
+    expect(extras['doc-257']).toEqual({ missing: true })
+    // And the request the core is handed carries the same chrome.
+    const request = requestFor(many, result.current.fileSeamOptions)
+    const asked = Object.fromEntries(request?.references?.extras ?? [])
+    expect(asked['doc-256']).toEqual({ label: 'Past the budget' })
+    expect(asked['doc-257']).toEqual({ missing: true })
+  })
+
+  it('hands the core the chrome a host holds without a wire, and draws its labels', () => {
+    const { result } = renderHook(() =>
+      useFileSeamScene({
+        canvas: board,
+        zoom: 1,
+        references: undefined,
+        fileRefOptions,
+        missingFileRef,
+        resolvedMeasure: fixedMeasure,
+        theme: 'light',
+      }),
+    )
+    const { fileSeamOptions, wire: handed } = result.current
+    // Nothing to expand into: a host with no wire resolves no content.
+    expect(fileSeamOptions.expandFileNode).toBeUndefined()
+    // The chrome rides a wire of its own: the board's labels and its dangling
+    // reference, never a label for a file this board does not show.
+    const chrome = {
+      'doc-a': { label: 'Alpha' },
+      'doc-b': { label: 'Beta' },
+      'doc-gone': { missing: true },
+    }
+    expect(Object.fromEntries(handed.references?.extras ?? [])).toEqual(chrome)
+    expect(handed.references?.entries).toEqual([])
+    expect(
+      Object.fromEntries(requestFor(board, fileSeamOptions)?.references?.extras ?? []),
+    ).toEqual(chrome)
+    const after = renderCanvasToSvg(board, { measure: fixedMeasure, ...fileSeamOptions })
+    expect(after.svg).toContain('Alpha')
+    expect(after.svg).toContain('Beta')
+  })
+
+  it("hands the core the editor's own layout options as a request, extras and fragment table included", async () => {
+    const { result } = renderHook(() =>
+      useFileSeamScene({
+        canvas: board,
+        zoom: 1,
+        references: wire,
+        fileRefOptions,
+        missingFileRef,
+        resolvedMeasure: constantRatioMeasureText,
+        theme: 'light',
+      }),
+    )
+    await waitFor(() => expect(result.current.wire.expandedFileIds).toEqual(['fa']))
+    const ask = (options: Partial<SpatialLayoutOptions>) => {
+      const asked: CanvasLayoutRequest[] = []
+      const core = fakeLayoutCore({
+        layout: {
+          layoutSpatialCanvas: (request) => {
+            asked.push(request)
+            return { scene: { nodes: [] }, anchors: new Map(), degradations: [] }
+          },
+        },
+      })
+      const base = editorLayoutBase({ measure: constantRatioMeasureText })
+      // An option no request carries would throw `CoreUnaskable` here.
+      layoutSpatialCanvasWithAnchors(board, { ...base, ...options, core })
+      return { asked }
+    }
+    // Every option the editor lays out with, its typeset math and diagrams
+    // included: they ride as a table, which the core answers from.
+    const { asked } = ask(result.current.fileSeamOptions)
+    expect(asked).toHaveLength(1)
+    expect(asked[0]?.expand).toEqual(['fa'])
+    expect(Object.fromEntries(asked[0]?.references?.extras ?? [])).toEqual({
+      'doc-a': { label: 'Alpha' },
+      'doc-b': { label: 'Beta' },
+      'doc-gone': { missing: true },
+    })
+    expect(asked[0]?.fragments).toEqual([])
   })
 })

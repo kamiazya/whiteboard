@@ -2,6 +2,24 @@
   "$comment": "Every `#[expect(lint)]` in the Rust workspace, counted per crate per lint, held from both sides by tools/arch-lint's expect-ledger.test.ts: a new expectation fails until it is listed here with a reason, and an entry whose count no longer matches fails too, so the ledger only shrinks by deletion. A site with two lints counts once for each. The reason is why the lint is wrong FOR THAT CLASS of site; the site's own `reason = \"...\"` says why for the one expression. A lint the workspace should instead satisfy belongs in the code, not here.",
   "entries": [
     {
+      "crate": "crates/adapters/mcp",
+      "lint": "clippy::cast_possible_truncation",
+      "count": 1,
+      "reason": "a JSON-RPC id read as the integer JavaScript reads, checked whole and within 2^53 beside the cast"
+    },
+    {
+      "crate": "crates/ops/ops",
+      "lint": "clippy::cast_possible_truncation",
+      "count": 1,
+      "reason": "a count a text-limit breach carries, which the judge writes as the double of a u32: a whole number in range"
+    },
+    {
+      "crate": "crates/ops/ops",
+      "lint": "clippy::cast_sign_loss",
+      "count": 1,
+      "reason": "the same count as cast_possible_truncation: written from a u32, never negative"
+    },
+    {
       "crate": "crates/bindings/wasm",
       "lint": "clippy::cast_possible_truncation",
       "count": 2,
@@ -20,6 +38,18 @@
       "reason": "the same count-from-f64 reads as cast_possible_truncation: checked non-negative first"
     },
     {
+      "crate": "crates/bindings/wasm",
+      "lint": "clippy::needless_pass_by_value",
+      "count": 2,
+      "reason": "a wasm-bindgen export takes an imported JS object by value, which is the only way the glue hands one over; the layout and the query borrow it"
+    },
+    {
+      "crate": "crates/bindings/wasm",
+      "lint": "clippy::panic",
+      "count": 1,
+      "reason": "poison_instance, the oracle-only export that traps on purpose so the shim's recovery runs against a real abort"
+    },
+    {
       "crate": "crates/core/canvas-render",
       "lint": "clippy::cast_precision_loss",
       "count": 1,
@@ -34,14 +64,44 @@
     {
       "crate": "crates/core/canvas-render",
       "lint": "clippy::cast_possible_truncation",
-      "count": 1,
-      "reason": "the digest's free-region grid counts cells as doubles the way the TypeScript does, and a u32 index is made once from a double already known to be a whole number in 0..=250_000 (the cell budget, or a clamped span inside it)"
+      "count": 2,
+      "reason": "the digest's free-region grid counts cells as doubles the way the TypeScript does, and a u32 index is made once from a double already known to be a whole number in 0..=250_000 (the cell budget, or a clamped span inside it); and the SVG serializer writes a coordinate that is a whole number below 2^53 in magnitude through an i64, which holds it exactly, rather than through the exact toFixed expansion"
     },
     {
       "crate": "crates/core/canvas-render",
       "lint": "clippy::cast_sign_loss",
       "count": 1,
       "reason": "the same cell count read as cast_possible_truncation: clamped to zero or above before the one conversion"
+    },
+    {
+      "crate": "crates/core/crdt",
+      "lint": "clippy::cast_precision_loss",
+      "count": 4,
+      "reason": "a loro integer read as the f64 a JavaScript number holds: npm loro-crdt hands every i64 to JavaScript as a number, so one past +-2^53 rounds the same way there (tests/value_conversion.rs pins 2^53 + 1 and 2^62); the second compares two anchor offsets on the rounded value, which the schema's safe-integer check has already bounded; the third answers a document's state size as the double the TypeScript counts in, a size past 2^53 units being past what a document can hold; the fourth compares two stored numbers in a content restore as JavaScript reads them, rounded the same way"
+    },
+    {
+      "crate": "crates/core/crdt",
+      "lint": "dead_code",
+      "count": 2,
+      "reason": "tests/support is shared by the recordings' tests and each test binary uses some of it; the expectation sits on the module in each binary that leaves some of it unused (annotation_cases.rs, text_limit_cases.rs)"
+    },
+    {
+      "crate": "crates/core/crdt",
+      "lint": "clippy::disallowed_methods",
+      "count": 1,
+      "reason": "tests/rust_to_js.rs regenerates the committed Rust-written corpus when a developer sets WHITEBOARD_RECORD_RUST_CRDT_CORPUS: the one environment read and the one file write, in a test only, since core has no port for either"
+    },
+    {
+      "crate": "crates/core/workspace-index",
+      "lint": "clippy::cast_precision_loss",
+      "count": 1,
+      "reason": "a trash row's stored time, or a container's text length, answered as the double a JavaScript number holds; each is a safe integer, which a double holds exactly"
+    },
+    {
+      "crate": "crates/core/workspace-index",
+      "lint": "dead_code",
+      "count": 6,
+      "reason": "tests/hosted_cases.rs, tests/record_read_cases.rs and tests/workspace_write_cases.rs borrow whiteboard-crdt's shared recording helpers (tests/support) and tests/engine_oracle.rs, tests/hosted_write_cases.rs and tests/workspace_record_write_cases.rs its writer replay (tests/write_replay), and each uses some of them"
     },
     {
       "crate": "crates/core/edge-routing",
@@ -70,14 +130,20 @@
     {
       "crate": "crates/core/edge-routing",
       "lint": "clippy::float_cmp",
-      "count": 16,
-      "reason": "the TypeScript compares coordinates with === and the port must agree on exactly the same equalities; an epsilon here would change which edges count as aligned (one more each in tests/grid_route_optimality.rs, whose reference compares grid lines the same way, tests/ink_properties.rs, whose oracle skips an axis-aligned segment the same way, tests/crossing_sweep_properties.rs, whose integer-quantized scores the sweep owes the scan exactly, tests/edge_rules_properties.rs, whose costs are exact integers, and tests/edge_routing_properties.rs, whose route coordinates the TypeScript compares with toBe, and tests/survivors_config_score.rs, whose costs and accounts are exact integers)"
+      "count": 18,
+      "reason": "the TypeScript compares coordinates with === and the port must agree on exactly the same equalities; an epsilon here would change which edges count as aligned (one more each in tests/grid_route_optimality.rs, whose reference compares grid lines the same way, tests/ink_properties.rs, whose oracle skips an axis-aligned segment the same way, tests/crossing_sweep_properties.rs, whose integer-quantized scores the sweep owes the scan exactly, tests/edge_rules_properties.rs, whose costs are exact integers, and tests/edge_routing_properties.rs, whose route coordinates the TypeScript compares with toBe, tests/survivors_config_score.rs, whose costs and accounts are exact integers, tests/edge_penalty_examples.rs, whose costs are exact integers, and src/edge_rules/side_examples.rs, whose windows and costs are exact integers)"
     },
     {
       "crate": "crates/core/edge-routing",
       "lint": "clippy::manual_midpoint",
       "count": 4,
       "reason": "f64::midpoint avoids the overflow (a + b) / 2 has, and the TypeScript's expression overflows where midpoint would not; the port reproduces the TypeScript bit for bit"
+    },
+    {
+      "crate": "crates/core/edge-routing",
+      "lint": "clippy::stable_sort_primitive",
+      "count": 1,
+      "reason": "a sort of indices, which no two equal keys can tell apart, so stable and unstable answer alike (sort_unstable is a disallowed method here anyway); the stable sort over usize is already linked for BTreeSet<usize>, and a sort_by spelling instantiated a second copy of it, 6761 bytes of the cargo artifact"
     },
     {
       "crate": "crates/core/markdown",
@@ -134,10 +200,34 @@
       "reason": "the upstream state machine and tree builder are long functions by design (`state::call` is one match arm per state, 400 lines); they are kept as they are so a later upstream fix can be compared against them, and arch-lint's function-size ledger records each one"
     },
     {
+      "crate": "crates/core/model",
+      "lint": "clippy::inline_always",
+      "count": 1,
+      "reason": "canvas_value's Fields::field, the generic glue instantiated once per field reader over the one non-generic key search: left to the inliner across the crate boundary, its copies measured 12 to 20 KB more of the shipped wasm artifact, past its size ceiling"
+    },
+    {
+      "crate": "crates/core/search",
+      "lint": "clippy::disallowed_methods",
+      "count": 1,
+      "reason": "tests/unicode_tables.rs regenerates src/tables.rs when a developer sets UPDATE_UNICODE_TABLES: the one environment read and the one file write, in a test only, since the generator needs the crates that stay out of the shipped module and core has no port for either"
+    },
+    {
       "crate": "crates/core/scene",
       "lint": "clippy::struct_excessive_bools",
       "count": 1,
       "reason": "a text run's presence-only flags (emphasis, strong, code, deleted, truncated, overflows) mirror the vocabulary's fields one for one; a flags struct would be a second spelling of the same six words"
+    },
+    {
+      "crate": "crates/core/det",
+      "lint": "clippy::arithmetic_side_effects",
+      "count": 1,
+      "reason": "the proleptic Gregorian date of a day count, bounded by the ECMAScript time range (about 1e8 days), so every intermediate sits orders of magnitude inside i64"
+    },
+    {
+      "crate": "crates/core/det",
+      "lint": "clippy::cast_possible_truncation",
+      "count": 1,
+      "reason": "a millisecond time value truncated toward zero after the range check on the line before, which i64 holds"
     },
     {
       "crate": "crates/fuzz",

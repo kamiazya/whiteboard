@@ -21,13 +21,10 @@ vi.mock('../config.js', () => ({
 }))
 
 // Use dynamic import so it runs after the mock is resolved.
-const {
-  saveDocument,
-  loadDocument,
-  compactWorkspace,
-  setDocumentSavedListener,
-  openWorkspaceDocIfStored,
-} = await import('./document-store.js')
+const { saveDocument, loadDocument, compactWorkspace, setDocumentSavedListener } = await import(
+  './document-store.js'
+)
+const { storedWorkspaceRecordCopy } = await import('./_test-workspace-record.js')
 const {
   scheduleAutoCompact,
   installAutoCompact,
@@ -69,7 +66,7 @@ function declinedFor(records: { scope: string; msg: string; data?: unknown }[]):
  * so there is one stamp per workspace and not one per document.
  */
 async function readLastCompactedAt(): Promise<number | null> {
-  const workspaceDoc = await openWorkspaceDocIfStored(SESSION1)
+  const workspaceDoc = await storedWorkspaceRecordCopy(SESSION1)
   if (workspaceDoc === null) return null
   return readWorkspaceMeta(workspaceDoc).lastCompactedAt ?? null
 }
@@ -116,7 +113,7 @@ async function buildCompactableCanvas(path: string): Promise<{
   }
   await saveDocument(SESSION1, path, doc)
   const store = new FileVersionStore()
-  const version = await store.save(SESSION1, path, doc, { auto: true })
+  const version = await store.save(SESSION1, path, { auto: true })
   for (let i = 0; i < 30; i++) {
     const m = list.insertContainer(list.length, new LoroMap())
     m.set('id', `extra-${i}`)
@@ -176,7 +173,7 @@ describe('compactWorkspace', () => {
     const doc = new LoroDoc()
     const store = new FileVersionStore()
     await saveDocument(SESSION1, 'broken', doc)
-    await store.save(SESSION1, 'broken', doc, { auto: true })
+    await store.save(SESSION1, 'broken', { auto: true })
     const db = await getDb(tempDir)
     // Corrupt the workspace record's snapshot rows directly — the
     // beforeBytes read succeeds (the header is intact), but re-opening the
@@ -208,22 +205,22 @@ describe('compactWorkspace', () => {
     expect(live.getMovableList('elements').length).toBe(60)
 
     // Restoring the oldest version should still work at the cut point.
-    const past = await store.load(SESSION1, v.id)
-    expect(past).not.toBeNull()
-    expect(past!.getMovableList('elements').length).toBe(30)
+    const pastBytes = await store.load(SESSION1, v.id)
+    expect(pastBytes).not.toBeNull()
+    expect(LoroDoc.fromSnapshot(pastBytes!).getMovableList('elements').length).toBe(30)
 
     // Compaction prunes history, not state, so the frontier written for the
     // shallow workspace record must still match the live workspace doc's
     // current oplog version — later saves keep appending from it.
     const { getDb } = await import('./db/index.js')
     const { LibsqlDocumentStore } = await import('./libsql/libsql-document-store.js')
-    const { getWorkspaceDoc } = await import('./document-store.js')
+    const { workspaceRecordCopy } = await import('./_test-workspace-record.js')
     const db = await getDb(tempDir)
     const libsqlStore = new LibsqlDocumentStore(db)
     const frontierResult = await libsqlStore.readFrontier({
       docRef: { kind: 'workspace-tree', workspaceId: SESSION1 },
     })
-    const workspaceDoc = await getWorkspaceDoc(SESSION1)
+    const workspaceDoc = await workspaceRecordCopy(SESSION1)
     expect(frontierResult?.frontier).toEqual(workspaceDoc.oplogVersion().encode())
   })
 
@@ -254,9 +251,9 @@ describe('compactWorkspace', () => {
     // on the workspace record's oplog, so the shared timestamp lives on the
     // workspace meta — and only successful compaction writes it, same as the
     // row stamp ('untouched' compacted nothing above).
-    const { openWorkspaceDocIfStored } = await import('./document-store.js')
+    const { storedWorkspaceRecordCopy } = await import('./_test-workspace-record.js')
     const { readWorkspaceMeta } = await import('@kamiazya/whiteboard-loro-adapter')
-    const workspaceDoc = await openWorkspaceDocIfStored(SESSION1)
+    const workspaceDoc = await storedWorkspaceRecordCopy(SESSION1)
     expect(workspaceDoc).not.toBeNull()
     if (workspaceDoc === null) throw new Error('unreachable')
     const wsStamp = readWorkspaceMeta(workspaceDoc).lastCompactedAt
@@ -287,7 +284,7 @@ describe('compactWorkspace', () => {
     await saveDocument(SESSION1, 'test', doc)
 
     const store = new FileVersionStore()
-    await store.save(SESSION1, 'test', doc, { auto: true })
+    await store.save(SESSION1, 'test', { auto: true })
 
     for (let i = 0; i < 30; i++) {
       const m = list.insertContainer(list.length, new LoroMap())
@@ -451,17 +448,12 @@ describe('auto-compact', () => {
     expect(await readLastCompactedAt()).toBe(settled)
   })
 
-  it('keeps the cached doc coherent through an auto-compact — the next save does not clobber the compacted record', async () => {
-    // The legacy trap was a cached full doc re-exporting its entire history
-    // over a freshly shallowed record. The workspace record's compaction
-    // writes its OWN live doc's frontier, so the cache needs no eviction —
-    // this pins that a post-compact edit round-trips instead of resurrecting
-    // pre-compact bytes or losing the edit.
+  it('survives an auto-compact — the next save does not clobber the compacted record', async () => {
+    // The legacy trap was a full doc re-exporting its entire history over a
+    // freshly shallowed record. The workspace record's compaction writes its
+    // OWN live doc's frontier — this pins that a post-compact edit round-trips
+    // instead of resurrecting pre-compact bytes or losing the edit.
     const { LoroMap } = await import('loro-crdt')
-    const { peekDoc, clearDocCacheForTests } = await import('./doc-cache.js')
-    const { getDoc } = await import('./document-store.js')
-
-    clearDocCacheForTests()
 
     const doc = new LoroDoc()
     const list = doc.getMovableList('elements')
@@ -472,7 +464,7 @@ describe('auto-compact', () => {
     doc.commit()
     await saveDocument(SESSION1, 'cached', doc)
     const store = new FileVersionStore()
-    await store.save(SESSION1, 'cached', doc, { auto: true })
+    await store.save(SESSION1, 'cached', { auto: true })
     for (let i = 0; i < 30; i++) {
       const m = list.insertContainer(list.length, new LoroMap())
       m.set('id', `x-${i}`)
@@ -480,15 +472,12 @@ describe('auto-compact', () => {
     doc.commit()
     await saveDocument(SESSION1, 'cached', doc, { overwrite: true })
 
-    await getDoc(SESSION1, 'cached')
-    expect(peekDoc(SESSION1, 'cached')).toBeDefined()
-
     scheduleAutoCompact(SESSION1, store, { debounceMs: 50 })
     await _awaitAutoCompactIdleForTests()
     {
-      const { openWorkspaceDocIfStored } = await import('./document-store.js')
+      const { storedWorkspaceRecordCopy } = await import('./_test-workspace-record.js')
       const { readWorkspaceMeta } = await import('@kamiazya/whiteboard-loro-adapter')
-      const workspaceDoc = await openWorkspaceDocIfStored(SESSION1)
+      const workspaceDoc = await storedWorkspaceRecordCopy(SESSION1)
       expect(
         workspaceDoc && (readWorkspaceMeta(workspaceDoc).lastCompactedAt ?? null),
       ).not.toBeNull()
@@ -496,12 +485,11 @@ describe('auto-compact', () => {
 
     // Edit and save AFTER the compaction, then reload from stored bytes
     // only: everything survives.
-    const live = await getDoc(SESSION1, 'cached')
+    const live = await loadDocument(SESSION1, 'cached')
     live.getMap('root').set('post-compact', 'edit')
     live.commit()
     await saveDocument(SESSION1, 'cached', live, { overwrite: true })
     const { _clearWorkspaceDocCacheForTests } = await import('./document-store.js')
-    clearDocCacheForTests()
     _clearWorkspaceDocCacheForTests()
     const reloaded = await loadDocument(SESSION1, 'cached')
     expect(reloaded.getMovableList('elements').length).toBe(60)
@@ -878,7 +866,7 @@ describe('auto-compact disposal', () => {
     // Compaction refuses to cut history nothing pins, so the workspace needs
     // a version before the fold is even attempted.
     const store = new FileVersionStore()
-    await store.save(SESSION1, 'page', await loadDocument(SESSION1, 'page'), { auto: false })
+    await store.save(SESSION1, 'page', { auto: false })
 
     // Another instance appends, straight to the store — this instance's
     // cached workspace document knows nothing about it.

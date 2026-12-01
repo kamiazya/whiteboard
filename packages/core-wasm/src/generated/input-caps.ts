@@ -43,9 +43,41 @@ export const OKF_SERIALIZE_CAPS = Object.freeze({
   maxMillis: 3000,
 } as const)
 
+/** The caps of `whiteboard-wasm::search::search_op`. */
+export const SEARCH_OP_CAPS = Object.freeze({
+  maxBytes: 8388608,
+  maxDepth: 4,
+  maxMillis: 20000,
+  maxNodes: 4096,
+} as const)
+
 /** The caps of `whiteboard-wasm::spatial_edges::edge_route_layout`. */
 export const EDGE_ROUTE_LAYOUT_CAPS = Object.freeze({
   maxBytes: 262144,
   maxDepth: 2,
   maxMillis: 5000,
+} as const)
+
+/** The caps of `whiteboard-wasm::spatial_layout::layout_query`. */
+export const LAYOUT_QUERY_CAPS = Object.freeze({
+  maxBytes: 8388608,
+  maxDepth: 128,
+  maxMillis: 60000,
+  maxNodes: 4096,
+} as const)
+
+/** The caps of `whiteboard-wasm::spatial_layout::layout_spatial_canvas`. */
+export const LAYOUT_SPATIAL_CANVAS_CAPS = Object.freeze({
+  maxBytes: 8388608,
+  maxDepth: 128,
+  maxMillis: 100000,
+  maxNodes: 4096,
+} as const)
+
+/** The caps of `whiteboard-wasm::spatial_layout::register_layout_fonts`. */
+export const REGISTER_LAYOUT_FONTS_CAPS = Object.freeze({
+  maxBytes: 67108864,
+  maxDepth: 128,
+  maxMillis: 2000,
+  maxNodes: 64,
 } as const)

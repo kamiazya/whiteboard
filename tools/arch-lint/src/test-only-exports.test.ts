@@ -87,21 +87,12 @@ const EXPORTED_FOR_ITS_TEST: readonly string[] = [
   'apps/web/src/lib/theme-fonts.ts#themeFontFamilies',
   'apps/web/src/lib/user-settings-store.ts#defaultUserSettings',
   'apps/web/src/lib/user-settings-store.ts#migrateV4',
-  'packages/canvas-render/src/layout/comment-placement.ts#commentBubbleCandidates',
-  'packages/canvas-render/src/layout/edges/edge-crossing-sweep.ts#scoreSegmentPair',
-  'packages/canvas-render/src/layout/edges/edge-router.ts#DETOUR_REACH_PX',
-  'packages/canvas-render/src/layout/edges/edge-router.ts#detourCandidates',
-  'packages/canvas-render/src/layout/edges/edge-rules.ts#dominantAxisOrder',
-  'packages/canvas-render/src/layout/edges/spatial-edges.ts#routeCacheKey',
-  'packages/canvas-render/src/layout/nodes/inline-junction.ts#tailCharacter',
-  'packages/canvas-render/src/layout/passage-highlight.ts#passageBoxes',
   'packages/canvas-render/src/quality/polyline-geometry.ts#Point',
   'packages/canvas-render/src/quality/polyline-geometry.ts#Rect',
   'packages/canvas-render/src/quality/polyline-geometry.ts#segmentLength',
-  'packages/canvas-render/src/tidy-units.ts#mostlyInside',
   'packages/canvas-viewer/src/font-embedding.ts#fontBytesToDataUri',
   'packages/canvas-viewer/src/font-embedding.ts#viewerFontDataUri',
-  'packages/canvas-viewer/src/mount.ts#ViewerSceneError',
+  'packages/codec/src/spatial/census.ts#jsonSchemaLeafPaths',
   'packages/codec/src/spatial/codecs.ts#roundTrip',
   'packages/codec/src/spatial/json-canvas.ts#jsonCanvasNodeSchema',
   'packages/daemon-client/src/api-contracts/document-url.ts#WORKSPACE_DOCUMENT_API_ACTIONS',
@@ -129,7 +120,7 @@ const EXPORTED_FOR_ITS_TEST: readonly string[] = [
   'packages/mcp-server/src/server/canvas-client-notifier.ts#createCanvasClientNotifier',
   'packages/mcp-server/src/server/config-file.ts#applyConfigFileToEnv',
   'packages/mcp-server/src/server/export/headless-export.ts#HeadlessCanvasExportOptions',
-  'packages/mcp-server/src/server/export/headless-renderer.ts#buildSpatialScene',
+  'packages/mcp-server/src/server/export/headless-renderer.ts#buildSpatialPicture',
   'packages/mcp-server/src/server/export/installed-fonts.ts#FONT_EXTENSIONS',
   'packages/mcp-server/src/server/http-server.ts#StartHttpServerOptions',
   'packages/mcp-server/src/server/index.ts#parseArg',
@@ -200,23 +191,48 @@ const EXPORTED_FOR_ITS_TEST: readonly string[] = [
  */
 const PUBLISHED_WITHOUT_CONSUMER: readonly string[] = [
   'apps/web/src/lib/commit-debounce.ts#COMMIT_DEBOUNCE_MS',
-  'packages/canvas-render/src/layout/comment-placement.ts#COMMENT_BUBBLE_OFFSET_PX',
-  'packages/canvas-render/src/layout/comments.ts#COMMENT_PIN_SIZE_PX',
-  'packages/canvas-render/src/layout/nodes/node-outline.ts#outlineContains',
-  'packages/canvas-render/src/layout/scale-scene.ts#scaleScene',
   'packages/canvas-render/src/measure.ts#isFullWidthCodePoint',
   'packages/canvas-render/src/quality/composition-score.ts#CompositionScore',
   'packages/canvas-render/src/quality/drawing-score.ts#DrawingScore',
   'packages/canvas-render/src/quality/facet-score.ts#FacetScore',
   'packages/canvas-render/src/scene-bounds.ts#MIN_SCENE_EXTENT_PX',
   'packages/codec/src/spatial/census.ts#CensusFacet',
-  'packages/codec/src/spatial/census.ts#jsonSchemaLeafPaths',
   'packages/mcp-server/src/server/app-types.ts#ServerModeAppOptions',
   'packages/server-core/src/tools/canvas-edit-placement.ts#PLACEMENT_COLUMNS',
 ]
 
 /** Kept on purpose, each with why. */
 const INTENTIONAL: Readonly<Record<string, string>> = {
+  'packages/plugin-visual/src/emoji/searchable.ts#emojiSearchTerms':
+    "every catalog character's search terms, which emoji-search-table.test.ts writes out as the table the Rust core reads (`emoji-search-terms.tsv`); the shipped reader is `emojiSearchText` beside it",
+  'packages/mcp-server/src/server/store/document-store.ts#saveDocument':
+    'a document handed to the store as a LoroDoc, which the store and route tests build their fixtures with; its shipped caller is `saveDocumentBytes` beside it, which opens the bytes it is given as a document first',
+  'packages/loro-adapter/src/workspace-tree.ts#resolveWorkspaceDocument':
+    "the document a path names, read from a LoroDoc workspace record, which the store tests inspect the cached instance through; shipped reads resolve a path through a record session's `workspaceDocumentEntry` query, which both record kinds answer",
+  'packages/mcp-server/src/server/store/workspace-doc-cache.ts#workspaceDocCacheMaxEntries':
+    "how many records the cache keeps resident, which the cache's tests fill past to watch the bound drop one; nothing shipped asks, since the cache applies it itself",
+  'packages/mcp-server/src/server/store/workspace-doc-cache.ts#releaseWorkspaceDocLoan':
+    'gives back the loan a cache-backed `WorkspaceDocs` made of a record, which the store tests do for a record they opened through it; shipped holders release it through the index kind `cacheBackedRecordKind` builds',
+  'packages/mcp-server/src/server/store/workspace-record-kind.ts#LEASE_IDLE_MS':
+    "how long an unused lease is kept, which the idle-release test advances time past; the lease kind's own `idleMs` is the one shipped reader",
+  'packages/canvas-render/src/edge-arrows.ts#edgeArrowEnds':
+    "which ends of an edge carry an arrowhead, the TypeScript statement of the rule the core's routing is checked against: its shipped consumers left with the TypeScript SVG backend (ADR-0054 A3.6), and edge-touching-boxes.rust.test.ts asks it, independently of the core, whether the router's touching-box path ends in a head",
+  'packages/scene/src/scene-graph.ts#ShapeSceneNode':
+    "a scene node's vocabulary type, in the `SceneNode` union and exported by the scene entry for the tests and tools that read a laid-out scene; its shipped consumer was the TypeScript SVG backend (deleted, ADR-0054 A3.6)",
+  'packages/scene/src/scene-graph.ts#CodeBlockNode':
+    "a scene node's vocabulary type, in the `SceneNode` union and exported by the scene entry for the tests and tools that read a laid-out scene; its shipped consumer was the TypeScript SVG backend (deleted, ADR-0054 A3.6)",
+  'packages/canvas-render/src/layout/spatial-canvas.ts#layoutSpatialCanvasWithAnchors':
+    "a canvas's layout with no picture: every web surface now asks the core for its picture in the same call (`layoutSpatialCanvasPicture` / `layoutSpatialCanvasKeyedPicture`, ADR-0054 A3.3), and the web's browser tests read the scene and anchors alone through it — drag-frame-budget's layout-alone rows and the host-measure benches",
+  'packages/canvas-render/src/layout/spatial-canvas.ts#layoutSpatialEdges':
+    "the drag overlay's edge layer alone, with no picture: the overlay itself draws through `layoutSpatialEdgesPicture` (ADR-0054 A3.2), whose layer core-picture-web.rust.test.ts holds equal to this one, and live-drag-parity.rust.test.ts holds this layer to the committed layout's edges; the reference both judgements are stated against, and drag-frame-budget's layer-alone row",
+  'packages/canvas-render/src/core-picture.ts#layoutNoticePicture':
+    "a refusal's notice drawn by the core, asked through the query entry: no surface asks the notice alone (a refusal reaches every surface through the layout's own call, `refusalThroughCore`), and core-notice.rust.test.ts holds it to the recorded notice (`notice.jsonl`)",
+  'packages/canvas-render/src/core-picture.ts#layoutNoticeKeyedPicture':
+    'the keyed form of `layoutNoticePicture`, for the editor surface that draws a refusal as keyed groups; held to the recorded notice (`notice.jsonl`) by core-notice.rust.test.ts until that surface asks it',
+  'packages/canvas-render/src/layout/markdown-switch.ts#layoutCommentDocument':
+    "a comment body's layout with no picture: its one surface, `CommentBody`, asks the core for the keyed picture in the same call (`layoutCommentDocumentKeyedPicture`, ADR-0054 A3.4), and the layout alone stays the reference markdown-switch.test.ts, the recorded comment oracle and core-picture-web.rust.test.ts judge the switch and the picture against",
+  'packages/canvas-render/src/layout/markdown-switch.ts#markdownLayoutRequest':
+    "which options of a markdown note the Rust core can be handed: the note's switch calls it, and markdown-switch.test.ts holds each option a surface varies, and the empty table a listener alone asks for, apart from the whole switch",
   'packages/facet-engine/src/unrecognized-keys.ts#firstUnrecognizedKey':
     "the TypeScript statement of the stripped-key rule that the Rust core's `first_unrecognized_key` mirrors, which the daemon answers with since its own copy was deleted; facet-engine's TypeScript stays for the browser (owner decision q47), unrecognized-keys.test.ts holds it, and facet-write-isolation.test.ts keeps the daemon from calling it",
   'packages/core-wasm/src/index.ts#CoreAbiMismatch':
@@ -227,22 +243,18 @@ const INTENTIONAL: Readonly<Record<string, string>> = {
     "the answer a composition root sees when the strict JSON Canvas writer's validation refuses what it wrote; codec's serializeSpatial throws it as a ZodError from the issues it carries, and spatial-core.test.ts holds that mapping",
   'packages/core-wasm/src/index.ts#CoreInputRefused':
     "the refusal a composition root sees, with its registry refusal code, when a wire is past its input caps or the artifact's answer cannot be accounted for; the roots load the core in ADR-0054 step 5's next slice, and the shim's own tests hold the refusal",
+  'packages/core-wasm/src/recover.ts#MAX_RESET_ATTEMPTS':
+    'the bound on consecutive failed resets; exported so recover.test.ts counts resets against it rather than a second copy of the number',
+  'packages/core-wasm/src/layout-caches.ts#LayoutCaches':
+    'the allocator `layoutCachesOf` builds one of per wasm instance; exported so layout-caches.test.ts can hand it a finalizer that collects on demand, which `FinalizationRegistry` cannot be made to do, rather than widening `layoutCachesOf` with a test-only parameter',
+  'packages/mcp-server/src/server/export/measure-text.ts#facesWithinRegistration':
+    'which installed families fit one font registration of the Rust core; exported so measure-text.faces-within.test.ts drives the byte and face caps over small faces, which a real fonts directory could only reach with megabytes of fixtures',
   'packages/mcp-server/src/server/export/layout-core.ts#packagedArtifacts':
     'where a published install carries the wasm; exported so layout-core.test.ts pins the dist/assets/core-wasm segment that copy-core-wasm-into-dist.mjs writes, rather than a second spelling of it',
   'packages/mcp-server/src/server/export/layout-core.ts#artifactDirectory':
     "the choice among the environment's directory, the packaged copy and the checkout's; exported so layout-core.test.ts decides it over temp directories, since the real candidates exist only in a built tree",
-  'packages/mcp-server/src/server/export/layout-core.ts#stagedArtifacts':
-    "where the daemon reads the staged wasm by default; exported so layout-core.test.ts asserts CI staged it at the SAME path, rather than a second spelling of the path that could drift from the loader's",
   'apps/web/src/lib/spatial/layout-core.ts#createLayoutCoreHost':
-    "the host a realm installs, built from the build's environment (`installLayoutCore`); exported so its load-failure and mismatch policy is driven with a fake source and each setting, which the baked-in environment cannot vary within one run",
-  'packages/canvas-render/src/layout/edges/layout-core.ts#CoreImpl':
-    "the switch a composition root sets per ported function in `SpatialLayoutOptions.core` (ADR-0054's CoreImpl); the roots set it in ADR-0054 step 5's next slice, and the switch's own tests drive each value",
-  'packages/canvas-render/src/layout/edges/spatial-edges.ts#anchorsWithoutCoincidentEnds':
-    'the coincident-ends repair its Rust port is held to (test-utils/wasm/coincident-ends.rust.test.ts, ADR-0054 step 5); assignEdgeAnchors is its production caller, in its own file',
-  'packages/canvas-render/src/layout/spatial-canvas.ts#composeEdgesAndLabels':
-    'the edge pass its Rust port is held to (test-utils/compose-edges-oracle records compose-edges.jsonl, ADR-0054 step 7); layoutSpatialCanvas and layoutSpatialEdges are its production callers, in its own file',
-  'packages/canvas-render/src/layout/edges/edge-jumps.ts#SegmentGrid':
-    "the line jumps' broad phase its Rust port is held to (test-utils/edge-jump-grid-oracle records edge-jump-grid.jsonl, ADR-0054 step 7); computeEdgeJumps is its production caller, in its own file",
+    "the host a realm installs over the build's artifact (`installLayoutCore`); exported so its load-failure policy is driven with a fake source, which the real artifact cannot be made to fail within one run",
   'packages/canvas-render/src/generated/geometry.zod.ts#pointSchema':
     'generated from contracts/geometry; production reads only the inferred type until the wasm boundary parses with it (ADR-0054 decision 8), and the contract test holds the refusals the Rust half makes',
   'packages/canvas-render/src/generated/geometry.zod.ts#rectSchema':
@@ -253,14 +265,26 @@ const INTENTIONAL: Readonly<Record<string, string>> = {
     'the tag utf16Max puts on its refusal issue; production writes it in its own module, and the bounded-string probe in model/test-utils recognises a length refusal by it rather than by a copied literal',
   'packages/loro-adapter/src/content-digest.ts#stableStringify':
     "production reaches it through contentDigestOf, which hashes its output; exported so a property can hold its stack form to the recursive form it replaced, which a digest's equality cannot show",
-  'packages/loro-adapter/src/workspace-tree.ts#ensureFolderPath':
-    "production reaches it through createWorkspaceDocumentAtPath, the subtree import and the restore; exported so a property can hold which folders it reuses and creates to an oracle over the raw tree, which the placed document's path alone cannot show",
+  'packages/loro-adapter/src/engine/journal.ts#journaledEngine':
+    'the host-side journal over any CRDT engine, which rebuilds a handle the wasm core lost; the web host that wraps its engine in it is a later migration, so only the conformance suite reaches it',
+  'packages/loro-adapter/src/engine/lease.ts#WriteRefusedError':
+    "the typed refusal the kit's write throws for a refused batch; the first host to write through a lease catches it, and only lease.test.ts reaches it until then",
+  'packages/loro-adapter/src/document-edit.ts#applyDocumentEdit':
+    "a planned edit applied to a LoroDoc; both keepers apply the same edit as the engine's writes now (`documentEditWrites`), whose test holds the two to each other and which the reference-graph plan tests read the planners' output through",
+  'packages/loro-adapter/src/direct-target.ts#directTarget':
+    'a plain LoroDoc as a WriteTarget; the editing session writes through the engine now, and the command-writes tests drive the same plans over a LoroDoc to hold the two to each other',
+  'packages/loro-adapter/src/name-from-title.ts#readWorkspaceDocumentName':
+    'the Loro read of a document name on a workspace record; the editing session reads it from the engine entry now, and the browser keeper tests read a name back through it from the record they hold',
+  'packages/loro-adapter/src/engine/readers.ts#READERS':
+    "the engine's reader table, which the engine reads through readQuery; exported so the recorded read oracle's recorder and replay ask the same table the engine answers from",
+  'packages/loro-adapter/src/engine/readers.ts#CONTENT_QUERIES':
+    "the readers that take a document's own containers, in the order a recorded row lists them; the oracle's recorder asks each of them per document",
+  'packages/loro-adapter/src/engine/writers.ts#WRITERS':
+    "the engine's writer table, which the engine dispatches through applyWriter; exported so the recorded write oracle's recorder and the contract test hold the contract's writer names to it from both sides",
+  'packages/loro-adapter/src/engine/answers.ts#VersionPairs':
+    'the `[peer, counter]` form a recorded version is written in; the oracle tests and recorders read versions through it',
   'packages/loro-adapter/src/content-sync.ts#jsonEqual':
     'production reaches it through the content sync; exported so a property can hold the explicit-stack comparison to the recursive one it replaced, at depths no recursion survives',
-  'packages/canvas-render/src/layout/nodes/embed-budget.ts#NESTED_LAYOUT_BUDGET':
-    'the per-render bound on nested layouts; production reads it in its own module, and the embed-budget test asserts every fan-out shape stays under the named bound rather than a copied number',
-  'packages/canvas-render/src/layout/nodes/embed-budget.ts#NESTED_ELEMENT_BUDGET':
-    'the per-render bound on the elements nested canvases lay out; production reads it in its own module, and the embed-budget test derives every expected miniature count from it rather than a copied number',
   'packages/canvas-render/src/references/content-budget.ts#REFERENCE_CHARS_BUDGET':
     "one reference walk's bound on the characters it loads; production reads it in its own module, and server-core's canvas_view cost test sizes how many notes load whole from it rather than a copied number",
   'packages/canvas-render/src/references/content-budget.ts#REFERENCE_ELEMENTS_BUDGET':
@@ -323,12 +347,14 @@ const INTENTIONAL: Readonly<Record<string, string>> = {
     'the reading half of the PNG-embedded document format, the only way the export tests can prove a shared PNG carries its document',
   'apps/web/src/lib/render-surfaces.ts#RENDER_SURFACES':
     'the render-surface ledger to review against, whose reasons and kind coverage render-surfaces.test.ts holds',
-  'packages/codec/src/markdown/normalize.ts#normalizeMdast':
-    'the equivalence the markdown round-trip contract is stated modulo, read by the codec and editor round-trip properties and named in package-codec.md',
-  'packages/codec/src/markdown/pipeline.ts#stringifyMarkdownBody':
-    'the writer half of the markdown pipeline: held to parseMarkdownBody by the round-trip properties, and to the reference syntax the reader recognises by reference-writer.property.test.ts, ready for the bundle export that has no caller yet',
-  'packages/codec/src/references/resolve-for-export.ts#resolveReferencesForExport':
-    'the export seam ADR-0017 decision 2 holds ready for the bundle export: it emits link and image nodes that stringifyMarkdownBody writes as links, waiting only on an injected resolver',
+  'packages/model/src/mdast/index.ts#mdastRootSchema':
+    "the model tree's validator, which no shipped reader calls now that the core parses a body: the web-rust bridge holds the core's tree to it, and the model's own suites hold the schema",
+  'packages/model/src/mdast/index.ts#MdastFlowContent':
+    "a block of the model tree, named by the tests that build or walk one; no shipped code does since the core's parse replaced the TypeScript reader",
+  'packages/model/src/mdast/index.ts#MdastPhrasingContent':
+    "an inline node of the model tree, named by the tests that build or walk one; no shipped code does since the core's parse replaced the TypeScript reader",
+  'packages/canvas-render/src/layout/markdown-switch.ts#layoutMarkdownDocument':
+    "a note's scene alone: the shipped callers read the block lines beside it (layoutMarkdownDocumentBlocks), while the layout, reference and parity tests ask for the scene they compare",
   'packages/codec/src/spatial/codecs.ts#foreignRoundTrip':
     'the foreign-reader trip of the codec registry that codecs.property.test.ts checks every projection ledger against',
   'packages/codec/src/spatial/json-schema.ts#xWhiteboardJsonSchema':
@@ -337,12 +363,6 @@ const INTENTIONAL: Readonly<Record<string, string>> = {
     'generates the published JSON Canvas loss table that loss-table.test.ts holds equal to the committed docs page',
   'packages/codec/src/spatial/loss-table.ts#ocifLossTable':
     'generates the published OCIF loss table that loss-table.test.ts holds equal to the committed docs page',
-  'packages/loro-adapter/src/loro-bridge.ts#deleteSpatialEdge':
-    'the single-commit form that withSpatialBatch is held byte-identical to, the sequential reference of loro-bridge.property.test.ts',
-  'packages/loro-adapter/src/workspace-tree.ts#createWorkspaceDocument':
-    'the tree raw create operation the concurrent convergence property drives, while production reaches the tree by path',
-  'packages/loro-adapter/src/workspace-tree.ts#moveWorkspaceDocument':
-    'the tree raw move operation the concurrent convergence property drives, while production reaches the tree by path',
   'packages/mcp-server/src/server/mcp/mcp-smoke-coverage.ts#ALL_REGISTERED_TOOLS':
     'the authoritative registered-tool ledger the smoke checkpoint and the naming and structured-content guards hold to reality',
   'packages/mcp-server/src/server/mcp/mcp-smoke-coverage.ts#COVERED_TOOLS':
@@ -381,10 +401,10 @@ const INTENTIONAL: Readonly<Record<string, string>> = {
     'the published type of nodeEmbedSchema on the package export-star surface, generated beside its schema so a hand-written drift cannot arise',
   'packages/model/src/generated/spatial.zod.ts#canvasCommentSchema':
     'the render-time view of a comment on the package export-star surface, generated from the contract; spatial.contract.test.ts pins its refusals',
+  'packages/model/src/generated/refusal-codes.ts#REFUSAL_CODES':
+    'the generated aggregate of every code, kept off the runtime path so a bundle imports only the codes it uses; refusals.test.ts holds it equal to the contract',
   'packages/model/src/trust.ts#trustTier':
     'the OKF §5.3 tier rule, kept ahead of its first surface; ADR-0039 and package-model.md name it as a model contract its tests spec',
-  'packages/search/src/full-text.ts#tokenizeForIndex':
-    'the index-side tokenizer without DOCUMENT_TERMS_MAX — what full-text.index-size.test.ts measures that ceiling against, and what search-quality.test.ts reads to explain a miss',
   'packages/server-core/src/search/search-corpus.ts#CORPUS_DOCUMENTS':
     'the judged corpus kept beside the search it measures; the ranking tests are its reader',
   'packages/server-core/src/search/search-corpus.ts#JUDGED_QUERIES':
@@ -392,10 +412,10 @@ const INTENTIONAL: Readonly<Record<string, string>> = {
 }
 
 /** How many entries the `dead` and `reached` lists hold together, pinned by equality. */
-const DEBT_CEILING = 138
+const DEBT_CEILING = 129
 
 /** How many entries the `barrel-only` list holds, pinned by equality. */
-const PUBLISHED_CEILING = 14
+const PUBLISHED_CEILING = 9
 
 describe('what counts as an export only a test uses, on fixture files', () => {
   const found = (files: Record<string, string>): string[] =>

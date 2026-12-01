@@ -319,15 +319,18 @@ describe('the canvas-render lane skips the tests that measure cost', () => {
     const files = testFiles(join(RENDER, 'src'))
       .map((file) => relative(RENDER, file).split(sep).join('/'))
       .filter((file) => /(cost|budget)[^/]*\.test\.ts$/.test(file))
-    expect(files.length).toBeGreaterThan(10)
+    // Six since the SVG backend's budget suites went with its TypeScript (ADR-0054 A3.6).
+    expect(files.length).toBeGreaterThan(5)
     const exclude = await exclusions()
     expect(files.filter((file) => !exclude.some((glob) => matchesGlob(file, glob)))).toEqual([])
   })
 
   // A literal path that names no file excludes nothing and reads as if it did.
+  // There is none today: the one there was, the routing scoreboard, became a
+  // `*.rust.test.ts` with the TypeScript router's deletion (S18h3b) and is
+  // excluded by that glob. So this holds a literal added later.
   it('names no excluded file that does not exist', async () => {
     const literal = (await exclusions()).filter((glob) => !/[*?{[]/.test(glob))
-    expect(literal.length).toBeGreaterThan(0)
     expect(literal.filter((path) => !existsSync(resolve(RENDER, path)))).toEqual([])
   })
 })

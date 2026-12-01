@@ -1,15 +1,14 @@
 /**
- * `SpatialCanvas` -> `Scene` -> SVG string, via canvas-render's single
- * `layoutSpatialCanvas` builder — this is NOT a fourth scene builder; it is
- * a thin composition of `layoutSpatialCanvas` + `sceneBounds` +
- * `renderSceneToSvg`, exactly as `CanvasViewer` does in canvas-viewer.
+ * `SpatialCanvas` -> `Scene` -> SVG, via canvas-render's single layout
+ * builder — NOT a fourth scene builder: a thin composition over
+ * `scene-render-core.ts`, where the Rust core lays the canvas out and draws
+ * its picture in one call.
  */
 
 import type {
   BoundingBox,
   MeasureText,
   ReferenceSeams,
-  ResolvedReference,
   SpatialThemeMode,
 } from '@kamiazya/whiteboard-canvas-render'
 import { fittedTextNodeHeight } from '@kamiazya/whiteboard-canvas-render'
@@ -17,14 +16,17 @@ import type { CommentThread, SpatialCanvas, SpatialNode } from '@kamiazya/whiteb
 import type { TagLibrary } from '@kamiazya/whiteboard-plugin-visual'
 import { createEditorAppearance } from './editor-appearance.js'
 import { backgroundOf, type PictureExportOptions } from './picture-options.js'
+import { requireLayoutCore } from './require-layout-core.js'
 import {
+  type KeyedRenderedCanvas,
   type RenderCanvasCoreOptions,
   type RenderedCanvas,
   renderCanvasForExportWith,
+  renderCanvasKeyedWith,
   renderCanvasToSvgWith,
 } from './scene-render-core.js'
 
-export type { RenderedCanvas } from './scene-render-core.js'
+export type { KeyedRenderedCanvas, RenderedCanvas } from './scene-render-core.js'
 
 export interface RenderCanvasOptions {
   readonly measure: MeasureText
@@ -32,8 +34,6 @@ export interface RenderCanvasOptions {
   readonly theme?: SpatialThemeMode
   /** Passed through to layout: the reference bundle text-node bodies read. */
   readonly references?: ReferenceSeams
-  /** Passed through to layout: what the host resolved for one reference. */
-  readonly resolveReference?: (ref: string) => ResolvedReference | undefined
   /** Passed through to layout: the LOD gate deciding card vs miniature. */
   readonly expandFileNode?: (node: SpatialNode) => boolean
   /** See RenderCanvasCoreOptions: the node ids whose body an editor overlay owns. */
@@ -46,9 +46,9 @@ export interface RenderCanvasOptions {
   readonly showResolved?: boolean
   /** See RenderCanvasCoreOptions: the conversations this render draws. */
   readonly threads?: readonly CommentThread[]
-  /** See RenderCanvasCoreOptions: the fragment seams every body is typeset through. */
-  readonly renderMath?: NonNullable<RenderCanvasCoreOptions['renderMath']>
-  readonly renderDiagram?: NonNullable<RenderCanvasCoreOptions['renderDiagram']>
+  /** See RenderCanvasCoreOptions: the fragments every body is typeset from. */
+  readonly fragments?: RenderCanvasCoreOptions['fragments']
+  readonly onFragmentsAsked?: RenderCanvasCoreOptions['onFragmentsAsked']
 }
 
 /**
@@ -62,6 +62,8 @@ export function requiredTextNodeHeight(node: SpatialNode, options: RenderCanvasO
     measure: options.measure,
     appearance: createEditorAppearance(options.theme ?? 'light'),
     floor: 'none',
+    // Answered by the Rust core where this realm's layout switch says so (S18d).
+    core: requireLayoutCore(),
   })
 }
 
@@ -70,6 +72,14 @@ export function renderCanvasToSvg(
   options: RenderCanvasOptions,
 ): RenderedCanvas {
   return renderCanvasToSvgWith(canvas, options)
+}
+
+/** `renderCanvasToSvg` answered as the keyed projection the editor surface patches in. */
+export function renderCanvasKeyed(
+  canvas: SpatialCanvas,
+  options: RenderCanvasOptions,
+): KeyedRenderedCanvas {
+  return renderCanvasKeyedWith(canvas, options)
 }
 
 /** What a saved picture of a canvas is drawn with beside the canvas itself. */
@@ -88,9 +98,9 @@ export interface CanvasExportOptions {
   readonly comments?: boolean
   /** Absent is a transparent 1x picture. */
   readonly picture?: PictureExportOptions
-  /** See RenderCanvasCoreOptions: the fragment seams every body is typeset through. */
-  readonly renderMath?: NonNullable<RenderCanvasCoreOptions['renderMath']>
-  readonly renderDiagram?: NonNullable<RenderCanvasCoreOptions['renderDiagram']>
+  /** See RenderCanvasCoreOptions: the fragments every body is typeset from. */
+  readonly fragments?: RenderCanvasCoreOptions['fragments']
+  readonly onFragmentsAsked?: RenderCanvasCoreOptions['onFragmentsAsked']
 }
 
 /**
@@ -101,7 +111,7 @@ export interface CanvasExportOptions {
  * the editor's on-screen gate depends on a zoom a saved file does not have,
  * and this is the policy the daemon's export takes. Synchronous like every
  * layout: the caller that can wait for math and diagrams runs it through
- * `layoutWithFragments` (`lib/fragment-requests.ts`) and hands the seams in.
+ * `layoutWithFragments` (`lib/fragment-requests.ts`) and hands the table in.
  */
 export function renderCanvasForExport(
   canvas: SpatialCanvas,
@@ -112,8 +122,8 @@ export function renderCanvasForExport(
     tagLibrary,
     comments,
     picture,
-    renderMath,
-    renderDiagram,
+    fragments,
+    onFragmentsAsked,
   }: CanvasExportOptions,
 ): { readonly svg: string; readonly bounds: BoundingBox; readonly scale?: number } {
   const drawn = renderCanvasForExportWith(
@@ -125,8 +135,8 @@ export function renderCanvasForExport(
       ...(references === undefined ? {} : { references, expandFileNode: () => true }),
       ...(threads === undefined ? {} : { threads }),
       ...(tagLibrary === undefined ? {} : { tagLibrary }),
-      renderMath,
-      renderDiagram,
+      fragments,
+      onFragmentsAsked,
     },
     backgroundOf(picture),
   )

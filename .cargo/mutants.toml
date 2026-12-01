@@ -23,6 +23,29 @@ exclude_re = [
   # tested `parse_args`, `default_dir_for` and `wasm_build_args`; the rest is
   # judged by running `dist` in CI's rust job and `repro-check`.
   '^crates/xtask/src/dist\.rs:\d+:\d+: replace (build|bindgen|run_task) -> ',
+  # The host measurer's import body: it calls the JavaScript `measure` the
+  # wasm-bindgen glue hands over, which only exists inside a wasm host, so no
+  # native test can call it. Judged through the real artifact by
+  # canvas-render-rust's host-measured whole-layout differential (no answer
+  # declines every layout; a wrong one differs) and by apps/web's
+  # host-measure-layout.browser.test.ts in Chromium.
+  '^crates/bindings/wasm/src/spatial_layout/host_measure\.rs:\d+:\d+: replace <impl Host for HostMeasurer>::measure -> ',
+  # The `oracle-surface` test export: `markdown_model.rs` is compiled only
+  # under that feature, and cargo-mutants builds the default features, so a
+  # mutant here changes code the build never contains and no test in the run
+  # can see it. Judged where the feature is on: its unit tests, which
+  # `pnpm rust:check` runs with `--features oracle-surface`, and the
+  # `web-rust` project, whose editor and reference oracles read every tree
+  # it answers.
+  '^crates/bindings/wasm/src/markdown_model\.rs:',
+  # `cargo xtask wasm-imports`' and `cargo xtask cross-target`'s process
+  # plumbing: `run` builds or tests every crate of the layers proven on wasm32
+  # and judges each result. Their decisions are the tested `wasm_proven_crates`,
+  # `scan`, `disallowed_imports`, `host_import_drift`, `passed`,
+  # `parity_error` and `empty_selection_error`; the rest is
+  # judged by running both in `pnpm rust:check`, and emptying HOST_IMPORTS
+  # there fails wasm-imports against the real artifact.
+  '^crates/xtask/src/(wasm_imports|cross_target)\.rs:\d+:\d+: (replace run -> |.* in run$)',
   # config_score: `j` is filtered to `j != i` before these comparisons, so
   # `i <= j` is `i < j` (both `<` in apply_pair_costs and the one in
   # contribution).
@@ -61,10 +84,10 @@ exclude_re = [
   # rather than surviving; every detour test hangs on it.
   'straight_detour\.rs:\d+:\d+: replace nearest_open -> Option<usize> with Some\(0\)$',
   # segment_intersection: a `t` that passes the range test leaves x and y both
-  # finite or both NaN, never one alone. LINE-pinned, because 30:29 has the
+  # finite or both NaN, never one alone. LINE-pinned, because 31:29 has the
   # same description and is judged; an edit above it makes this entry stale,
   # which the gate reports rather than hiding.
-  'segment_intersection\.rs:34:29: replace \|\| with && in segment_intersection$',
+  'segment_intersection\.rs:35:29: replace \|\| with && in segment_intersection$',
   # spatial_edges: every OR in the Morton interleave joins operands with
   # disjoint bits, so `|` is `^`.
   'spatial_edges\.rs:\d+:\d+: replace \| with \^ in interleave$',
@@ -331,4 +354,64 @@ exclude_re = [
   # padding): `dx` then only moves a node by `x + -0`, and the placement adds
   # `bounds.x + pad_x`, never `-0`, after it, so the zero's sign never survives.
   'node_box\.rs:\d+:\d+: replace < with <= in place_in_node$',
+  # canvas-render tidy mostly_inside: `w > 0.0` made `>=` differs only at a zero
+  # overlap width, where the product `w * h * 2.0` is zero (or NaN against an
+  # infinite `h`) and fails the majority test on the next operand anyway.
+  'tidy/units\.rs:\d+:7: replace > with >= in mostly_inside$',
+  # canvas-render scene_digest positions: `width < len` made `<=` adds one pass at
+  # `width == len`, where the slice is a single run and the merge copies it
+  # unchanged, so the order it answers is the same.
+  'order\.rs:\d+:\d+: replace < with <= in positions$',
+  # search fold: `folds_to_itself` only spares kana, CJK and Hangul a table
+  # lookup that answers the same; the test beside fold_code_point checks every
+  # code point of those ranges against the table's answer, so answering false
+  # changes the cost and nothing else.
+  'fold\.rs:\d+:\d+: replace folds_to_itself -> bool with false$',
+  # search snippet link_around: `at == 0 || at >= len` only spares the scan.
+  # `&&` lets either extreme through, where the closing range test fails the
+  # same way (no link starts before 0 or ends past the text), so None again.
+  # Column-pinned: the range test's own operators are judged.
+  'snippet\.rs:\d+:16: replace \|\| with && in link_around$',
+  # search snippet_around: `start < end` guards an excerpt of no units, and
+  # `<=` lets start == end through, where plain_excerpt slices nothing
+  # either side of the match slot and the text is the empty string it
+  # would have been.
+  'snippet\.rs:\d+:\d+: replace < with <= in snippet_around$',
+  # search snippet link_around: `start < local` made `<=` differs only where the
+  # link starts AT the cut. The link is found by `last_open_at_or_before(near,
+  # local - 1)` (or is the embed `!` at `local - 1`), so its start is at most
+  # `local - 1` and the comparison is always true. Column-pinned: the range
+  # test's other `<` is judged.
+  'snippet\.rs:\d+:12: replace < with <= in link_around$',
+  # det fdlibm: `with_high_word` joins the high word, shifted up 32, to the
+  # low word, which sits in the low 32 bits, so `|` and `^` set the same bits.
+  'fdlibm\.rs:\d+:44: replace \| with \^ in with_high_word$',
+  # det fdlibm ln: a high word of exactly 0x00100000 (2**-1022 up to a
+  # mantissa of 2**-20) read as subnormal is scaled by 2**54 and the exponent
+  # corrected by 54, which is exact, so every later step sees the same exponent
+  # and mantissa. Column-pinned.
+  'fdlibm\.rs:\d+:13: replace < with <= in ln$',
+  # det fdlibm ln: only an infinity or a NaN reaches `scaled + scaled`, and
+  # `x * x` of either is the same infinity or the same NaN.
+  'fdlibm\.rs:\d+:23: replace \+ with \* in ln$',
+  # det fdlibm ln: `high` is masked to 20 bits before it is joined to
+  # `carry ^ 0x3ff0_0000`, whose bits all sit at 20 and above, so `|` and
+  # `^` set the same bits. Column-pinned: the `^` inside is judged.
+  'fdlibm\.rs:\d+:42: replace \| with \^ in ln$',
+  # det fdlibm reduced: `lower | upper` is `high - 0x6147a` or'd with
+  # `0x6b851 - high`; the two are never both negative (0x6147a < 0x6b851) and
+  # never both zero or equal (their sum 0xCCCCB is odd), so `^` and `|` have
+  # one sign.
+  'fdlibm\.rs:\d+:15: replace \| with \^ in reduced$',
+  # det fdlibm reduced: the same `lower | upper` is never zero, so `> 0` and
+  # `>= 0` are one answer.
+  'fdlibm\.rs:\d+:24: replace > with >= in reduced$',
+  # svg format_coord's whole-number fast path: `exact_integer` only skips the
+  # exact `toFixed` expansion for an integral double below 2^53, whose
+  # expansion is its digits plus zeros the canonical form strips. Answering
+  # None, or admitting exactly 2^53 (`<=`) or only 2^53 (`==`), sends a value
+  # down the exact path, which spells the same bytes; the property in
+  # tests/svg_format.rs holds both paths to `toFixed`, and the speed is what
+  # drag-frame-budget's split measures.
+  '^crates/core/canvas-render/src/svg/format\.rs:\d+:\d+: (replace exact_integer -> |replace < with (==|<=) in exact_integer$)',
 ]

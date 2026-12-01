@@ -17,7 +17,18 @@ import {
   facetBucketCheck,
   type StoredStencilLibrary,
 } from './facet-write.js'
+import { type FenceHighlighter, FenceTokenMemos } from './fence-tokens.js'
+import { FontHandles } from './font-handles.js'
 import { EDGE_ROUTE_LAYOUT_CAPS, type RefusalCode } from './generated/input-caps.js'
+
+/**
+ * What one font registration may hold (`crates/input-caps.json`): the bytes of
+ * its faces with their wire, and how many faces. A root describing a measurer
+ * by its faces keeps within it, since a registration past it is refused.
+ */
+export { REGISTER_LAYOUT_FONTS_CAPS } from './generated/input-caps.js'
+
+import type { HostMeasure } from './host-measure.js'
 import {
   parseSpatial,
   type SpatialErrors,
@@ -28,6 +39,17 @@ import {
   serializeSpatial,
 } from './json-canvas.js'
 import {
+  type LayoutAnswer,
+  type LayoutErrors,
+  type LayoutGlue,
+  type LayoutRequest,
+  layoutMarkdown,
+  layoutSpatialCanvas,
+  type MarkdownLayoutAnswer,
+  type MarkdownLayoutRequest,
+} from './layout.js'
+import { layoutCachesOf } from './layout-caches.js'
+import {
   type OkfDocument,
   type OkfErrors,
   type OkfGlue,
@@ -36,6 +58,9 @@ import {
   serializeOkf,
 } from './okf.js'
 import type { UnwritableIssue } from './okf-unsafe.js'
+import { type LayoutQueryAnswer, type LayoutQueryRequest, layoutQuery } from './query.js'
+import { type RecoveryLog, recoverable } from './recover.js'
+import { type SearchCore, searchOver } from './search.js'
 import type { AnchorPair, LabelRect, RoutingBudget, SideOverride } from './types.js'
 import { encodeLayout, sideAt } from './wire.js'
 
@@ -43,7 +68,7 @@ import { encodeLayout, sideAt } from './wire.js'
 export type CoreGlue = typeof import('#glue')
 
 /** The ABI this shim was written against; an artifact speaking another is refused at init. */
-export const EXPECTED_ABI = '20'
+export const EXPECTED_ABI = '46'
 
 /**
  * What the test lanes' oracle build (`oracle-surface`: the shipped build plus
@@ -52,6 +77,12 @@ export const EXPECTED_ABI = '20'
  * since their exports are absent from a shipped artifact.
  */
 export const ORACLE_ABI = `${EXPECTED_ABI}+oracle-surface`
+
+export {
+  CoreHandleLost,
+  CoreInstanceTrapped,
+  CoreUnrecoverable,
+} from './recover.js'
 
 /** The artifact speaks another ABI than this shim: the two came from different commits. */
 export class CoreAbiMismatch extends Error {
@@ -123,10 +154,10 @@ interface RoutedLayout {
 /** An initialised core: one call per user operation (QR-22b). */
 export interface Core {
   /**
-   * One layout's edge routing, as canvas-render's composer runs it between
-   * `assignEdgeAnchors` and its per-edge `routeEdge`: every edge of `edges`
-   * routed in order, on `budget`, whose four accounts are written back,
-   * with the anchors the composer hands on to the editor.
+   * One layout's edge routing, as the core's own layout runs it (the side
+   * search, then every edge routed between its anchors): every edge of
+   * `edges` routed in order, on `budget`, whose four accounts are written
+   * back, with the anchors the editor freezes a drag from.
    */
   routeLayout(
     nodes: readonly SpatialNode[],
@@ -183,6 +214,66 @@ export interface Core {
     bucket: ExtensionFacets | undefined,
     library?: StoredStencilLibrary,
   ): FacetBucketResult
+
+  /**
+   * `layoutSpatialCanvasWithAnchors` of a request canvas-render built: the
+   * scene, the anchors and the degradations; or what the core refused (a
+   * request past its caps, a number its answer cannot spell, a host measurer
+   * that did not answer, faces past what the instance holds), which a root
+   * draws as a refusal. A fence the
+   * default highlighter would colour is tokenised by `highlight` and sent on a
+   * second call; the tokens are kept per core, so a layout of fences already
+   * seen is one call. With no `highlight` such a layout throws. A
+   * font-table measurer's faces cross once per measurer and core, and a layout
+   * names them by handle. A request naming the host's measurer is measured
+   * by `measure` through the core's one import, mid-layout. `cache` is the
+   * caller's content cache, which the core keeps its own bodies for, per
+   * cache object; nothing is read from or written to the object itself. Throws
+   * `CoreInputRefused` for a request the wire does not carry or an answer
+   * that is not one.
+   */
+  layoutSpatialCanvas(
+    request: LayoutRequest,
+    highlight?: FenceHighlighter,
+    measure?: HostMeasure,
+    cache?: object,
+  ): LayoutAnswer
+
+  /**
+   * A markdown note (`layoutMdastBlocks`) or a comment's prose
+   * (`layoutCommentBody`) laid out by the core, through the same calls as
+   * `layoutSpatialCanvas`: the highlighter, the host's measurer and the
+   * content cache, which a note's embedded boards keep their bodies in. Answers
+   * `missing` for a `section` the note holds no heading for.
+   */
+  layoutMarkdown(
+    request: MarkdownLayoutRequest,
+    highlight?: FenceHighlighter,
+    measure?: HostMeasure,
+    cache?: object,
+  ): MarkdownLayoutAnswer
+
+  /**
+   * A layout piece a root calls on its own (ADR-0054 step 7, S18d): the edge
+   * layer of a canvas request, a node's fitted height or natural size, an edge
+   * label's place and the obstacles it avoids, a comment bubble's place, or a
+   * silhouette's content box. A measured query goes through the calls
+   * `layoutSpatialCanvas` makes (the highlighter, the host's measurer, the
+   * faces' handle); a geometry query is one call. Answers `refused` for what
+   * the core refused, which the query's caller answers as the query says.
+   */
+  layoutQuery(
+    request: LayoutQueryRequest,
+    highlight?: FenceHighlighter,
+    measure?: HostMeasure,
+  ): LayoutQueryAnswer
+
+  /**
+   * Lexical search (ADR-0054 step 8, B3): folding, tokens, excerpts and the
+   * corpus index. Throws `CoreInputRefused` for a call past its caps, which
+   * has no TypeScript to answer in its place.
+   */
+  readonly search: SearchCore
 }
 
 const ends = ['none', 'arrow'] as const
@@ -276,17 +367,77 @@ function routeAt(out: Float64Array, at: number, id: string): ResolvedEdgeNode | 
 }
 
 /**
+ * The layout calls of a core over `layout`: one fences' memo per highlighter,
+ * one set of font handles and one set of content caches, shared by a canvas's
+ * layout and a markdown body's.
+ */
+function layoutCalls(
+  layout: LayoutGlue,
+  errors: LayoutErrors,
+): Pick<Core, 'layoutSpatialCanvas' | 'layoutMarkdown' | 'layoutQuery'> {
+  const fences = new FenceTokenMemos()
+  const fonts = new FontHandles(layout, errors)
+  const caches = layoutCachesOf(layout)
+  const surfaceOf = (cache: object | undefined) =>
+    cache === undefined ? undefined : caches.surfaceOf(cache)
+  return {
+    layoutSpatialCanvas: (request, highlight, measure, cache) =>
+      layoutSpatialCanvas(
+        layout,
+        errors,
+        request,
+        highlight,
+        fences.for(highlight),
+        fonts,
+        measure,
+        surfaceOf(cache),
+      ),
+    layoutMarkdown: (request, highlight, measure, cache) =>
+      layoutMarkdown(
+        layout,
+        errors,
+        request,
+        highlight,
+        fences.for(highlight),
+        fonts,
+        measure,
+        surfaceOf(cache),
+      ),
+    layoutQuery: (request, highlight, measure) =>
+      layoutQuery(
+        { glue: layout, errors, highlight, memo: fences.for(highlight), fonts },
+        request,
+        measure,
+      ),
+  }
+}
+
+/**
  * A core over glue that is already loaded, initialised from `source` (the
  * artifact's bytes or a compiled module the composition root holds).
  * Synchronous, for a root that has the glue in hand, such as a worker.
+ *
+ * A call that traps the instance is refused with `CoreInstanceTrapped`, never
+ * retried, and the instance is replaced behind this same `Core`: the next
+ * call runs on a fresh one. What the old one held is gone, so a search index
+ * or label set from before throws `CoreHandleLost` (its owner builds it again),
+ * while fonts and content caches register again on the next layout. An
+ * instance that cannot be reset answers `CoreUnrecoverable` from then on.
+ * `log` receives one record per trap, naming the export and nothing it was sent.
  */
-export function coreFrom(glue: CoreGlue, source: BufferSource | WebAssembly.Module): Core {
-  glue.initSync({ module: source })
-  const abi = glue.abi_version()
+export function coreFrom(
+  raw: CoreGlue,
+  source: BufferSource | WebAssembly.Module,
+  options: { readonly log?: RecoveryLog } = {},
+): Core {
+  raw.initSync({ module: source })
+  const abi = raw.abi_version()
   if (abi !== EXPECTED_ABI && abi !== ORACLE_ABI) throw new CoreAbiMismatch(abi)
+  const glue = recoverable(raw, abi, options.log)
   const okf: OkfGlue = glue
   const spatial: SpatialGlue = glue
   const facets: FacetGlue = glue
+  const layout: LayoutGlue = glue
   const errors: OkfErrors & SpatialErrors & FacetErrors = {
     refused: (operation, code, detail) => new CoreInputRefused(operation, code, detail),
     unwritable: (issues) => new CoreOkfUnwritable(issues),
@@ -297,6 +448,8 @@ export function coreFrom(glue: CoreGlue, source: BufferSource | WebAssembly.Modu
     serializeSpatial: (canvas, mode) => serializeSpatial(spatial, errors, canvas, mode),
     facetBucketCheck: (target, bucket, library) =>
       facetBucketCheck(facets, errors, target, bucket, library),
+    ...layoutCalls(layout, errors),
+    search: searchOver(glue, errors),
     parseOkf: (text) => parseOkf(okf, errors, text),
     serializeOkf: (doc) => serializeOkf(okf, errors, doc),
     routeLayout(nodes, edges, styleOf, overrides, budget, labels) {

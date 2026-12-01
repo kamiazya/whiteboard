@@ -1,4 +1,4 @@
-//! How ONE node's box is drawn, whatever it holds (`layout/node-box.ts`): the
+//! How ONE node's box is drawn, whatever it holds (the TypeScript node box): the
 //! chrome shape, the label run, where content sits inside the box and a
 //! container's label above it, the content bounds a silhouette inscribes, and
 //! the fit that cuts what cannot fit. The text, frame, link and file nodes are
@@ -24,7 +24,6 @@ use whiteboard_scene::{
 };
 
 use crate::measure::{FontDescriptor, FontStyle, Measure};
-use crate::node_content::{frame_label, is_frame, is_image_ref, node_file, node_subpath, node_url};
 use crate::node_outline::outline_content_box;
 use crate::scene_walk::SceneWalk;
 use crate::seed::seed_from_id;
@@ -33,6 +32,9 @@ use crate::theme::geometry::SpatialGeometry;
 use crate::translate_scene::translate_scene;
 use crate::truncate::fit_to_width;
 use crate::typeset::{FittedBlocks, fit_blocks_to_height};
+use whiteboard_model::node_content::{
+    frame_label, is_frame, is_image_ref, node_file, node_subpath, node_url,
+};
 
 /// The namespaced silhouette each node of a canvas resolves to, by node id
 /// (`nodeOutlines`). A node it does not name draws the rect.
@@ -48,7 +50,7 @@ impl NodeOutlines {
     }
 }
 
-/// The silhouette per node (`resolveNodeOutlines`): its own `visual.shape/v0`,
+/// The silhouette per node (`resolve_node_outlines`): its own `visual.shape/v0`,
 /// composed under the plugin's namespace so a document cannot name another
 /// plugin's geometry, else the theme's default shape, which a frame never takes.
 #[must_use]

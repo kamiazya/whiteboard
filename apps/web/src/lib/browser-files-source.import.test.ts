@@ -1,6 +1,7 @@
 import 'fake-indexeddb/auto'
 import {
   readCoreFacets,
+  readFacets,
   readMarkdownBody,
   readSpatialCanvas,
 } from '@kamiazya/whiteboard-loro-adapter'
@@ -8,10 +9,10 @@ import { textNode } from '@kamiazya/whiteboard-model/test-utils'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { clearWhiteboardDb } from '../test-utils/browser-document.js'
 import { claimIsolatedWhiteboardDb } from '../test-utils/isolated-whiteboard-db.js'
+import { loadDocumentContent } from '../test-utils/load-document-content.js'
 import { createBrowserFilesSource } from './browser-files-source.js'
 import { getBrowserWorkspaceId } from './browser-workspace-id.js'
 import { IdbDocumentIndex } from './idb-document-index.js'
-import { loadDocumentContent } from './workspace-content.js'
 
 claimIsolatedWhiteboardDb('browser-files-source-import')
 
@@ -36,7 +37,7 @@ describe('createBrowserFilesSource — importDocument', () => {
       kind: 'markdown',
       body: '# Trip\n',
       coreFacets: { type: 'plan', tags: ['travel'] },
-      facets: {},
+      facets: { 'demo.note/v1': { colour: 'teal' } },
       name: 'Trip plan',
       pathBase: 'trip',
     })
@@ -46,6 +47,7 @@ describe('createBrowserFilesSource — importDocument', () => {
     expect(entry?.kind).toBe('markdown')
     expect(readMarkdownBody(doc as never)).toBe('# Trip\n')
     expect(readCoreFacets(doc as never)).toMatchObject({ type: 'plan', tags: ['travel'] })
+    expect(readFacets(doc as never)).toEqual({ 'demo.note/v1': { colour: 'teal' } })
   })
 
   it('creates a canvas document holding the file nodes', async () => {

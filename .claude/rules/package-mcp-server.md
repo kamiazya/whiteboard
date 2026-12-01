@@ -132,9 +132,8 @@ carrying a declared value and no colour of its own in that colour, the
 legend naming the key. Two guards, each held by an example and
 mutation-checked: it asks only for a board that CARRIES a tag
 (`carriesATag`, server-core's), so the common untagged board costs no
-read; and it probes `documentExists` before `getDoc`, because the headless
-read path answers a missing path with an EMPTY document (uncached:
-`getOrLoad` never keeps one for a path the tree does not place), which
+read; and it probes `documentExists` before reading, because the headless
+read path answers a missing path with an EMPTY document, which
 would read as a library declaring nothing rather than as no library. `headless-renderer.tag-library.test.ts` holds the threading
 through the real renderer, since the export test mocks it.
 
@@ -215,6 +214,16 @@ one-shot (~40-60ms stall, 150-220ms wall) and is not registry work.
 `env.WHITEBOARD_*` and `env.MCP_*`, so a new variable of any of those shapes
 needs its documentation in the same increment.
 
+The Rust core has ONE variable, `WHITEBOARD_CORE_DIR` (where the glue and the
+wasm are; `export/layout-core.ts`), and no switch: the daemon loads the core at
+boot (`installRustCoresAtBoot`) and refuses to start without it, since nothing
+TypeScript answers a layout, a codec call or a facet write in its place
+(ADR-0054 step 7). The switches that once chose — `WHITEBOARD_CORE`,
+`WHITEBOARD_CORE_LAYOUT`, `WHITEBOARD_CORE_MISMATCH`, `WHITEBOARD_CORE_OKF`,
+`WHITEBOARD_CORE_SPATIAL`, `WHITEBOARD_CORE_FACETS` — are read by nothing;
+the docs that still name them do so as gone, and `env-docs-contract.test.ts`
+lists each among the names no source reads, with that reason.
+
 A root arms server-core's log sink explicitly: `createApp` for both HTTP
 roots, `startStdioServer` for stdio, both through `routeServerCoreLogs()`.
 Loading the tool registry arms nothing; `composition-roots.guard.test.ts`
@@ -285,8 +294,7 @@ workspace record. `workspace-doc-cache.ts` therefore asks the store, on every
 access, whether the record's persisted frontier holds ops the cached document
 lacks (`recordIsAhead`: one `readFrontier` plus a version-vector compare,
 0.074ms against 1.04ms for `readCursor`). If it does, the document catches up
-from `followedTo`, every projection of that workspace in `doc-cache.ts` is
-evicted, and the gain is announced through `emitWorkspaceDocUpdated`.
+from `followedTo`, and the gain is announced through `emitWorkspaceDocUpdated`.
 Anything that imports into the cached document announces it or returns the
 updates for its caller to (`catchUpWorkspaceDoc` announces); a silent import
 is a subscriber that never hears. The daemon's tail is only the push for pages

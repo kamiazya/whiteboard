@@ -27,12 +27,7 @@ interface LedgerEntry {
 }
 
 /** Each entry is held from both sides: a count that stops matching fails. */
-const LEDGER: Readonly<Record<string, LedgerEntry>> = {
-  'packages/canvas-render/src/layout/edges/edge-jumps.ts': {
-    uses: 1,
-    why: 'Math.log2 is only the first guess of a grid level that the two loops after it correct against cellAt, so its last bit cannot reach the answer',
-  },
-}
+const LEDGER: Readonly<Record<string, LedgerEntry>> = {}
 
 const DET_MATH = 'packages/canvas-render/src/det-math.ts'
 const REASON = /^(\S+\s+){7,}\S+/
@@ -56,7 +51,9 @@ const used = new Map(
 describe('canvas-render reaches transcendental math only through det-math', () => {
   it('scans a tree worth scanning', () => {
     // An empty scan agrees with every rule; the count is what keeps it honest.
-    expect(production.length).toBeGreaterThan(100)
+    // 73 production files since the TypeScript SVG backend went (ADR-0054
+    // A3.6); the floor follows the package, not the other way round.
+    expect(production.length).toBeGreaterThan(60)
     expect(production).toContain(DET_MATH)
   })
 

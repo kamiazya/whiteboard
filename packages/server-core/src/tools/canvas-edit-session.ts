@@ -1,5 +1,8 @@
-import { fittedTextNodeHeight, type MeasureText } from '@kamiazya/whiteboard-canvas-render'
-import { readEdgeLocks, readNodeLocks } from '@kamiazya/whiteboard-loro-adapter'
+import {
+  fittedTextNodeHeight,
+  type LayoutCore,
+  type MeasureText,
+} from '@kamiazya/whiteboard-canvas-render'
 import {
   applyNodePatch,
   boundsOf,
@@ -16,7 +19,6 @@ import {
   type SpatialNode,
   spatialNodeSchema,
 } from '@kamiazya/whiteboard-model'
-import type { LoroDoc } from 'loro-crdt'
 import type { z } from 'zod'
 import { MCP_SCENE_APPEARANCE } from '../render/compose-canvas-scene.js'
 import { describeIssues, fail } from './canvas-edit-error.js'
@@ -48,11 +50,17 @@ import { publishedKind } from './published-node-kind.js'
  * breaks the circularity — placement needs a height, and the height needs a
  * width, not a position.
  */
-export function fittedHeight(node: SpatialNode, measure: MeasureText, fallback: number): number {
-  // canvas-render's one fitted height, the same the editor grows a node to.
+export function fittedHeight(
+  node: SpatialNode,
+  measure: MeasureText,
+  fallback: number,
+  core: LayoutCore,
+): number {
+  // canvas-render's one fitted height, the same the editor grows a node to,
+  // answered by the Rust core the daemon hands it.
   return Math.max(
     fallback,
-    fittedTextNodeHeight(node, { measure, appearance: MCP_SCENE_APPEARANCE }),
+    fittedTextNodeHeight(node, { measure, appearance: MCP_SCENE_APPEARANCE, core }),
   )
 }
 
@@ -70,11 +78,12 @@ export function assertTextFits(
   opName: string,
   node: SpatialNode,
   measure: MeasureText,
+  core: LayoutCore,
 ) {
   if (nodeText(node) === undefined) return
   // Whole pixels, as JSON Canvas sizes are; a box short by a fraction of one
   // is a box the renderer draws without a fade.
-  const needs = Math.floor(fittedHeight(node, measure, 0))
+  const needs = Math.floor(fittedHeight(node, measure, 0, core))
   if (node.height < needs) {
     fail(
       index,
@@ -193,15 +202,23 @@ export class CanvasEditSession {
    * on first use, and a batch of moves and locks should not pay for that.
    */
   readonly measure: MeasureText | undefined
+  /** The Rust core the measurer's sizing is answered by. */
+  readonly core: LayoutCore | undefined
 
-  constructor(canvas: SpatialCanvas, doc: LoroDoc, measure: MeasureText | undefined) {
+  constructor(
+    canvas: SpatialCanvas,
+    locks: { readonly nodes: Iterable<string>; readonly edges: Iterable<string> },
+    measure: MeasureText | undefined,
+    core?: LayoutCore,
+  ) {
     this.nodes = [...canvas.nodes]
     this.boardWidth = prevailingWidth(canvas.nodes)
     this.edges = [...canvas.edges]
     this.lines = [...(canvas.lines ?? [])]
-    this.nodeLocks = new Set(readNodeLocks(doc))
-    this.edgeLocks = new Set(readEdgeLocks(doc))
+    this.nodeLocks = new Set(locks.nodes)
+    this.edgeLocks = new Set(locks.edges)
     this.measure = measure
+    this.core = core
   }
 
   private readonly nodeById = lookupById<SpatialNode>()
@@ -514,9 +531,10 @@ export class CanvasEditSession {
     const updated = parsed.data
     if (
       this.measure !== undefined &&
+      this.core !== undefined &&
       (patch.text !== undefined || patch.width !== undefined || patch.height !== undefined)
     ) {
-      assertTextFits(index, opName, updated, this.measure)
+      assertTextFits(index, opName, updated, this.measure, this.core)
     }
     return updated
   }

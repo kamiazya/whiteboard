@@ -14,10 +14,20 @@ members = [
   "crates/core/markdown",
   "crates/core/plugin-visual",
   "crates/core/facet-engine",
+  "crates/core/search",
+  "crates/core/crdt",
+  "crates/core/workspace-index",
+  "crates/core/reference-graph",
+  "crates/core/history",
+  "crates/ports/ports",
+  "crates/ops/api-contracts",
+  "crates/ops/ops",
+  "crates/adapters/mcp",
   "crates/bindings/wasm",
   "crates/bindings/native-fixture",
   "crates/xtask",
   "crates/testing/proptest",
+  "crates/testing/port-fakes",
 ]
 # A workspace of its own: it builds only on the pinned nightly (see its
 # Cargo.toml).
@@ -73,6 +83,18 @@ libm = "=0.2.11"
 # Pinned exactly: the grapheme tables are a determinism input (QR-20b), and a
 # bump moves which strings are one symbol.
 unicode-segmentation = "=1.13.3"
+# Pinned exactly, each: the tables are determinism inputs (QR-20b). Search's
+# tables are generated from them, and they are its dev-dependencies. Each crate
+# carries its own Unicode release, so search's differences from the runtime that
+# recorded its oracle are a ledger of code points, never a toolchain accident.
+unicode-case-mapping = "=1.0.0"
+unicode-normalization = { version = "=0.1.26", default-features = false }
+unicode-properties = { version = "=0.1.5", default-features = false, features = ["general-category"] }
+unicode-script = "=0.5.9"
+# Pinned exactly, lock-step with the npm `loro-crdt` in pnpm-workspace.yaml's
+# catalog (ADR-0054 decision 13): a skew makes every differential failure
+# ambiguous. tools/arch-lint's loro-lock-step test compares the two lockfiles.
+loro = "=1.17.1"
 wasm-bindgen = "=0.2.130"
 # The test harness released with that wasm-bindgen; its runner ships in
 # wasm-bindgen-cli at the same version.
@@ -108,8 +130,8 @@ codegen-units = 1
 # wasm32-unknown-unknown needs nightly `-Zbuild-std`, and catching would
 # leave whatever state the panic interrupted. Panics are prevented by the
 # lints above (no unwrap/expect/panic, totality lints in core); abort is the
-# safety net, and the poison-and-recover scenario that proves the net is
-# `cargo xtask poison-recover`'s plan.
+# safety net, and the poison-and-recover scenario that proves the net is the
+# shim's `poison-recover.rust.test.ts`.
 panic = "abort"
 # Debug info only: a full strip also drops the `target_features` section
 # wasm-bindgen reads to decide which wasm features it may assume. The name
@@ -121,6 +143,14 @@ strip = "debuginfo"
 # skeleton: 30522 -> 30753 bytes (+0.8%); re-measure size and speed when a
 # ported crate with real integer arithmetic is linked in.
 overflow-checks = true
+
+# loro-internal asserts `start < end` on a rich-text mark op in debug builds,
+# and loro-crdt (a release build, no debug assertions) writes zero-length marks
+# that the recorded oracle holds (crdt-read.jsonl, `doc-markdown-utf16-74`).
+# Release loro imports them, so the dev and test profiles do too: the
+# assertion is loro's own consistency check, not a statement about the bytes.
+[profile.dev.package.loro-internal]
+debug-assertions = false
 
 # What a shipped NATIVE binary is built with (`cargo xtask dist native`),
 # checked by `cargo xtask harden-check` and `cargo xtask repro-check`.

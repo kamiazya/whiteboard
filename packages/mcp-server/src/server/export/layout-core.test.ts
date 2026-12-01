@@ -1,8 +1,9 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { layoutSpatialCanvas } from '@kamiazya/whiteboard-canvas-render'
+import { createSpatialTheme, layoutSpatialCanvas } from '@kamiazya/whiteboard-canvas-render'
 import { createFakeMeasure } from '@kamiazya/whiteboard-canvas-render/test-utils'
+import { testLayoutCore } from '@kamiazya/whiteboard-canvas-render/test-utils/node-core'
 import {
   installOkfCore,
   installSpatialCore,
@@ -13,10 +14,16 @@ import {
   serializeSpatial,
   spatialCoreInstalled,
 } from '@kamiazya/whiteboard-codec'
+import type { Core } from '@kamiazya/whiteboard-core-wasm'
 import type { SpatialCanvas } from '@kamiazya/whiteboard-model'
 import { textNode } from '@kamiazya/whiteboard-model/test-utils'
 import { bundledFacetRegistry } from '@kamiazya/whiteboard-plugin-visual'
-import { facetWriteCoreInstalled, installFacetWriteCore } from '@kamiazya/whiteboard-server-core'
+import {
+  facetWriteCoreInstalled,
+  installFacetWriteCore,
+  installSearchCore,
+  searchCoreInstalled,
+} from '@kamiazya/whiteboard-server-core'
 import { afterEach, describe, expect, it } from 'vitest'
 import { captureLogsForTests } from '../log.js'
 import {
@@ -30,6 +37,7 @@ import {
   refuseFacetCoreForDeployment,
   stagedArtifacts,
 } from './layout-core.js'
+import { createExportTextMeasurer } from './measure-text.js'
 
 /** The routing factory alone. */
 const layoutCore = (settings: LayoutCoreSettings) => coreLoaders(settings).layoutCore
@@ -102,55 +110,26 @@ describe('where the daemon finds the core artifact', () => {
 })
 
 describe('the daemon layout core', () => {
-  it('reads rust, log and the staged artifacts when nothing is set', () => {
-    expect(layoutCoreSettingsFrom({})).toEqual({
-      WHITEBOARD_CORE: 'rust',
-      WHITEBOARD_CORE_MISMATCH: 'log',
-    })
-    expect(() => layoutCoreSettingsFrom({ WHITEBOARD_CORE: 'fast' })).toThrow()
+  it('reads the staged artifacts when nothing is set, and nothing but where they are', () => {
+    expect(layoutCoreSettingsFrom({})).toEqual({})
+    // The retired switches are no settings any more: setting one changes nothing.
+    expect(
+      layoutCoreSettingsFrom({
+        WHITEBOARD_CORE: 'ts',
+        WHITEBOARD_CORE_LAYOUT: 'ts',
+        WHITEBOARD_CORE_MISMATCH: 'throw',
+      }),
+    ).toEqual({})
   })
 
-  it('loads nothing under ts, the rollback setting', async () => {
-    const load = layoutCore(
-      layoutCoreSettingsFrom({ WHITEBOARD_CORE: 'ts', WHITEBOARD_CORE_DIR: emptyDir() }),
-    )
-    expect(await load()).toBeUndefined()
-  })
-
-  it('warns with a countable event and routes in TypeScript when the default core cannot load', async () => {
+  it('rejects when the artifact cannot be read, since nothing answers in its place', async () => {
     const capture = captureLogsForTests('warning')
     try {
       const settings = layoutCoreSettingsFrom({ WHITEBOARD_CORE_DIR: emptyDir() })
-      expect(await layoutCore(settings)()).toBeUndefined()
-      expect(capture.records.filter((r) => r.data?.event === 'core-load-failed')).toHaveLength(1)
+      await expect(layoutCore(settings)()).rejects.toThrow()
     } finally {
       capture.restore()
     }
-  })
-
-  it('warns and routes in TypeScript when the artifact cannot be read', async () => {
-    const capture = captureLogsForTests('warning')
-    try {
-      const settings = layoutCoreSettingsFrom({
-        WHITEBOARD_CORE: 'differential',
-        WHITEBOARD_CORE_DIR: emptyDir(),
-      })
-      expect(await layoutCore(settings)()).toBeUndefined()
-      expect(capture.records.map((r) => r.msg)).toContain(
-        'the Rust core did not load; answering in TypeScript',
-      )
-    } finally {
-      capture.restore()
-    }
-  })
-
-  it('fails instead when mismatches throw: a test that asked for the core compared nothing', async () => {
-    const settings = layoutCoreSettingsFrom({
-      WHITEBOARD_CORE: 'differential',
-      WHITEBOARD_CORE_MISMATCH: 'throw',
-      WHITEBOARD_CORE_DIR: emptyDir(),
-    })
-    await expect(layoutCore(settings)()).rejects.toThrow()
   })
 
   it('has the staged artifact wherever CI runs this file', () => {
@@ -158,54 +137,65 @@ describe('the daemon layout core', () => {
   })
 
   describe.runIf(built)('over the staged artifact', () => {
-    it('routes with the Rust core when nothing is set', async () => {
+    it('hands every layout entry the one instance, loaded once', async () => {
+      const load = layoutCore(layoutCoreSettingsFrom({}))
+      const core = await load()
+      expect(core.layout).toBe(core.routing)
+      expect(core.markdown).toBe(core.routing)
+      expect(core.query).toBe(core.routing)
+      expect((await load()).routing).toBe(core.routing)
+    })
+
+    /** The core, its whole-layout answers recorded as `laid out` or the refusal's code. */
+    async function recordingCore() {
       const core = await layoutCore(layoutCoreSettingsFrom({}))()
-      expect(core?.impl.routeLayout).toBe('rust')
+      const answers: string[] = []
+      const recording = {
+        ...core,
+        layout: {
+          layoutSpatialCanvas: (r: never, highlight: never, measure: never) => {
+            const answer = core.layout.layoutSpatialCanvas(r, highlight, measure)
+            answers.push('refused' in answer ? answer.refused.code : 'laid out')
+            return answer
+          },
+        },
+      }
+      return { core: recording, answers }
+    }
+
+    it('draws the core’s scene for an ordinary board, the TypeScript’s to the byte', async () => {
+      const { core, answers } = await recordingCore()
+      const { measure } = await createExportTextMeasurer({ fontsDir: emptyDir() })
+      const themed = { measure, appearance: createSpatialTheme({ mode: 'light' }) }
+      expect(layoutSpatialCanvas(board, { ...themed, core })).toEqual(
+        layoutSpatialCanvas(board, { ...themed, core: testLayoutCore() }),
+      )
+      expect(answers).toEqual(['laid out'])
     })
 
-    it('loads once, and a differential layout over it reports nothing', async () => {
-      const capture = captureLogsForTests('warning')
-      try {
-        const load = layoutCore(layoutCoreSettingsFrom({ WHITEBOARD_CORE: 'differential' }))
-        const core = await load()
-        expect(core?.impl.routeLayout).toBe('differential')
-        expect(await load()).toBe(core)
-        const reference = layoutSpatialCanvas(board, options)
-        expect(layoutSpatialCanvas(board, { ...options, ...(core ? { core } : {}) })).toEqual(
-          reference,
+    it('lays out with the vendored faces in the core, a mark the face would compose included', async () => {
+      const { core, answers } = await recordingCore()
+      const { measure } = await createExportTextMeasurer({ fontsDir: emptyDir() })
+      const themed = { measure, appearance: createSpatialTheme({ mode: 'light' }) }
+      const marked: SpatialCanvas = {
+        nodes: [
+          textNode({ id: 'm', x: 0, y: 0, width: 200, height: 80, text: 'cafe\u0301 i\u0307' }),
+        ],
+        edges: [],
+      }
+      for (const canvas of [board, marked]) {
+        expect(layoutSpatialCanvas(canvas, { ...themed, core })).toEqual(
+          layoutSpatialCanvas(canvas, { ...themed, core: testLayoutCore() }),
         )
-        expect(capture.records).toEqual([])
-      } finally {
-        capture.restore()
       }
+      expect(answers).toEqual(['laid out', 'laid out'])
     })
 
-    it('throws a reported mismatch when the settings say so, and only logs it otherwise', async () => {
-      const mismatch = {
-        fn: 'routeLayout' as const,
-        kind: 'refused' as const,
-        err: new Error('x'),
-        repro: { nodes: [], edges: [], styles: [], overrides: undefined, budget: {}, labels: [] },
-      }
-      const strict = await layoutCore(
-        layoutCoreSettingsFrom({
-          WHITEBOARD_CORE: 'differential',
-          WHITEBOARD_CORE_MISMATCH: 'throw',
-        }),
-      )()
-      expect(() => strict?.onMismatch?.(mismatch as never)).toThrow(/layout core refused/)
-      const capture = captureLogsForTests('warning')
-      try {
-        const lenient = await layoutCore(
-          layoutCoreSettingsFrom({ WHITEBOARD_CORE: 'differential' }),
-        )()
-        lenient?.onMismatch?.(mismatch as never)
-        expect(capture.records.map((r) => r.msg)).toEqual([
-          'the Rust core and the TypeScript disagree',
-        ])
-      } finally {
-        capture.restore()
-      }
+    it('throws for a layout the core cannot be handed, rather than answering in TypeScript', async () => {
+      const { core, answers } = await recordingCore()
+      // An appearance the core has no name for: no request carries it.
+      expect(() => layoutSpatialCanvas(board, { ...options, core })).toThrow(/appearance/)
+      expect(answers).toEqual([])
     })
   })
 })
@@ -215,7 +205,9 @@ describe('the daemon cores, installed at boot', () => {
   let okfRealm: ReturnType<typeof installOkfCore>
   let spatialRealm: ReturnType<typeof installSpatialCore>
   let facetRealm: ReturnType<typeof installFacetWriteCore>
+  let searchRealm: ReturnType<typeof installSearchCore>
   const removeRealmCores = () => {
+    searchRealm = installSearchCore(undefined)
     okfRealm = installOkfCore(undefined)
     spatialRealm = installSpatialCore(undefined)
     facetRealm = installFacetWriteCore(undefined)
@@ -224,6 +216,7 @@ describe('the daemon cores, installed at boot', () => {
     installOkfCore(okfRealm)
     installSpatialCore(spatialRealm)
     installFacetWriteCore(facetRealm)
+    installSearchCore(searchRealm)
   })
 
   it('keeps cores the realm already installed, loading nothing', async () => {
@@ -231,6 +224,9 @@ describe('the daemon cores, installed at boot', () => {
     expect(okfCoreInstalled()).toBe(true)
     expect(spatialCoreInstalled()).toBe(true)
     expect(facetWriteCoreInstalled()).toBe(true)
+    expect(searchCoreInstalled()).toBe(true)
+    searchRealm = installSearchCore(undefined)
+    installSearchCore(searchRealm)
     okfRealm = installOkfCore(undefined)
     installOkfCore(okfRealm)
     spatialRealm = installSpatialCore(undefined)
@@ -248,6 +244,7 @@ describe('the daemon cores, installed at boot', () => {
     expect(okfCoreInstalled()).toBe(false)
     expect(spatialCoreInstalled()).toBe(false)
     expect(facetWriteCoreInstalled()).toBe(false)
+    expect(searchCoreInstalled()).toBe(false)
     // No fallback answers in the core's place: a call stays a loud failure.
     expect(() => parseOkf('---\ntype: note\n---\nb')).toThrow(/before this realm installed/)
     expect(() => parseSpatial('{}')).toThrow(/before this realm installed/)
@@ -264,6 +261,8 @@ describe('the daemon cores, installed at boot', () => {
       expect(okfCoreInstalled()).toBe(true)
       expect(spatialCoreInstalled()).toBe(true)
       expect(facetWriteCoreInstalled()).toBe(true)
+      expect(searchCoreInstalled()).toBe(true)
+      expect(installSearchCore(undefined)?.foldForSearch('Café')).toBe('cafe')
       const parsed = parseOkf('---\ntype: note\ntags: [a, b]\n---\nbody\n')
       if (!parsed.ok) throw new Error(parsed.error.message)
       expect(serializeOkf(parsed.value)).toContain('tags:')
@@ -277,17 +276,19 @@ describe('the daemon cores, installed at boot', () => {
 
   it.runIf(built)('shares one wasm instance with the layout core', async () => {
     removeRealmCores()
-    const settings = layoutCoreSettingsFrom({ WHITEBOARD_CORE: 'rust' })
+    const settings = layoutCoreSettingsFrom({})
     await installRustCoresAtBoot(settings)
     const bootOkf = installOkfCore(undefined)
     const bootSpatial = installSpatialCore(undefined)
     const bootFacets = installFacetWriteCore(undefined)
+    const bootSearch = installSearchCore(undefined)
     // One load per directory: the routing core is the instance boot installed for both codecs.
     const layout = await coreLoaders(settings).layoutCore()
     expect(bootOkf).toBeDefined()
     expect(bootSpatial).toBe(bootOkf)
     expect(bootFacets).toBe(bootOkf)
-    expect(layout?.routing).toBe(bootOkf)
+    expect(bootSearch).toBe((bootOkf as Core).search)
+    expect(layout.routing).toBe(bootOkf)
   })
 })
 

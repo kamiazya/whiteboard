@@ -8,8 +8,13 @@ import {
   initSync,
   json_canvas_parse,
   json_canvas_serialize,
+  layout_spatial_canvas,
   okf_parse,
   okf_serialize,
+  register_layout_fonts,
+  release_layout_cache,
+  release_layout_fonts,
+  search_op,
 } from '#glue'
 import { loadCore } from './load.js'
 import type { RoutingBudget } from './types.js'
@@ -18,7 +23,7 @@ import type { RoutingBudget } from './types.js'
  * The shim over the artifact `stage:wasm` copied into artifacts/: it loads
  * from bytes and from a compiled module, agrees with the artifact on the
  * ABI, and calls nothing the artifact does not export. What it routes is
- * held to the TypeScript composer by canvas-render's route-layout
+ * held to the TypeScript edge routing by canvas-render's route-layout
  * differential, which goes through this shim.
  */
 
@@ -42,8 +47,13 @@ describe('the core-wasm shim over the built artifact', () => {
         json_canvas_parse,
         json_canvas_serialize,
         facet_bucket_check,
+        layout_spatial_canvas,
+        register_layout_fonts,
+        release_layout_fonts,
+        release_layout_cache,
+        search_op,
       ].map((f) => typeof f),
-    ).toEqual(Array(8).fill('function'))
+    ).toEqual(Array(13).fill('function'))
   })
 
   it('routes a layout from the bytes, and again from a compiled module', async () => {

@@ -1,4 +1,4 @@
-//! A fenced code block, ported from `mdast-code-block.ts`: one run per SOURCE
+//! A fenced code block, ported from the TypeScript code-block typesetter: one run per SOURCE
 //! line, each line cut rather than wrapped, tokenised through the host's
 //! highlighter when it has one.
 //!
@@ -36,7 +36,7 @@ fn tokenize(
             .map(|text| vec![CodeToken { text: text.to_owned(), role: None }])
             .collect()
     };
-    match opts.highlight.and_then(|h| h.tokenize(lang, value)) {
+    match opts.highlight.and_then(|h| h.tokenize(lang, value, opts.budget)) {
         Some(lines) if lines.len() == line_count => lines,
         _ => plain(),
     }

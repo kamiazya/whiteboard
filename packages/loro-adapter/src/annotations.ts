@@ -8,9 +8,10 @@
  * never mentions a canvas.
  */
 
-import type { CommentThread } from '@kamiazya/whiteboard-model'
+import { type CommentThread, SYNC_TEXT_BREACH_CODES } from '@kamiazya/whiteboard-model'
 import { readCommentThreads } from './comment-threads.js'
 import { type DocumentContainers, RETIRED_COMMENTS_KEY } from './containers.js'
+import { RetiredCommentPlane } from './generated/refusals.js'
 
 /**
  * A document that still holds comments in the plane before threads
@@ -21,28 +22,21 @@ import { type DocumentContainers, RETIRED_COMMENTS_KEY } from './containers.js'
  * them with no word said. The bytes stay where they are; the caller says so.
  */
 export class RetiredCommentPlaneError extends Error {
-  readonly code = 'retired_comment_plane'
+  readonly code = SYNC_TEXT_BREACH_CODES['retired-comment-plane']
 
   constructor(readonly rows: number) {
-    super(
-      `this document holds ${rows} comment${rows === 1 ? '' : 's'} saved by an older version in a form this version no longer reads (the flat comments plane before threads); its data has not been changed`,
-    )
+    super(RetiredCommentPlane(rows))
     this.name = 'RetiredCommentPlaneError'
   }
 }
 
 /** How many rows the retired plane holds, opening nothing to find out. */
-function retiredRows(doc: DocumentContainers): number {
+export function retiredCommentRows(doc: DocumentContainers): number {
   // A tree node opens a container by WRITING it, which a read must not do;
   // a document root is free to look at, since roots are implicit.
   const plane =
     doc.peekMap === undefined ? doc.getMap(RETIRED_COMMENTS_KEY) : doc.peekMap(RETIRED_COMMENTS_KEY)
   return plane?.size ?? 0
-}
-
-/** Whether this document holds comments only the retired plane carries. */
-export function holdsRetiredCommentPlane(doc: DocumentContainers): boolean {
-  return retiredRows(doc) > 0
 }
 
 /**
@@ -54,7 +48,7 @@ export function holdsRetiredCommentPlane(doc: DocumentContainers): boolean {
  * contract every reader in this package keeps.
  */
 export function readAnnotations(doc: DocumentContainers): CommentThread[] {
-  const rows = retiredRows(doc)
+  const rows = retiredCommentRows(doc)
   if (rows > 0) throw new RetiredCommentPlaneError(rows)
   return readCommentThreads(doc)
 }

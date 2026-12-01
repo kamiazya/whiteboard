@@ -139,7 +139,7 @@ and a file row alike, and a second reader is how one surface comes to draw a
 fallback the others do not. The document wrapper takes the
 facets BUCKET rather than a document — this package cannot open stored
 content, and every caller has already parsed the frontmatter it holds.
-| `./render` (`src/render.ts`) | the whole rendering contribution: silhouettes, the readers that select them, text placement | React; anything that cannot run where a document is read |
+| `./render` (`src/render.ts`) | what the TypeScript renderer still reads of this plugin: the silhouettes the SVG backend paints, the theme assets and the canvas-theme reader | React; anything that cannot run where a document is read |
 | `./ui` (`src/ui.tsx`) | the settings declaration and the one hand-written editor | anything the renderer needs |
 
 The default entry is react-free because it runs wherever a document is read —
@@ -161,9 +161,14 @@ facet-engine ← facet-ui ← plugin-visual ← canvas-render
 ```
 
 **There is no edge back into `canvas-render` at all.** `/render` names the
-contract — `RenderContribution`, `ShapeContribution`, the scene-node union a
-decoration returns, the edge-router types — and that contract is
-`@kamiazya/whiteboard-scene`, a package below both this one and the renderer.
+contract — `RenderContribution`, `ShapeContribution`, `BoundingBox` — and that
+contract is `@kamiazya/whiteboard-scene`, a package below both this one and the
+renderer. `/render` is now the silhouettes the SVG backend paints plus the
+theme assets and canvas-theme reader palette resolution asks: the shape and
+text-placement readers and the stencil badge left it with the TypeScript
+layout (ADR-0054 step 7, S18i), and `resolveNodeTextAlign`, which only that
+layout called, lives in `test-utils/facet-read-oracle.ts` as the statement the
+Rust reader is held to.
 
 It used to come from the renderer itself, which made this a package CYCLE
 held open by every import back being type-only: a property no manifest can
@@ -398,16 +403,9 @@ GitHub name in full still gets literal text.
 ## Vendored icons
 
 `src/icons/` carries lucide geometry with its LICENSE and provenance README,
-and `VISUAL_ICONS` is that geometry plus the two things geometry is
-meaningless without: the **coordinate space** it is drawn in and the **paint**
-it is authored for. Both are declared HERE rather than defaulted in the
-renderer, because they are properties of this icon set and not of drawing
-icons in general — a contributed set in a different space, or one that fills
-rather than strokes, is equally valid and says so the same way.
-
-They were hard-coded in `canvas-render` until measured: a contributed 100x100
-icon rendered into lucide's 24x24 box, and a fill-authored one rendered as
-nothing at all.
+and `iconGeometry` answers it by name. The core's SVG backend draws from its own
+copy of the table, in lucide's 24x24 box and outline-only paint, so a contributed
+set in another space would declare both; nothing here does.
 
 Geometry rather than the `lucide-react` package because the renderer has no
 React: lucide-react ships components, and only the symbol picker can use them.
@@ -418,7 +416,8 @@ Follow the README's recipe when adding one, and keep the table alphabetical.
 `visual.path/v0` and this package's own edge-router module are GONE
 ([ADR-0037](../../docs/contributing/adr/0037-model-and-format.md) slice 4).
 An edge's bends are `edge.bends`, a field of the model, and the route through
-them is `canvas-render`'s `layout/edges/bend-route.ts`. Do not re-add a bend
+them is the Rust core's (`bend_route.rs`; canvas-render's TypeScript bend route
+went with the router, ADR-0054 step 7). Do not re-add a bend
 facet here.
 
 **Why they existed and why they left, because the reasoning is what stops
@@ -435,14 +434,14 @@ record still holds — silently, which is the failure this repo has already
 corrected once, in `lowlight`.
 
 **The contributed edge-router seam is deleted (2026-11-06).**
-`RenderContribution.routers` / `readRouting` had no consumer after
+`RenderContribution.routers` / the routing-facet reader had no consumer after
 `visual.path/v0` left; keeping it would have committed the renderer's
 reimplementation to a router-plugin ABI nothing exercised. Edge routing —
 computed routes and stored bends — is canvas-render's alone.
 
 What DID stay here, because it is a property of where a bend lives rather
 than of any facet: the midpoint of an edge run is already spoken for.
-`edgeLabelPlacement` draws an edge's label there and double-pressing there opens
+The core's label placement draws an edge's label there and double-pressing there opens
 its editor, so the add-a-bend ghosts sit at a third and two thirds of each
 run instead. Placed at the midpoint they swallowed the second press and
 failed every case in `edge-label-edit.browser.test.tsx` while the bend tests

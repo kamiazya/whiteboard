@@ -1,5 +1,5 @@
 //! `BudouX`'s phrase segmenter over the Japanese model, ported from
-//! `packages/canvas-render/src/vendor/budoux` (ADR-0054 step 7).
+//! the copy canvas-render vendored until ADR-0054 step 7 deleted it.
 //!
 //! A text is scored at every UTF-16 index from 1: thirteen features each look
 //! up the substring of a fixed window around the index in their group's table
@@ -15,9 +15,9 @@
 //! [`model`] are units, so those halves are looked up like any other.
 //!
 //! After the TypeScript is deleted this module IS the specification of the
-//! phrase breaker: the tables are generated once from the model it vendored
-//! (`scripts/gen-budoux-model.mjs`) and the recorded `budoux.jsonl` pins what
-//! they answer.
+//! phrase breaker: the tables were generated once from the model it vendored,
+//! by a script deleted with it (S18h), and the recorded `budoux.jsonl` pins
+//! what they answer.
 
 mod model;
 

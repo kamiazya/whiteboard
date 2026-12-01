@@ -19,6 +19,9 @@ export type SceneWalkNode = SceneNode | ListItemNode | TableRowSceneNode | Table
  * A leaf, so a layout stage below `scene-bounds` can read it too.
  */
 export function sceneChildrenOf(node: SceneWalkNode): readonly SceneWalkNode[] | undefined {
+  // `default: return undefined` is equivalent to omitting the clause: a
+  // switch that falls off its end returns `undefined` too. Kept so the
+  // exhaustive reading stays explicit.
   switch (node.kind) {
     case 'blockquote':
     case 'group':
@@ -42,4 +45,19 @@ export function sceneChildrenOf(node: SceneWalkNode): readonly SceneWalkNode[] |
     default:
       return undefined
   }
+}
+
+/**
+ * The x-shift a node applies to its own subtree. The list item and the
+ * table cell are the only wrappers the SVG draws with a transform, and both
+ * translate by their own `bbox.x` on the x axis only — so their descendants
+ * are stored in wrapper-relative coordinates, and every walk that wants where
+ * they are DRAWN (`sceneBounds`, the passage highlights) adds this back,
+ * nested wrappers composing. Every other wrapper emits a plain `<g>`, leaving
+ * its children absolute. A non-finite `bbox.x` contributes no shift rather
+ * than poisoning the whole subtree with NaN.
+ */
+export function subtreeOffsetX(node: SceneWalkNode): number {
+  if (node.kind !== 'listItem' && node.kind !== 'tableCell') return 0
+  return Number.isFinite(node.bbox.x) ? node.bbox.x : 0
 }

@@ -104,3 +104,159 @@ fn the_canvas_seeds_are_wires_the_export_decodes() {
     }
     assert!(decoded >= 5, "only {decoded} canvas seeds decode");
 }
+
+#[test]
+fn the_comment_seeds_are_layouts_the_export_draws_a_comment_layer_for() {
+    // Taken from the recorded comment-layer layouts, so a wire change that
+    // leaves them refused would leave the fuzzer starting from nothing it reads.
+    let seeds = root().join("seeds").join("layout_spatial_canvas_wasm");
+    for name in ["comments", "comment-passages"] {
+        let request = std::fs::read_to_string(seeds.join(name)).unwrap();
+        let answer = whiteboard_wasm::spatial_layout::layout_spatial_canvas(&request, None);
+        assert!(
+            answer.starts_with("[\"ok\"") && answer.contains("/pin\""),
+            "{name}: {answer:.120}"
+        );
+    }
+}
+
+#[test]
+fn the_fragment_seeds_are_layouts_the_export_draws_a_table_for() {
+    // Taken from the recorded fragment-table layouts: one drawing rows of its
+    // table and asking for the rest, one whose empty table asks for every source.
+    let seeds = root().join("seeds").join("layout_spatial_canvas_wasm");
+    for (name, drawn) in [("fragments", "<g data-sum/>"), ("fragments-asked", "\"kind\":\"math\"")]
+    {
+        let request = std::fs::read_to_string(seeds.join(name)).unwrap();
+        let answer = whiteboard_wasm::spatial_layout::layout_spatial_canvas(&request, None);
+        assert!(
+            answer.starts_with("[\"ok\"")
+                && answer.contains(drawn)
+                && answer.contains("\"diagram\""),
+            "{name}: {answer:.120}"
+        );
+    }
+}
+
+#[test]
+fn the_markdown_seeds_are_bodies_the_export_lays_out() {
+    // Taken from the recorded markdown layouts: a note embedding a note and
+    // a board (whose fence it asks for), one embedding a board with a legend,
+    // and a comment's prose.
+    let seeds = root().join("seeds").join("layout_spatial_canvas_wasm");
+    for (name, start, part) in [
+        ("markdown-note", "[\"needs\"", "\"ts\""),
+        ("markdown-legend", "[\"ok\"", "\"text\":\"health\""),
+        ("markdown-comment", "[\"ok\"", "\"kind\":\"textRun\""),
+    ] {
+        let request = std::fs::read_to_string(seeds.join(name)).unwrap();
+        let answer = whiteboard_wasm::spatial_layout::layout_spatial_canvas(&request, None);
+        assert!(answer.starts_with(start) && answer.contains(part), "{name}: {answer:.120}");
+    }
+}
+
+#[test]
+fn the_font_seeds_are_faces_the_export_registers() {
+    // A seed refused at its wire or its faces teaches the fuzzer nothing about
+    // the measurer a handle builds; only the ones named for a refusal may be.
+    let mut held = 0usize;
+    for input in std::fs::read_dir(root().join("seeds").join("register_layout_fonts_wasm")).unwrap()
+    {
+        let input = input.unwrap().path();
+        let bytes = std::fs::read(&input).unwrap();
+        let at = bytes.iter().position(|&b| b == 0).unwrap();
+        let faces = std::str::from_utf8(&bytes[..at]).unwrap();
+        let answer =
+            whiteboard_wasm::spatial_layout::register_layout_fonts(&bytes[at + 1..], faces);
+        let handle = answer.strip_prefix("[\"ok\",").and_then(|h| h.strip_suffix(']'));
+        let refused = handle.is_none();
+        assert_eq!(
+            refused,
+            input.file_name().is_some_and(|f| f == "outside"),
+            "{input:?}: {answer}"
+        );
+        if let Some(handle) = handle.and_then(|h| h.parse().ok()) {
+            assert!(whiteboard_wasm::spatial_layout::release_layout_fonts(handle));
+            held += 1;
+        }
+    }
+    assert!(held >= 5, "only {held} font seeds register");
+}
+
+#[test]
+fn the_proposal_seeds_are_layouts_the_export_draws_a_proposal_layer_for() {
+    // Taken from the recorded proposal-layer layouts, so a wire change that
+    // leaves them refused would leave the fuzzer starting from nothing it reads.
+    let seeds = root().join("seeds").join("layout_spatial_canvas_wasm");
+    for name in ["proposals", "proposal-priors"] {
+        let request = std::fs::read_to_string(seeds.join(name)).unwrap();
+        let answer = whiteboard_wasm::spatial_layout::layout_spatial_canvas(&request, None);
+        assert!(
+            answer.starts_with("[\"ok\"") && answer.contains("/outline\""),
+            "{name}: {answer:.120}"
+        );
+    }
+}
+
+#[test]
+fn the_host_seed_is_a_layout_the_stand_in_measures() {
+    // The fuzzer reaches the host's measurer only through the stand-in, so a
+    // seed the stand-in cannot answer would leave that path unexplored.
+    use whiteboard_fuzz::targets::StandInHost;
+    use whiteboard_wasm::spatial_layout::layout_with_host;
+    let seed = root().join("seeds").join("layout_spatial_canvas_wasm").join("host-measure");
+    let request = std::fs::read_to_string(seed).unwrap();
+    let answer = layout_with_host(&request, Some(&StandInHost));
+    assert!(answer.starts_with("[\"ok\""), "{answer:.120}");
+    let unmeasured = layout_with_host(&request, None);
+    assert_eq!(unmeasured, "[\"refused\",\"malformed\",\"host-measure\"]");
+}
+
+#[test]
+fn the_content_cache_seed_is_a_layout_a_warm_cache_answers_the_same() {
+    // The fragment seed with a plain body beside it, naming a surface, so the
+    // fuzzer starts from a request whose bodies are kept and read back.
+    let seeds = root().join("seeds").join("layout_spatial_canvas_wasm");
+    let request = std::fs::read_to_string(seeds.join("content-cache")).unwrap();
+    let first = whiteboard_wasm::spatial_layout::layout_spatial_canvas(&request, None);
+    assert!(first.starts_with("[\"ok\""), "{first:.120}");
+    let again = whiteboard_wasm::spatial_layout::layout_spatial_canvas(&request, None);
+    assert_eq!(again, first);
+    assert!(whiteboard_wasm::spatial_layout::release_layout_cache(7));
+}
+
+#[test]
+fn the_search_lifecycle_seeds_answer_every_step_in_a_fresh_instance() {
+    // A sequence's later steps name the handle its first step minted; one the
+    // export refused would teach the fuzzer nothing past that refusal.
+    for name in ["index-lifecycle", "labels-lifecycle"] {
+        let input = std::fs::read_to_string(root().join("seeds/search_wasm").join(name)).unwrap();
+        let answers = whiteboard_wasm::search::search_ops_in_fresh_instance(input.split('\n'));
+        assert!(answers.len() >= 3, "{name}: {answers:?}");
+        for answer in &answers {
+            assert!(answer.starts_with("[\"ok\""), "{name}: {answer:.100}");
+        }
+    }
+}
+
+#[test]
+fn the_stateless_search_seeds_are_requests_the_export_answers() {
+    // A seed the export refuses teaches the fuzzer nothing past the refusal;
+    // the handle ops' seeds need an earlier call's handle and are not here.
+    let stateless = [
+        "fold",
+        "find",
+        "tokens",
+        "folders",
+        "texts-markdown",
+        "texts-spatial",
+        "terms",
+        "snippet",
+        "excerpts",
+    ];
+    for name in stateless {
+        let request = std::fs::read_to_string(root().join("seeds/search_wasm").join(name)).unwrap();
+        let answer = whiteboard_wasm::search::search_op(&request);
+        assert!(answer.starts_with("[\"ok\""), "{name}: {answer:.100}");
+    }
+}

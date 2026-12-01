@@ -39,33 +39,30 @@ vi.mock('../../config.js', () => ({
   REPO_ROOT: '/tmp',
 }))
 
-const { clearDocCacheForTests } = await import('../../store/doc-cache.js')
 const { saveDocument } = await import('../../store/document-store.js')
-const { getWorkspaceDoc, saveWorkspaceDoc } = await import('../../store/workspace-doc-cache.js')
+const { editWorkspaceRecord, workspaceRecordCopy } = await import(
+  '../../store/_test-workspace-record.js'
+)
 const { createDocumentRouter } = await import('../document.js')
 
 beforeEach(async () => {
   await mkdir(join(tmp.dir, WS), { recursive: true })
-  clearDocCacheForTests()
 })
-afterEach(() => {
-  clearDocCacheForTests()
-})
+afterEach(() => {})
 
 const foldersIn = (record: LoroDoc) =>
   readWorkspaceNodes(record).filter((node) => node.type === 'folder').length
 
 async function storedFolders(): Promise<number> {
-  return foldersIn(await getWorkspaceDoc(WS))
+  return foldersIn(await workspaceRecordCopy(WS))
 }
 
 /** Fills the stored record up to `total` folders with raw root folder nodes, in one save. */
 async function fillTo(total: number): Promise<void> {
-  const record = await getWorkspaceDoc(WS)
-  const tree = record.getTree(WORKSPACE_TREE_KEY)
-  for (let i = foldersIn(record); i < total; i++) tree.createNode().data.set('segment', `f${i}`)
-  record.commit()
-  await saveWorkspaceDoc(WS, record)
+  await editWorkspaceRecord(WS, (record) => {
+    const tree = record.getTree(WORKSPACE_TREE_KEY)
+    for (let i = foldersIn(record); i < total; i++) tree.createNode().data.set('segment', `f${i}`)
+  })
 }
 
 function router() {

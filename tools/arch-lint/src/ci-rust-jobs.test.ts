@@ -1,4 +1,4 @@
-// ci.yml's two Rust jobs and rust-fuzz-nightly.yml, held to the scripts and
+// ci.yml's Rust jobs and rust-fuzz-nightly.yml, held to the scripts and
 // crates they run. Each fact here is written twice — once where a tool or a
 // gate is defined, once in the workflow — and nothing else notices when the
 // copies part:
@@ -15,8 +15,9 @@
 //   - actions/cache keys an entry by its path list too, so a PR job restoring
 //     the nightly corpus under a different list restores nothing, silently.
 
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { parse as parseYaml } from 'yaml'
 import { REPO_ROOT } from './scan-roots.js'
@@ -30,6 +31,9 @@ interface Step {
   with?: Record<string, unknown>
 }
 interface Job {
+  name?: string
+  needs?: string | string[]
+  if?: string
   env?: Record<string, unknown>
   steps?: Step[]
   strategy?: { 'fail-fast'?: boolean; matrix?: Record<string, unknown> }
@@ -48,7 +52,13 @@ const nightly = parseYaml(read('.github/workflows/rust-fuzz-nightly.yml')) as Wo
 const mutation = parseYaml(read('.github/workflows/mutation.yml')) as Workflow
 const sonarqube = parseYaml(read('.github/workflows/sonarqube.yml')) as Workflow
 
-const RUST_JOBS = ['rust', 'rust-fuzz-pr', 'rust-mutants']
+// Loaded by URL as rust-mutants-ledger.test.ts loads it: tools/checks is a
+// workspace of its own, and a relative import across it is an escape.
+const { IN_DIFF_EVENTS } = (await import(
+  pathToFileURL(join(REPO_ROOT, 'tools/checks/src/rust-mutants-ledger.mjs')).href
+)) as { IN_DIFF_EVENTS: string[] }
+
+const RUST_JOBS = ['rust', 'rust-cross-target', 'rust-fuzz-pr', 'rust-mutants']
 const stepsOf = (workflow: Workflow, id: string): Step[] => workflow.jobs[id]?.steps ?? []
 const runs = (workflow: Workflow, id: string): string[] =>
   stepsOf(workflow, id).flatMap((step) => (step.run === undefined ? [] : [step.run]))
@@ -90,6 +100,27 @@ describe('the rust job runs every Rust gate', () => {
     expect(step?.if).toBe("steps.scope.outputs.run == 'true'")
   })
 
+  it('stages the shipped wasm before any vitest project that loads it', () => {
+    // canvas-render-rust reaches the SHIPPED core through
+    // `test-utils/node-core`, which reads the staged artifact, as well as the
+    // oracle; staged after it, nine of its files failed on CI with the
+    // artifact missing while a machine holding both passed.
+    const commands = stepsOf(ci, 'rust').map((s) => s.run?.trim())
+    const at = (command: string) => commands.indexOf(command)
+    const stage = at('pnpm --filter @kamiazya/whiteboard-core-wasm stage:wasm')
+    expect(stage).toBeGreaterThan(at('pnpm rust:build:wasm'))
+    for (const project of ['canvas-render-rust', 'core-wasm-rust']) {
+      expect(stage, project).toBeLessThan(at(`pnpm exec vitest run --project=${project}`))
+    }
+  })
+
+  it('leaves the wasm32 cross-target tests to their own job, so they never run twice', () => {
+    // rust:check is what the rust job runs, so a cross-target step there
+    // would double the slowest Rust gate rather than parallelise it.
+    expect(read('tools/checks/src/rust-check.mjs')).not.toMatch(/'cross-target'/)
+    expect(runs(ci, 'rust').join('\n')).not.toMatch(/cross-target/)
+  })
+
   it('runs the PR fuzz script on a pull request and every target on any other event', () => {
     const script = runs(ci, 'rust-fuzz-pr').join('\n')
     expect(script).toMatch(/^\s*pnpm rust:fuzz:pr\s*$/m)
@@ -97,6 +128,37 @@ describe('the rust job runs every Rust gate', () => {
     const step = stepsOf(ci, 'rust-fuzz-pr').find((s) => s.run?.includes('rust:fuzz:pr'))
     // The merge commit's first parent: what the change is diffed against.
     expect(step?.env?.RUST_FUZZ_BASE).toBe('HEAD^1')
+  })
+})
+
+describe('the rust-cross-target job runs the wasm32 cross-target tests', () => {
+  const steps = stepsOf(ci, 'rust-cross-target')
+
+  it.each(['cargo xtask cross-target'])('runs %s, gated on its own scope', (command) => {
+    const step = steps.find((s) => s.run?.trim() === command)
+    expect(step, `no step of the rust-cross-target job runs \`${command}\``).toBeDefined()
+    expect(step?.if).toBe("steps.scope.outputs.run == 'true'")
+  })
+
+  it('is the command pnpm rust:cross-target names, so the local pass runs the same gate', () => {
+    const scripts = (JSON.parse(read('package.json')) as { scripts: Record<string, string> })
+      .scripts
+    expect(scripts['rust:cross-target']).toBe('cargo xtask cross-target')
+  })
+
+  it('computes its own scope, the rust scope, and is in ci-gate', () => {
+    const scope = steps.find((s) => s.name === 'Detect change scope')
+    expect(scope?.run).toBe(
+      'node tools/checks/src/affected-cli.mjs job rust-cross-target --event "$EVENT"',
+    )
+    expect(ci.jobs['ci-gate']?.needs).toContain('rust-cross-target')
+  })
+
+  it('saves its cache from main only, as the rust job does', () => {
+    const cache = (id: string) =>
+      stepsOf(ci, id).find((s) => s.uses?.startsWith('Swatinem/rust-cache@'))
+    expect(cache('rust-cross-target')?.with?.['save-if']).toBe(cache('rust')?.with?.['save-if'])
+    expect(cache('rust-cross-target')?.uses).toBe(cache('rust')?.uses)
   })
 })
 
@@ -131,6 +193,16 @@ describe('the Rust jobs install the tool versions the scripts require', () => {
     expect(versions.length).toBeGreaterThan(0)
     expect(new Set(versions)).toEqual(new Set([FUZZ_PIN]))
   })
+
+  it('has rust-cross-target install only the wasm32 test runner, at the pin, through one step', () => {
+    const own = stepsOf(ci, 'rust-cross-target').filter((s) =>
+      s.uses?.startsWith('taiki-e/install-action@'),
+    )
+    expect(own).toHaveLength(1)
+    expect(own[0]?.with?.fallback).toBe('none')
+    expect(own[0]?.uses).toBe(installs[0]?.uses)
+    expect(own[0]?.with?.tool).toBe(`wasm-bindgen@${TOOL_PINS['wasm-bindgen']}`)
+  })
 })
 
 describe('the rust-mutants job runs the pinned cargo-mutants after a green baseline', () => {
@@ -147,16 +219,89 @@ describe('the rust-mutants job runs the pinned cargo-mutants after a green basel
     expect(cache?.with?.key).toBe(`cargo-mutants-${MUTANTS_PIN}`)
   })
 
-  it('runs the workspace tests in a step before the mutants, and shards with identical arguments', () => {
-    const test = steps.findIndex((s) => s.run?.trim() === 'cargo test --workspace --locked')
+  it("runs the leg's tests in a step before the mutants, and shards with identical arguments", () => {
+    const test = steps.findIndex(
+      (s) => s.run?.trim() === 'node tools/checks/src/rust-mutants.mjs baseline',
+    )
     const mutants = steps.findIndex((s) => s.run?.includes('pnpm rust:mutants:pr'))
     expect(test).toBeGreaterThan(-1)
     expect(mutants).toBeGreaterThan(test)
     expect(steps[mutants]?.env?.RUST_MUTANTS_BASE).toBe('HEAD^1')
-    const legs = ci.jobs['rust-mutants']?.strategy?.matrix?.shard as number[] | undefined
-    expect(legs?.length).toBeGreaterThan(1)
-    expect(steps[mutants]?.env?.RUST_MUTANTS_SHARD).toBe(`\${{ matrix.shard }}/${legs?.length}`)
+    expect(steps[mutants]?.env?.RUST_MUTANTS_SHARD).toBe(`\${{ matrix.shard }}`)
     expect(ci.jobs['rust-mutants']?.strategy?.['fail-fast']).toBe(false)
+  })
+
+  it('hands a leg its packages and tests through env, never into a script body', () => {
+    const job = ci.jobs['rust-mutants'] as Job
+    expect(job.env?.RUST_MUTANTS_PACKAGES).toBe(`\${{ matrix.packages }}`)
+    expect(job.env?.RUST_MUTANTS_TESTS).toBe(`\${{ matrix.tests }}`)
+    for (const script of runs(ci, 'rust-mutants')) expect(script).not.toContain('matrix.')
+  })
+
+  it('names each leg and its report by the plan, so two groups never share an artifact', () => {
+    const job = ci.jobs['rust-mutants'] as Job
+    expect(job.name).toBe(`rust-mutants (\${{ matrix.leg }})`)
+    const upload = steps.find((s) => s.uses?.startsWith('actions/upload-artifact@'))
+    expect(upload?.with?.name).toBe(`rust-mutants-\${{ matrix.key }}`)
+  })
+})
+
+describe('the rust-mutants legs are planned from the diff and the plan cannot plan none by accident', () => {
+  const plan = stepsOf(ci, 'rust-mutants-plan')
+  const planStep = plan.find((s) => s.run?.includes('rust-mutants.mjs plan'))
+
+  it('takes its matrix and its skip from the plan job, which it needs', () => {
+    const job = ci.jobs['rust-mutants'] as Job
+    expect(job.needs).toBe('rust-mutants-plan')
+    expect(job.if).toBe("needs.rust-mutants-plan.outputs.total != '0'")
+    expect(job.strategy?.matrix?.include).toBe(
+      `\${{ fromJSON(needs.rust-mutants-plan.outputs.shards) }}`,
+    )
+    expect(ci.jobs['ci-gate']?.needs).toContain('rust-mutants-plan')
+  })
+
+  it('sizes a pull request against the merge commit first parent and reads the event', () => {
+    expect(planStep?.env?.RUST_MUTANTS_BASE).toBe('HEAD^1')
+    expect(planStep?.env?.EVENT).toBe(`\${{ github.event_name }}`)
+  })
+
+  it('treats a scope step that said nothing as "runs", never as "skip"', () => {
+    // An empty output is an unreadable scope; only a stated false may plan none.
+    expect(planStep?.env?.SCOPE_RUNS).toBe(`\${{ steps.scope.outputs.run }}`)
+    const script = readFileSync(join(REPO_ROOT, 'tools/checks/src/rust-mutants.mjs'), 'utf8')
+    expect(script).toContain("process.env.SCOPE_RUNS !== 'false'")
+    const scoped = plan.filter((s) => s.if?.includes('steps.scope.outputs.run'))
+    expect(scoped.length).toBeGreaterThan(0)
+    for (const step of scoped) {
+      expect(step.if, step.name).toContain("steps.scope.outputs.run != 'false'")
+    }
+  })
+
+  it('installs cargo-mutants on exactly the events the planner lists the diff for', () => {
+    // A plan without cargo-mutants cannot list the diff and falls back to the
+    // whole workspace, which is how a push to main stayed on the full set.
+    const before = plan.slice(0, planStep === undefined ? 0 : plan.indexOf(planStep))
+    const gated = before.filter((s) => s.if?.includes('github.event_name'))
+    expect(gated.map((s) => s.name)).toEqual([
+      'Rust toolchain (rust-toolchain.toml)',
+      'Restore cargo-mutants',
+      'cargo-mutants',
+    ])
+    for (const step of gated) {
+      const events = [...(step.if ?? '').matchAll(/github\.event_name == '([a-z_]+)'/g)].map(
+        (m) => m[1],
+      )
+      expect(events.sort(), step.name).toEqual([...IN_DIFF_EVENTS].sort())
+    }
+  })
+
+  it('installs cargo-mutants at the pin the job running them does', () => {
+    const installs = [
+      ...runs(ci, 'rust-mutants-plan')
+        .join('\n')
+        .matchAll(/cargo-mutants --version (\S+)/g),
+    ]
+    expect(installs.map((m) => m[1])).toEqual([MUTANTS_PIN])
   })
 })
 
@@ -248,7 +393,7 @@ describe('the core-wasm action builds what the rust job builds', () => {
     expect(at).toBeLessThan(run)
   })
 
-  it('is what test-unit restores before any of its projects runs, and before mcp-node runs in differential', () => {
+  it('is what test-unit restores before any of its projects runs, mcp-node included', () => {
     const unit = stepsOf(ci, 'test-unit')
     const at = unit.findIndex((s) => s.uses === './.github/actions/core-wasm')
     const test = unit.findIndex((s) => s.run?.includes('--project=mcp-node'))
@@ -259,13 +404,9 @@ describe('the core-wasm action builds what the rust job builds', () => {
     // Every project installs the core OKF is answered through, so the restore
     // may not wait on the scope naming mcp-node alone.
     expect(unit[at]?.if).toBe("steps.scope.outputs.run == 'true'")
-    expect(unit[test]?.env).toEqual({
-      WHITEBOARD_CORE: 'differential',
-      WHITEBOARD_CORE_MISMATCH: 'throw',
-    })
   })
 
-  it('is what test-browser restores before the browser projects run in differential', () => {
+  it('is what test-browser restores before the browser projects run', () => {
     const browser = stepsOf(ci, 'test-browser')
     const at = browser.findIndex((s) => s.uses === './.github/actions/core-wasm')
     const test = browser.findIndex((s) => s.run?.includes('run test-browser'))
@@ -274,28 +415,17 @@ describe('the core-wasm action builds what the rust job builds', () => {
     // Restored when the browser projects run at all, never only when a
     // narrower scope happens to name the web app.
     expect(browser[at]?.if).toBe("steps.scope.outputs.run == 'true'")
-    expect(browser[test]?.env).toMatchObject({
-      VITE_WHITEBOARD_CORE: 'differential',
-      VITE_WHITEBOARD_CORE_MISMATCH: 'throw',
-    })
   })
 
-  it('is restored for every stress leg, with routing on for the browser leg alone', () => {
+  it('is restored for every stress leg', () => {
     const stress = stepsOf(ci, 'stress-changed-tests')
     const restore = stress.find((s) => s.uses === './.github/actions/core-wasm')
     expect(restore?.if).toBe("steps.changed.outputs.files != ''")
     const runs = stress.filter((s) => s.run?.includes('pnpm exec vitest run'))
     expect(runs).toHaveLength(2)
     for (const run of runs) {
-      // The whole expression: the browser leg compares and fails, the node leg is unset.
-      expect(run.env?.VITE_WHITEBOARD_CORE).toMatch(
-        /^\$\{\{ matrix\.leg == 'browser' && 'differential' \|\| '' \}\}$/,
-      )
-      expect(run.env).toMatchObject({ VITE_WHITEBOARD_CORE_MISMATCH: 'throw' })
-      // OKF and JSON Canvas have no switch left to set: the realms that run them install the core.
-      expect(Object.keys(run.env ?? {}).filter((name) => /CORE_(OKF|SPATIAL)/.test(name))).toEqual(
-        [],
-      )
+      // No switch is left to set: the realms that run a layout install the core.
+      expect(Object.keys(run.env ?? {}).filter((name) => /WHITEBOARD_CORE/.test(name))).toEqual([])
     }
   })
 
@@ -306,9 +436,6 @@ describe('the core-wasm action builds what the rust job builds', () => {
     expect(at).toBeGreaterThanOrEqual(0)
     expect(at).toBeLessThan(test)
     expect(shared[at]?.if).toBe("steps.scope.outputs.run == 'true'")
-    expect(shared[test]?.env).toMatchObject({
-      WHITEBOARD_CORE_MISMATCH: 'throw',
-    })
   })
 
   it('is what test-jsdom restores before the web pages run, loaded by the Node process that hosts them', () => {
@@ -347,6 +474,36 @@ describe('the core-wasm action builds what the rust job builds', () => {
       (s) => s.uses === './.github/actions/core-wasm',
     )
     expect(restore?.with?.['use-cache']).toBe('false')
+  })
+})
+
+/**
+ * The layout switches ADR-0054 step 7 retired (S18g), by every spelling a
+ * workflow could set: the daemon's and the web build's. Nothing reads them,
+ * so setting one would read as a choice and change nothing.
+ */
+const RETIRED_CORE_SWITCH =
+  /\b(?:VITE_)?WHITEBOARD_CORE(?:_LAYOUT|_MISMATCH|_OKF|_SPATIAL|_FACETS)?\b(?!_)/g
+
+describe('no workflow sets a retired core switch', () => {
+  const workflows = readdirSync(join(REPO_ROOT, '.github/workflows')).filter((f) =>
+    /\.ya?ml$/.test(f),
+  )
+
+  it('reads the workflows', () => {
+    expect(workflows).toContain('ci.yml')
+  })
+
+  it.each(workflows)('%s names none', (file) => {
+    expect(read(`.github/workflows/${file}`).match(RETIRED_CORE_SWITCH) ?? []).toEqual([])
+  })
+
+  it('matches every retired spelling and leaves WHITEBOARD_CORE_DIR alone', () => {
+    const named = 'WHITEBOARD_CORE: x\nVITE_WHITEBOARD_CORE_LAYOUT: x\nWHITEBOARD_CORE_DIR: /d'
+    expect(named.match(RETIRED_CORE_SWITCH)).toEqual([
+      'WHITEBOARD_CORE',
+      'VITE_WHITEBOARD_CORE_LAYOUT',
+    ])
   })
 })
 
@@ -419,12 +576,11 @@ describe('verify and packaged-smoke build over the same artifact a release ships
   it.each([
     ['verify', 'pnpm smoke:packaged'],
     ['packaged-smoke', 'pnpm smoke:distribution:packaged:node'],
-  ])('%s runs its packaged smoke in differential, throwing on a load failure', (id, command) => {
+  ])('%s runs its packaged smoke over the core the dist carries', (id, command) => {
     const smoke = stepsOf(ci, id).find((s) => s.run?.trim() === command)
-    expect(smoke?.env).toEqual({
-      WHITEBOARD_CORE: 'differential',
-      WHITEBOARD_CORE_MISMATCH: 'throw',
-    })
+    expect(smoke).toBeDefined()
+    // No setting points the daemon elsewhere: the packaged artifact answers.
+    expect(smoke?.env?.WHITEBOARD_CORE_DIR).toBeUndefined()
   })
 })
 

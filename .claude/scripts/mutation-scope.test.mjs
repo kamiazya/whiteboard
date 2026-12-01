@@ -12,7 +12,7 @@ import { legsOf, scopeToDiff } from './mutation-scope.mjs'
 const REPO_ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 
 const PREFIX = 'packages/canvas-render/'
-const CURATED = ['src/svg/format.ts', 'src/tidy.ts']
+const CURATED = ['src/xml-escape.ts', 'src/tidy.ts']
 
 test('keeps a changed file the lane curates', () => {
   assert.deepEqual(scopeToDiff(CURATED, [`${PREFIX}src/tidy.ts`], PREFIX), ['src/tidy.ts'])
@@ -21,7 +21,7 @@ test('keeps a changed file the lane curates', () => {
 test('drops a changed file the lane deliberately does not cover', () => {
   // seed.ts is excluded because its report is known wrong; a diff touching it
   // must not drag it back in through the PR path.
-  assert.deepEqual(scopeToDiff(CURATED, [`${PREFIX}src/layout/seed.ts`], PREFIX), [])
+  assert.deepEqual(scopeToDiff(CURATED, [`${PREFIX}src/ink/seed.ts`], PREFIX), [])
 })
 
 test('ignores changes in other packages', () => {

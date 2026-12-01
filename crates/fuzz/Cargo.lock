@@ -244,6 +244,7 @@ name = "whiteboard-canvas-render"
 version = "0.0.0"
 dependencies = [
  "unicode-segmentation",
+ "whiteboard-codec",
  "whiteboard-det",
  "whiteboard-edge-routing",
  "whiteboard-facet-engine",
@@ -257,6 +258,7 @@ name = "whiteboard-codec"
 version = "0.0.0"
 dependencies = [
  "whiteboard-det",
+ "whiteboard-markdown",
  "whiteboard-model",
 ]
 
@@ -303,6 +305,9 @@ version = "0.0.0"
 [[package]]
 name = "whiteboard-model"
 version = "0.0.0"
+dependencies = [
+ "whiteboard-det",
+]
 
 [[package]]
 name = "whiteboard-plugin-visual"
@@ -323,17 +328,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "whiteboard-search"
+version = "0.0.0"
+dependencies = [
+ "unicode-segmentation",
+ "whiteboard-det",
+ "whiteboard-model",
+]
+
+[[package]]
 name = "whiteboard-wasm"
 version = "0.0.0"
 dependencies = [
  "serde_json",
  "wasm-bindgen",
+ "whiteboard-canvas-render",
  "whiteboard-codec",
  "whiteboard-det",
  "whiteboard-edge-routing",
  "whiteboard-facet-engine",
  "whiteboard-model",
  "whiteboard-plugin-visual",
+ "whiteboard-scene",
+ "whiteboard-search",
 ]
 
 [[package]]

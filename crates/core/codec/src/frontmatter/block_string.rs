@@ -3,7 +3,9 @@
 //! hold the text.
 
 use super::fold::{Mode, Units, fold};
-use super::quote::{Ctx, after_newline_runs, indent_for, newline_runs, quoted, units};
+use super::quote::{
+    Ctx, after_newline_runs, contains_document_marker, indent_for, newline_runs, quoted, units,
+};
 
 const NEWLINE: u16 = b'\n' as u16;
 const SPACE: u16 = b' ' as u16;
@@ -57,13 +59,12 @@ fn double_newline_runs(text: &[u16]) -> Units {
     out
 }
 
-fn is_line_terminator(unit: u16) -> bool {
-    matches!(unit, 0x0a | 0x0d | 0x2028 | 0x2029)
-}
-
 /// `.replace(/(?:^|\n)([\t ].*)(?:([\n\t ]*)\n(?![\n\t ]))?/g, '$1$2')`: a
 /// line that starts with a blank is kept as it is, with the empty lines that
-/// close its indented run.
+/// close its indented run. The line runs to a line feed, not to where
+/// JavaScript's `.` stops: `.` also stops at U+2028 and U+2029, which a YAML
+/// reader takes as content, and the run left unclosed there doubled the line
+/// break after the line (CR never reaches a block scalar: it is quoted).
 fn keep_more_indented(text: &[u16]) -> Units {
     let blank = |i: usize| text.get(i).is_some_and(|&u| u == SPACE || u == TAB);
     let mut out = Units::new();
@@ -84,7 +85,7 @@ fn keep_more_indented(text: &[u16]) -> Units {
         let rest = text.get(first.saturating_add(1)..).unwrap_or_default();
         let line_end = first
             .saturating_add(1)
-            .saturating_add(rest.iter().take_while(|&&u| !is_line_terminator(u)).count());
+            .saturating_add(rest.iter().take_while(|&&u| u != NEWLINE).count());
         out.extend_from_slice(text.get(first..line_end).unwrap_or_default());
         let after = text.get(line_end..).unwrap_or_default();
         let run_end = line_end.saturating_add(after.iter().take_while(|&&u| is_blank(u)).count());
@@ -116,7 +117,9 @@ pub(super) fn block_string(value: &[u16], ctx: &mut Ctx) -> Units {
     if trailing > 0 && value.get(body_len.saturating_sub(1)) == Some(&NEWLINE) {
         return quoted(value, ctx);
     }
-    let indent = indent_for(value, ctx, ctx.force_block_indent);
+    // `yaml` writes `|1` for a root scalar that starts with a space, which
+    // reads its content at column one; indented two columns, `|2` reads back.
+    let indent = indent_for(value, ctx, ctx.force_block_indent || leading_blanks(value).1);
     let literal = !line_over_limit(value, indent);
     if value.is_empty() {
         return units(if literal { "|\n" } else { ">\n" });
@@ -138,19 +141,31 @@ pub(super) fn block_string(value: &[u16], ctx: &mut Ctx) -> Units {
     let (leading, text) = text.split_at(cut.min(text.len()));
     let leading =
         if leading.is_empty() { Units::new() } else { after_newline_runs(leading, &[], indent) };
-    let indicator = if starts_with_space { if indent > 0 { "2" } else { "1" } } else { "" };
+    let indicator = if starts_with_space { "2" } else { "" };
     let header = format!("{indicator}{chomp}");
     if !literal {
         let folded = double_newline_runs(text);
         let folded = after_newline_runs(&keep_more_indented(&folded), &[], indent);
         let joined: Units = [leading.as_slice(), folded.as_slice(), end.as_slice()].concat();
         let body = fold(&joined, indent, Mode::Block, Some(ctx.indent));
-        if !body.overflowed {
+        if indent == 0 && contains_document_marker(&body.text) {
+            ctx.force_block_indent = true;
+            return block_string(value, ctx);
+        }
+        // `yaml` folds a more-indented first line, where a reader keeps the
+        // break it puts there; the literal form holds that line whole.
+        if !body.overflowed && !breaks_leading_line(&joined, &body.text) {
             return folded_block(&header, indent, &body.text);
         }
     }
     let inner = after_newline_runs(text, &[], indent);
     literal_block(&header, indent, &[leading.as_slice(), inner.as_slice(), end.as_slice()].concat())
+}
+
+/// Whether folding broke a first line that starts with a space.
+fn breaks_leading_line(text: &[u16], folded: &[u16]) -> bool {
+    let first_line = |units: &[u16]| units.iter().take_while(|&&u| u != NEWLINE).count();
+    text.first() == Some(&SPACE) && first_line(folded) < first_line(text)
 }
 
 fn framed(marker: char, header: &str, indent: usize, body: &[u16]) -> Units {

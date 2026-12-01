@@ -20,13 +20,27 @@ const readReal: ReadFile = (path) => {
   return existsSync(full) ? readFileSync(full, 'utf8') : undefined
 }
 
-const entry = PORTED_FUNCTIONS[0] as PortedFunction
+/**
+ * A stage-2 entry the fixtures plant each departure on: the routing as it was
+ * ledgered before its TypeScript went, so the checker's stage-2 and stage-3
+ * shapes stay exercised now that no real entry of that name is at either.
+ */
+const entry: PortedFunction = {
+  name: 'routeLayout',
+  stage: 2,
+  ts: { file: 'packages/canvas-render/src/layout-core.ts', export: 'routeLayout' },
+  rust: { file: 'crates/bindings/wasm/src/spatial_edges.rs', fn: 'edge_route_layout' },
+  shim: {
+    module: '@kamiazya/whiteboard-core-wasm',
+    file: 'packages/core-wasm/src/index.ts',
+    member: 'routeLayout',
+  },
+}
 
 /** A tree with just enough in it for `entry`, each file overridable. */
 function tree(files: Record<string, string> = {}): ReadFile {
   const base: Record<string, string> = {
-    [entry.ts.file]:
-      'export interface LayoutCore { readonly impl: { readonly routeLayout: string } }\nexport function routeLayout() {}\n',
+    [entry.ts.file]: 'export function routeLayout() {}\n',
     [entry.rust.file]: '#[wasm_bindgen]\npub fn edge_route_layout(input: &[f64]) {}\n',
     [entry.shim.file]: 'routeLayout() {}\n',
   }
@@ -38,37 +52,107 @@ describe('PORTED_FUNCTIONS against the tree', () => {
   it('lists the ported functions and the real tree agrees with it', () => {
     expect(PORTED_FUNCTIONS.map((f) => f.name)).toEqual([
       'routeLayout',
+      'layoutSpatialCanvas',
+      'layoutMarkdown',
+      'layoutSpatialEdges',
+      'naturalNodeContentSize',
+      'fittedTextNodeHeight',
+      'edgeLabelPlacement',
+      'labelObstacles',
+      'frameTitleObstacles',
+      'placeCommentBubble',
+      'parseMarkdownBody',
+      'resolveReferences',
       'parseOkf',
       'serializeOkf',
       'parseSpatial',
       'serializeSpatial',
       'partitionFacetWrites',
+      'foldForSearch',
+      'findFolded',
+      'folderNamesOf',
+      'searchableTexts',
+      'snippetAround',
+      'linkLabels',
+      'excerpts',
+      'fullTextSearch',
     ])
     expect(checkPortedFunctions(PORTED_FUNCTIONS, readReal)).toEqual([])
   })
 
-  it('reads the real switch keys, so an empty read cannot pass for agreement', () => {
-    const slot = entry.switch as NonNullable<PortedFunction['switch']>
-    const keys = switchKeys(readReal(slot.file) as string, slot.interface)
-    expect(keys).toEqual(['routeLayout'])
+  it('finds no per-function switch on LayoutCore: the core answers every layout it is handed', () => {
+    const file = 'packages/canvas-render/src/layout-core.ts'
+    const text = readReal(file) as string
+    expect(text).toContain('export interface LayoutCore')
+    expect(switchKeys(text, 'LayoutCore')).toBeUndefined()
   })
 })
 
 describe('the realm-dispatched functions at stage 4', () => {
   const codecs = PORTED_FUNCTIONS.filter((f) => f.realm !== undefined)
 
-  it('are realm dispatchers with their TypeScript gone and no switch left', () => {
-    expect(codecs.map((f) => [f.name, f.stage, f.switch, f.realm?.install])).toEqual([
-      ['parseOkf', 4, undefined, 'installOkfCore'],
-      ['serializeOkf', 4, undefined, 'installOkfCore'],
-      ['parseSpatial', 4, undefined, 'installSpatialCore'],
-      ['serializeSpatial', 4, undefined, 'installSpatialCore'],
-      ['partitionFacetWrites', 4, undefined, 'installFacetWriteCore'],
+  it('are realm dispatchers with their TypeScript gone', () => {
+    expect(codecs.map((f) => [f.name, f.stage, f.realm?.install])).toEqual([
+      ['parseOkf', 4, 'installOkfCore'],
+      ['serializeOkf', 4, 'installOkfCore'],
+      ['parseSpatial', 4, 'installSpatialCore'],
+      ['serializeSpatial', 4, 'installSpatialCore'],
+      ['partitionFacetWrites', 4, 'installFacetWriteCore'],
+      ['foldForSearch', 4, 'installSearchCore'],
+      ['findFolded', 4, 'installSearchCore'],
+      ['folderNamesOf', 4, 'installSearchCore'],
+      ['searchableTexts', 4, 'installSearchCore'],
+      ['snippetAround', 4, 'installSearchCore'],
+      ['linkLabels', 4, 'installSearchCore'],
+      ['excerpts', 4, 'installSearchCore'],
+      ['fullTextSearch', 4, 'installSearchCore'],
     ])
     for (const f of codecs) {
       // The real files the entry says are gone are gone, so an empty `deleted` list cannot pass.
       expect(f.realm?.deleted.length).toBeGreaterThanOrEqual(2)
       for (const path of f.realm?.deleted ?? []) expect(readReal(path), path).toBeUndefined()
+    }
+  })
+})
+
+describe('the layout functions at stage 4', () => {
+  const handed = PORTED_FUNCTIONS.filter((f) => f.handed !== undefined)
+
+  it('ask the core they are handed, with their TypeScript gone', () => {
+    expect(handed.map((f) => [f.name, f.stage])).toEqual([
+      ['routeLayout', 4],
+      ['layoutSpatialCanvas', 4],
+      ['layoutMarkdown', 4],
+      ['layoutSpatialEdges', 4],
+      ['naturalNodeContentSize', 4],
+      ['fittedTextNodeHeight', 4],
+      ['edgeLabelPlacement', 4],
+      ['labelObstacles', 4],
+      ['frameTitleObstacles', 4],
+      ['placeCommentBubble', 4],
+    ])
+    for (const f of handed) {
+      // The real files the entry says are gone are gone, so an empty `deleted` list cannot pass.
+      expect(f.handed?.deleted.length).toBeGreaterThanOrEqual(2)
+      for (const path of f.handed?.deleted ?? []) expect(readReal(path), path).toBeUndefined()
+    }
+  })
+})
+
+describe('the absorbed functions at stage 4', () => {
+  const absorbed = PORTED_FUNCTIONS.filter((f) => f.absorbed !== undefined)
+
+  it('are the markdown parse and the reference resolution, with no TypeScript left', () => {
+    expect(absorbed.map((f) => [f.name, f.stage])).toEqual([
+      ['parseMarkdownBody', 4],
+      ['resolveReferences', 4],
+    ])
+    for (const f of absorbed) {
+      // The real files the entry says are gone are gone, so an empty `deleted` list cannot pass.
+      expect(f.absorbed?.deleted.length).toBeGreaterThanOrEqual(2)
+      for (const path of [f.ts.file, ...(f.absorbed?.deleted ?? [])]) {
+        expect(readReal(path), path).toBeUndefined()
+      }
     }
   })
 })
@@ -99,29 +183,6 @@ describe('the ledger checker', () => {
     expect(checkPortedFunctions([entry], read)).toEqual([
       expect.stringContaining('declares no `pub fn edge_route_layout`'),
     ])
-  })
-
-  it('fails a switch key the ledger does not list', () => {
-    const read = tree({
-      [entry.ts.file]:
-        'export interface LayoutCore { readonly impl: { readonly routeLayout: string; readonly other: string } }\nexport function routeLayout() {}\n',
-    })
-    expect(checkPortedFunctions([entry], read)).toEqual([
-      expect.stringContaining('switch key other is not in PORTED_FUNCTIONS'),
-    ])
-  })
-
-  it('fails a ledger entry whose switch key is gone', () => {
-    const read = tree({
-      [entry.ts.file]:
-        'export interface LayoutCore { readonly impl: { readonly x: string } }\nexport function routeLayout() {}\n',
-    })
-    expect(checkPortedFunctions([entry], read)).toEqual(
-      expect.arrayContaining([
-        expect.stringContaining('has no switch key routeLayout'),
-        expect.stringContaining('switch key x is not in PORTED_FUNCTIONS'),
-      ]),
-    )
   })
 
   it('fails a stage-3 function the TypeScript still implements', () => {
@@ -155,11 +216,74 @@ describe('the ledger checker', () => {
     )
   })
 
+  describe('a handed core at stage 4', () => {
+    const handed: PortedFunction = { ...entry, stage: 4, handed: { deleted: ['old/impl.ts'] } }
+
+    it('passes when the export is declared and the TypeScript is gone', () => {
+      expect(checkPortedFunctions([handed], tree())).toEqual([])
+    })
+
+    it('fails when a file where the TypeScript lived still exists', () => {
+      const read = tree({ 'old/impl.ts': 'export {}' })
+      expect(checkPortedFunctions([handed], read)).toEqual([
+        expect.stringContaining('old/impl.ts, where the TypeScript lived, still exists'),
+      ])
+    })
+
+    it('fails when the export itself is gone', () => {
+      const read = tree({ [entry.ts.file]: 'export function other() {}\n' })
+      expect(checkPortedFunctions([handed], read)).toEqual([
+        expect.stringContaining('no longer exports a function named routeLayout'),
+      ])
+    })
+
+    it('is stage 4 only', () => {
+      expect(checkPortedFunctions([{ ...handed, stage: 3 }], tree())).toEqual([
+        expect.stringContaining("a handed core is stage 4's shape, not stage 3's"),
+      ])
+    })
+  })
+
+  describe('an absorbed function at stage 4', () => {
+    const absorbed: PortedFunction = { ...entry, stage: 4, absorbed: { deleted: ['old/impl.ts'] } }
+    const gone: ReadFile = (path) => (path === entry.ts.file ? undefined : tree()(path))
+
+    it('passes when no TypeScript file is left, the named one included', () => {
+      expect(checkPortedFunctions([absorbed], gone)).toEqual([])
+    })
+
+    it('fails when the file the entry names still exists', () => {
+      expect(checkPortedFunctions([absorbed], tree())).toEqual([
+        expect.stringContaining(`${entry.ts.file}, where the TypeScript lived, still exists`),
+      ])
+    })
+
+    it('fails when a file where the TypeScript lived still exists', () => {
+      const read: ReadFile = (path) => (path === 'old/impl.ts' ? 'export {}' : gone(path))
+      expect(checkPortedFunctions([absorbed], read)).toEqual([
+        expect.stringContaining('old/impl.ts, where the TypeScript lived, still exists'),
+      ])
+    })
+
+    it('fails when the Rust export is gone, which is now the only implementation', () => {
+      const read: ReadFile = (path) =>
+        path === entry.rust.file ? 'pub fn other() {}\n' : gone(path)
+      expect(checkPortedFunctions([absorbed], read)).toEqual([
+        expect.stringContaining('declares no `pub fn edge_route_layout`'),
+      ])
+    })
+
+    it('is stage 4 only', () => {
+      expect(checkPortedFunctions([{ ...absorbed, stage: 3 }], gone)).toEqual([
+        expect.stringContaining("an absorbed function is stage 4's shape, not stage 3's"),
+      ])
+    })
+  })
+
   describe('a realm dispatcher at stage 4', () => {
     const realm: PortedFunction = {
       ...entry,
       stage: 4,
-      switch: undefined,
       realm: { install: 'installCore', deleted: ['old/impl.ts'] },
     }
     const dispatcher = 'export function installCore() {}\nexport function routeLayout() {}\n'

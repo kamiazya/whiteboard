@@ -47,15 +47,7 @@ export const ARCHITECTURE_MAP: Readonly<Record<string, PackageArchEntry>> = {
   },
   '@kamiazya/whiteboard-codec': {
     allowedInternalDeps: ['@kamiazya/whiteboard-model'],
-    allowedThirdParty: [
-      'zod',
-      'unified',
-      'remark-parse',
-      'remark-stringify',
-      'remark-gfm',
-      'remark-math',
-      'yaml',
-    ],
+    allowedThirdParty: ['zod', 'yaml'],
   },
   '@kamiazya/whiteboard-scene': {
     // The scene vocabulary and the renderer/plugin contract. Types only, and
@@ -65,9 +57,8 @@ export const ARCHITECTURE_MAP: Readonly<Record<string, PackageArchEntry>> = {
     allowedThirdParty: [],
   },
   '@kamiazya/whiteboard-canvas-render': {
-    // codec: the mdast body parser this package DEFAULTS to. Every consumer
-    // already bundles codec to pass it in, so the dependency adds nothing to
-    // any bundle and removes the same line from seven call sites.
+    // codec: what a reference target is (`findNextReference`) and the JSON
+    // Canvas a reference wire carries a referenced board as.
     // plugin-visual: resolveCanvasEdgeStyle is the DEFAULT read for edge
     // style (facet first, legacy x-whiteboard.edgeRouting fallback) — the
     // lowlight lesson again: an opt-in resolution step at four call sites
@@ -92,32 +83,19 @@ export const ARCHITECTURE_MAP: Readonly<Record<string, PackageArchEntry>> = {
       '@kamiazya/whiteboard-facet-engine',
       '@kamiazya/whiteboard-scene',
     ],
-    // css-line-break: deciding WHERE a line may break is this package's own
-    // job, and the answer is a Unicode standard (UAX #14 + CSS `line-break`,
-    // which is where Japanese kinsoku lives), not something to hand-roll from
-    // a character table. Pure and DOM-free, so it holds in Node, the browser
-    // and a worker alike — verified before adopting.
-    // BudouX (phrase boundaries for Japanese) is deliberately NOT here: it is
-    // vendored under src/vendor/budoux, because depending on it drags in
-    // linkedom and the native canvas package and breaks the published build.
-    // lowlight/highlight.js: the DEFAULT implementation of this package's own
-    // `highlightCode` seam, behind the `/highlight` subpath so the barrel
-    // never drags a highlighter into a consumer that renders no code. It sits
-    // here because canvas-render is the only package all three surfaces that
-    // render a markdown body can see — the editor, the viewer (and the MCP
-    // Apps widget through it), and export — and the alternative is the same
-    // scope-to-role table written out three times. Pure JS, no DOM and no
-    // `node:*`, so it holds on Node, the browser and a Worker alike.
-    allowedThirdParty: ['zod', 'css-line-break', 'lowlight', 'highlight.js'],
+    // No line breaker: css-line-break and the vendored BudouX went with the
+    // typesetter (ADR-0054 step 7, S18h2) — the Rust core decides where a
+    // line breaks, from a table generated off css-line-break's own trie.
+    // lowlight/highlight.js: the host's tokeniser, `highlightCode`, which the
+    // Rust layout core calls back for a code fence's tokens and every request
+    // this package builds hands it. It sits here because canvas-render is the
+    // only package all three surfaces that render a markdown body can see —
+    // the editor, the viewer (and the MCP Apps widget through it), and
+    // export — and the alternative is the same scope-to-role table written
+    // out three times. Pure JS, no DOM and no `node:*`, so it holds on Node,
+    // the browser and a Worker alike.
+    allowedThirdParty: ['zod', 'lowlight', 'highlight.js'],
     exemptBoundaryFiles: {
-      'layout/edges/spatial-edges.bench.ts': {
-        kinds: ['test-framework-import'],
-        reason: 'a vitest bench: it runs under `vitest bench` and never ships in the package',
-      },
-      'layout/nodes/mdast-blocks.bench.ts': {
-        kinds: ['test-framework-import'],
-        reason: 'a vitest bench: it runs under `vitest bench` and never ships in the package',
-      },
       'layout/spatial-canvas.bench.ts': {
         kinds: ['test-framework-import'],
         reason: 'a vitest bench: it runs under `vitest bench` and never ships in the package',
@@ -155,11 +133,14 @@ export const ARCHITECTURE_MAP: Readonly<Record<string, PackageArchEntry>> = {
   // either half is a second set of answers.
   // It takes content already read (a body, or a canvas), so it needs
   // neither the CRDT nor the bridge — model's types are the whole surface.
+  // The ranking itself is the Rust core's, which a realm installs
+  // (`installSearchCore`): the core is declared structurally here, so this
+  // package never imports core-wasm, as codec's never does.
   // The Rust core's wasm artifact behind a thin shim (ADR-0054): init from
   // bytes or a compiled module a composition root hands it, an ABI check, one
   // typed call per user operation. Below canvas-render's consumers but never
-  // importing canvas-render: the composer will take its implementation
-  // through layout options, so the dependency points this way.
+  // importing canvas-render: a root hands canvas-render the core it loaded
+  // (`SpatialLayoutOptions.core`), so the dependency points this way.
   '@kamiazya/whiteboard-core-wasm': {
     allowedInternalDeps: ['@kamiazya/whiteboard-model', '@kamiazya/whiteboard-scene'],
     allowedThirdParty: [],
@@ -167,12 +148,6 @@ export const ARCHITECTURE_MAP: Readonly<Record<string, PackageArchEntry>> = {
   '@kamiazya/whiteboard-search': {
     allowedInternalDeps: ['@kamiazya/whiteboard-model'],
     allowedThirdParty: [],
-    exemptBoundaryFiles: {
-      'snippet.bench.ts': {
-        kinds: ['test-framework-import'],
-        reason: 'a vitest bench: it runs under `vitest bench` and never ships in the package',
-      },
-    },
   },
   // What the documents of a workspace point at, as a graph: the facts one
   // document contributes, the aggregate that answers backlinks and unlinked
@@ -190,10 +165,11 @@ export const ARCHITECTURE_MAP: Readonly<Record<string, PackageArchEntry>> = {
       '@kamiazya/whiteboard-loro-adapter',
       '@kamiazya/whiteboard-search',
     ],
-    // loro-crdt: the port hands the cache a LoroDoc, which extraction reads.
     // zod: the aggregate's facts and the backlink entry are schemas the
-    // daemon's published output schema composes.
-    allowedThirdParty: ['loro-crdt', 'zod'],
+    // daemon's published output schema composes. No CRDT engine: the port
+    // hands the cache plain content and the planners return plain edits, so a
+    // keeper alone holds the document.
+    allowedThirdParty: ['zod'],
   },
   '@kamiazya/whiteboard-loro-adapter': {
     // Deliberately NOT ports: this package adapts loro-crdt to the model and
@@ -225,12 +201,14 @@ export const ARCHITECTURE_MAP: Readonly<Record<string, PackageArchEntry>> = {
     // A document's history as pure mechanics over the workspace record: the
     // checkpoint scheduler, version retention, and frontier encoding. Both
     // keepers run them; what differs between the keepers is where the rows
-    // live, which stays in each composition root. loro-crdt because a
-    // checkpoint's identity is a frontier of the record. model for the one
-    // base64 codec a frontier is stored through. Branch operations
-    // and merge planning were here too until ADR-0029 retired the branch.
+    // live, which stays in each composition root. No engine: a checkpoint's
+    // identity is an encoded frontier it is handed, and a cut is computed over
+    // version vectors the keeper supplies, so the Rust port takes no handle.
+    // model for the one base64 codec a frontier is stored through. Branch
+    // operations and merge planning were here too until ADR-0029 retired the
+    // branch.
     allowedInternalDeps: ['@kamiazya/whiteboard-model'],
-    allowedThirdParty: ['loro-crdt'],
+    allowedThirdParty: [],
   },
   '@kamiazya/whiteboard-server-core': {
     allowedInternalDeps: [
@@ -297,11 +275,7 @@ export const ARCHITECTURE_MAP: Readonly<Record<string, PackageArchEntry>> = {
     allowedThirdParty: ['react', 'zod'],
   },
   '@kamiazya/whiteboard-canvas-viewer': {
-    allowedInternalDeps: [
-      '@kamiazya/whiteboard-model',
-      '@kamiazya/whiteboard-codec',
-      '@kamiazya/whiteboard-canvas-render',
-    ],
+    allowedInternalDeps: ['@kamiazya/whiteboard-model', '@kamiazya/whiteboard-canvas-render'],
     allowedThirdParty: ['@modelcontextprotocol/ext-apps', 'react', 'react-dom', 'zod'],
     exemptBoundaryViolationKinds: ['dom-global'],
     exemptBoundaryFiles: {

@@ -58,6 +58,45 @@ in TypeScript: the wasm artifact, a shim, and init. The logic is Rust's
   (`oracle/facet-write.jsonl`) by `crates/bindings/wasm/tests/facet_write_oracle.rs`,
   the shim over the artifact by `facet-write.rust.test.ts`, and what the daemon's
   writer does with the answer by server-core's `facet-write.dispatch.test.ts`.
+- A layout, note or comment request, and the `edges` query, may carry `svg`
+  (the envelope a picture is drawn in: `viewBox` — `'document'`, the
+  server's, or `{of: 'scene' | 'document', margin?}`, the web's `sceneBounds`
+  / `sceneDocumentBounds(scene, margin)` — `width`, `height`, `padding`,
+  `background`, `textFill`, `rasterScale`, `legend: 'omit'`, and
+  `form: 'keyed'`); the answer then carries the core's SVG of the scene (for
+  `edges`, of the layer as a scene of its own) last, after any fragment
+  sources, as the document's text or the keyed projection
+  `[rootOpen, attrs, groups]`, which the shim reads into
+  `KeyedSvgRender`'s shape (`layout.ts`'s `pictureOf`). canvas-render's
+  `core-picture.ts` asks for it (`layoutSpatialCanvasPicture`, its keyed
+  sibling, the note's and the comment's, `layoutSpatialEdgesPicture`), held
+  to the scene the plain layout answers and to the envelope each caller asks
+  by `core-picture.rust.test.ts` (the server's envelopes) and
+  `core-picture-web.rust.test.ts` (each web caller's exact option set); the
+  SVG's bytes are the crate's (`svg_oracle.rs`). server-core's `wb_scene_render`, the `canvas_view`
+  picture and mcp-server's file export take their SVG from it (ADR-0054 A2);
+  in the web, the drag overlay's edge layer does (`use-drag-layers.ts`'s
+  `liveEdges`, A3.2), held by `drag-overlay-core.browser.test.tsx`, and so
+  do the editor surface, the drag layers, a list row's picture and the export
+  (`scene-render-core.ts`, A3.3): the editor asks its layout worker for the
+  keyed form (`form: 'keyed'`, answered `laid-out-keyed`), held by
+  `editor-surface-core.browser.test.tsx` and the worker parity test. The
+  preview pane, a comment's body and `CanvasViewer` do too (A3.4); the
+  shortcode icon and a refused layout's notice draw through it too (A3.5), and
+  the TypeScript backend is gone (A3.6).
+- The `notice` query (ABI 43) draws a refused layout's box: it is handed the
+  title and the detail (`refusalCopy`'s words stay TypeScript's), lays them out
+  as one box and its wrapped words and answers as `edges` does, nodes and the `svg` it
+  asks; a host measurer that fails or answers no finite advance or ascent draws
+  the whole notice by the ratio estimate, never a refusal. Held to
+  the recorded `notice.jsonl` by canvas-render's
+  `core-notice.rust.test.ts`; canvas-render's `layoutNoticePicture` asks it.
+- `core.search` (`search.ts`): lexical search over the one `search_op` export.
+  Text calls are stateless; a `SearchIndex` (a corpus's token bags, upserted per
+  changed document, queried by string) and a set of link labels live in the
+  instance under a handle, released by `release()` or when collected. A lone
+  surrogate is sent as U+FFFD (same unit count, same tokens and offsets). A
+  call past a cap throws `CoreInputRefused`; no TypeScript answers in its place.
 - Refusing, as `CoreInputRefused` with a `code` from the generated
   `RefusalCode` (`src/generated/input-caps.ts`, `cargo xtask codegen` from
   `crates/input-caps.json`, so both languages refuse by one cap, QR-28b):
@@ -69,19 +108,21 @@ in TypeScript: the wasm artifact, a shim, and init. The logic is Rust's
     count is checked BEFORE anything is allocated, since it is the
     artifact's word.
 
-  A composition root answers either refusal from the TypeScript for routing (canvas-render's
-  `routeLayout`). For OKF and JSON Canvas there is no TypeScript: codec's
+  No TypeScript answers either refusal in the core's place (ADR-0054 step 7 deleted the
+  router and the layout): a refused routing call throws to the caller of canvas-render's
+  `routeLayout`, and a refused layout is drawn as the refusal notice. For OKF and JSON Canvas: codec's
   `parseOkf`/`serializeOkf`/`parseSpatial`/`serializeSpatial` turn a decline into a read failure and
   a typed write refusal.
 
 ## What does NOT belong here
 
-- Anything that imports canvas-render. The composer will take this package's
-  implementation through its layout options, so the dependency points from
-  the roots to both, never from here to canvas-render. Its input types are
+- Anything that imports canvas-render. A root hands canvas-render the core
+  this package loads (`SpatialLayoutOptions.core`), so the dependency points
+  from the roots to both, never from here to canvas-render. Its input types are
   declared structurally in `types.ts` for that reason.
-- Recovery from a trapped instance: `cargo xtask poison-recover` names the
-  module that will own it and fails until it exists.
+- Nothing here retries a trapped call, and nothing rebuilds what a discarded
+  instance held: `recover.ts` resets the instance and refuses the call, and
+  an owner of a handle (a search index) rebuilds it on `CoreHandleLost`.
 
 ## The artifact
 
@@ -92,7 +133,7 @@ reproducibility check measure) and `stage:wasm` copies it in. There is no
 `build` script, so `pnpm -r build` and the release path need no Rust yet.
 In CI, `.github/actions/core-wasm` restores it from a cache keyed on its
 inputs and builds and saves it only on a miss (owner decision, 2026-11-08);
-a job that lays out through the core in `differential` uses that action.
+a job that lays out through the core uses that action.
 
 `#glue` (package `imports`) is declared by hand in `src/glue.d.ts`, so
 `tsc` needs no artifact: the TypeScript jobs and the pre-push hook have no
@@ -109,5 +150,7 @@ check, `typecheck:abi` (`abi-conformance.ts` beside `src`, compiled in the
 - canvas-render's `canvas-render-rust` loads the oracle build from
   `target/dist-oracle`, not `artifacts/`; the shipped artifact is never
   asked for an export only a test calls.
-- What the shim ROUTES is held to the TypeScript composer by canvas-render's
-  `route-layout.rust.test.ts`, which goes through `coreFrom`.
+- What the shim ROUTES is held to the frozen recording of the TypeScript
+  composer's routing (`route_layout.f64`) by canvas-render's
+  `recorded-oracle.test.ts`, which asks the shim's typed `routeLayout` over the
+  shipped artifact; the TypeScript itself went in ADR-0054 step 7 (S18h3b).

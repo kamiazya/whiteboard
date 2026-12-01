@@ -64,8 +64,14 @@ const WORKSPACE_EDIT = 'raised by wb_workspace_edit batch ops; /api/v1 mounts no
 
 /** A class with no arm in create-server.ts, and why no /api/v1 operation can raise it. */
 const EXEMPT: Readonly<Record<string, string>> = {
+  CoreUnaskable:
+    'thrown for layout options no core request can carry (a function seam), which only a test passes: every root, /api/v1 included, builds its options from data, so it is a wiring defect and never an input the caller can fix',
   FacetWriteCoreNotInstalled:
     'a wiring defect of the realm (no Rust core was installed, which the daemon refuses to boot without), never an input the caller can fix; it is the 500 it is, and the tool tests hold the named failure',
+  RecordBytesRejectedError:
+    "a record kind refusing stored bytes; the record store catches it and raises ports' StoredDocumentUnreadableError, which carries the answer, so it never leaves the store",
+  WriteRefusedError:
+    'thrown by the host kit over an engine lease when a batch breaks a sync limit; no /api/v1 route writes through a lease yet, and the route that does maps the breach it carries',
   CausalGapError:
     'raised only by the sync update routes, which import Loro bytes; /api/v1 writes documents from JSON and imports no update',
   StoredWorkspaceKeyError:
@@ -169,6 +175,8 @@ const EXEMPT: Readonly<Record<string, string>> = {
     'a wiring defect of the realm, never an input: the daemon installs the Rust core at boot and refuses to start without it, so no /api/v1 operation can reach a parseOkf or serializeOkf with no core',
   SpatialCoreNotInstalled:
     'a wiring defect of the realm, never an input: the daemon installs the Rust core at boot and refuses to start without it, so no /api/v1 operation can reach a parseSpatial or serializeSpatial with no core',
+  SearchCoreNotInstalled:
+    'a wiring defect of the realm, never an input: the daemon installs the Rust core at boot and refuses to start without it, so no /api/v1 operation can reach a search function with no core',
   OkfNotYamlSafeError:
     'serializeOkf throws it; the OKF projection wraps it as DocumentSerializeError (which has an arm) and wb_document_set re-raises it as OkfParseError, so it never reaches a handler bare',
 }

@@ -34,21 +34,6 @@ vi.mock('../../config.js', () => ({
   REPO_ROOT: '/tmp',
 }))
 
-// Mock the store so `getDoc` can be gated to control interleaving against a
-// concurrent rename/delete. It must be THIS module: `getDoc` is the store's
-// cached read, and doc-cache.js (which holds the LRU it reads through) never
-// exports it. Mocking the wrong module is silent — a factory spreading
-// `...actual` just adds a property nobody imports, and the race never stages.
-vi.mock('../../store/document-store.js', async () => {
-  const actual = await vi.importActual<typeof import('../../store/document-store.js')>(
-    '../../store/document-store.js',
-  )
-  return { ...actual, getDoc: vi.fn(actual.getDoc) }
-})
-
-const { clearDocCacheForTests } = await import('../../store/doc-cache.js')
-
-const { getDoc } = await import('../../store/document-store.js')
 const { createDocumentRouter } = await import('../document.js')
 // Pre-load ws.js before the race below. document.ts pulls it in via a
 // fire-and-forget dynamic import (documented cycle workaround), and
@@ -59,13 +44,9 @@ const { createDocumentRouter } = await import('../document.js')
 await import('../../sync-audience.js')
 
 describe('restore targetPath-overwrite vs delete race', () => {
-  beforeEach(() => {
-    clearDocCacheForTests()
-  })
+  beforeEach(() => {})
 
-  afterEach(() => {
-    clearDocCacheForTests()
-  })
+  afterEach(() => {})
 
   it('does not resurrect deleted content when a DELETE of the overwrite target races the restore reading it', async () => {
     const app = createDocumentRouter(
@@ -108,24 +89,27 @@ describe('restore targetPath-overwrite vs delete race', () => {
       targetDoc.export({ mode: 'update', from: tvv0 }) as Uint8Array<ArrayBuffer>,
     )
 
-    // Stall the restore route's getDoc(targetPath) call so a DELETE of the
+    // Stall the restore's first read of the workspace record (it writes the target at its node there) so a DELETE of the
     // target can be fired while the request is paused mid-flight, matching
     // the real race: the read resolves before the delete runs, the write
     // happens after.
     const { promise: getDocGate, resolve: releaseGetDoc } = Promise.withResolvers<void>()
     const { promise: getDocCalled, resolve: signalGetDocCalled } = Promise.withResolvers<void>()
-    const actual = await vi.importActual<typeof import('../../store/document-store.js')>(
-      '../../store/document-store.js',
-    )
     let gateArmed = true
-    vi.mocked(getDoc).mockImplementation(async (workspaceId, path) => {
-      if (gateArmed && path === 'canvas-b') {
-        gateArmed = false
-        signalGetDocCalled()
-        await getDocGate
-      }
-      return actual.getDoc(workspaceId, path)
-    })
+    const realWithRecord = serverDeps.workspaceDocuments.withRecord.bind(
+      serverDeps.workspaceDocuments,
+    )
+    serverDeps.workspaceDocuments = {
+      ...serverDeps.workspaceDocuments,
+      withRecord: async (workspaceId, fn) => {
+        if (gateArmed) {
+          gateArmed = false
+          signalGetDocCalled()
+          await getDocGate
+        }
+        return realWithRecord(workspaceId, fn)
+      },
+    }
 
     const restorePromise = app.request(
       `/api/workspaces/01M8BBN7JS60N0ZAR13NP8SXBF/documents/${await documentIdAt(serverDeps, '01M8BBN7JS60N0ZAR13NP8SXBF', 'canvas-a')}/versions/${saveBody.version.id}/restore`,
@@ -163,13 +147,9 @@ describe('restore targetPath-overwrite vs delete race', () => {
 })
 
 describe('restore in-place vs delete race', () => {
-  beforeEach(() => {
-    clearDocCacheForTests()
-  })
+  beforeEach(() => {})
 
-  afterEach(() => {
-    clearDocCacheForTests()
-  })
+  afterEach(() => {})
 
   it('does not resurrect the canvas when a DELETE of the in-place restore target races the restore reading it', async () => {
     const app = createDocumentRouter(
@@ -200,24 +180,27 @@ describe('restore in-place vs delete race', () => {
     )
     const saveBody = (await saveRes.json()) as { version: { id: string } }
 
-    // Stall the restore route's getDoc(path) call so a DELETE of the same
+    // Stall the restore's first read of the workspace record (it writes the target at its node there) so a DELETE of the same
     // canvas can be fired while the request is paused mid-flight, matching
     // the real race: the read resolves before the delete runs, the write
     // happens after.
     const { promise: getDocGate, resolve: releaseGetDoc } = Promise.withResolvers<void>()
     const { promise: getDocCalled, resolve: signalGetDocCalled } = Promise.withResolvers<void>()
-    const actual = await vi.importActual<typeof import('../../store/document-store.js')>(
-      '../../store/document-store.js',
-    )
     let gateArmed = true
-    vi.mocked(getDoc).mockImplementation(async (workspaceId, path) => {
-      if (gateArmed && path === 'canvas-a') {
-        gateArmed = false
-        signalGetDocCalled()
-        await getDocGate
-      }
-      return actual.getDoc(workspaceId, path)
-    })
+    const realWithRecord = serverDeps.workspaceDocuments.withRecord.bind(
+      serverDeps.workspaceDocuments,
+    )
+    serverDeps.workspaceDocuments = {
+      ...serverDeps.workspaceDocuments,
+      withRecord: async (workspaceId, fn) => {
+        if (gateArmed) {
+          gateArmed = false
+          signalGetDocCalled()
+          await getDocGate
+        }
+        return realWithRecord(workspaceId, fn)
+      },
+    }
 
     const restorePromise = app.request(
       `/api/workspaces/01M8BBN7JS60N0ZAR13NP8SXBF/documents/${await documentIdAt(serverDeps, '01M8BBN7JS60N0ZAR13NP8SXBF', 'canvas-a')}/versions/${saveBody.version.id}/restore`,

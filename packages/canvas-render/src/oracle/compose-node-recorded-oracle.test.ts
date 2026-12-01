@@ -1,27 +1,15 @@
-import { readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import {
-  type ComposeNodeRecord,
-  composeNodeRecords,
-  reanswer,
-} from '../test-utils/compose-node-oracle/oracle.js'
+import type { ComposeNodeRecord } from '../test-utils/compose-node-oracle/oracle.js'
 
 /**
- * The committed recording of what `composeNode` answers equals what it answers
- * today, and the Rust port replays it exactly (`tests/compose_node_oracle.rs` in
- * `crates/core/canvas-render`). Re-record after a deliberate change with
- * `WHITEBOARD_RECORD_ORACLE=1 pnpm vitest run --project canvas-render-node compose-node-recorded`.
+ * The committed recording of what `composeNode` answered, taken from the
+ * TypeScript before it was deleted (ADR-0054 step 7, S18h) and frozen. The
+ * Rust port replays it exactly (`tests/compose_node_oracle.rs` in
+ * `crates/core/canvas-render`). This test holds the recording to the kinds of
+ * node and the outcomes it must reach.
  */
 const FILE = new URL('./compose-node.jsonl', import.meta.url)
-
-if (process.env.WHITEBOARD_RECORD_ORACLE === '1') {
-  writeFileSync(
-    FILE,
-    `${composeNodeRecords()
-      .map((r) => JSON.stringify(r))
-      .join('\n')}\n`,
-  )
-}
 
 const records = readFileSync(FILE, 'utf8')
   .trimEnd()
@@ -34,10 +22,6 @@ describe('the recorded compose-node oracle', () => {
   it('reaches every kind of node and every outcome', () => {
     expect(records[0]?.kind, 'the meta line first').toBe('meta')
     expect(cases.length, 'cases').toBeGreaterThan(150)
-    const nested = cases.flatMap((c) => c.answer.nested ?? [])
-    expect(nested.length, 'nested layouts').toBeGreaterThan(5)
-    const deeper = (n: (typeof nested)[number]) => n.depth > 1 && n.path.length > 0
-    expect(nested.some(deeper), 'a nested layout below the top').toBe(true)
     const answers = cases.map((c) => c.answer)
     const has = (what: string, test: (a: (typeof answers)[number]) => boolean) =>
       expect(answers.some(test), what).toBe(true)
@@ -61,14 +45,8 @@ describe('the recorded compose-node oracle', () => {
     has('a file drawn as its card', (a) => a.scene.includes('Spec'))
     has('a card that fell back from an empty body', (a) => a.scene.includes('Fallback card'))
     has('a card row the trim keeps', (a) => a.scene.includes('\u0085'))
-    has('a file drawn as its canvas', (a) => a.scene.includes('"embedResolved"'))
     has('a canvas the spent budget refused', (a) => a.scene.includes('Board notes'))
     has('a file whose subpath follows its name', (a) => a.scene.includes('Doc MD#Heading'))
-    has('a body drawing a canvas', (a) => a.scene.includes('"inside"') && a.scene.includes('Over'))
-    has(
-      'a canvas spent before a fit with no room',
-      (a) => a.scene.includes('"budget"') && !a.scene.includes('"embedResolved"'),
-    )
     has('a canvas the element account refused', (a) => a.scene.includes('Board E'))
     const badges = records.flatMap((r) => (r.kind === 'decoration' ? [r] : []))
     expect(badges.filter((d) => d.scene.includes('"icon"')).length, 'badges drawn').toBeGreaterThan(
@@ -77,14 +55,5 @@ describe('the recorded compose-node oracle', () => {
     expect(
       badges.filter((d) => d.stencil !== null && !d.scene.includes('"icon"')).length,
     ).toBeGreaterThan(5)
-  })
-
-  it('equals what the TypeScript answers today', () => {
-    const parted = records.findIndex((r) => JSON.stringify(reanswer(r)) !== JSON.stringify(r))
-    const record = records[parted]
-    expect(
-      record === undefined ? undefined : `${parted}: ${record.kind}`,
-      'the first record the TypeScript no longer answers as recorded',
-    ).toBeUndefined()
   })
 })

@@ -10,13 +10,23 @@
 // line of production code.
 #![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::arithmetic_side_effects))]
 
+pub mod annotation;
+pub mod canvas_value;
 pub mod checks;
+#[path = "generated/crdt.rs"]
+pub mod crdt;
+pub mod encoding;
+pub mod frames;
 pub mod json;
 pub mod mdast;
+pub mod node_content;
 #[path = "generated/okf.rs"]
 pub mod okf;
+pub mod proposal;
 #[path = "generated/spatial.rs"]
 pub mod spatial;
+pub mod tags;
+pub mod text_anchor;
 
 /// A frontmatter value: what `yaml`'s core schema makes of a document, as
 /// `toJS()` hands it to the TypeScript.
@@ -103,6 +113,19 @@ mod tests {
         assert_eq!(LineEnd::default(), LineEnd::LineEndNode(LineEndNode::default()));
         assert_eq!(LineEndNode::KIND, "node");
         assert_eq!(super::spatial::LineEndPoint::KIND, "point");
+    }
+
+    #[test]
+    fn the_crdt_engine_enums_keep_their_camel_and_kebab_wire_spellings() {
+        use super::crdt::{BreachShape, ExportShallowSnapshotRequest, QueryName, WriterName};
+        assert_eq!(ExportShallowSnapshotRequest::MODE, "shallow-snapshot");
+        assert_eq!(
+            WriterName::from_wire("writeSpatialCanvas"),
+            Some(WriterName::WriteSpatialCanvas)
+        );
+        assert_eq!(QueryName::from_wire("documentKind"), Some(QueryName::DocumentKind));
+        assert_eq!(BreachShape::from_wire("canvas-size"), Some(BreachShape::CanvasSize));
+        assert_eq!(BreachShape::from_wire("canvasSize"), None);
     }
 
     #[test]

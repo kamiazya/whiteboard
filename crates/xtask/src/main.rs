@@ -9,7 +9,6 @@ mod harden;
 mod inputs;
 mod metadata;
 mod notices;
-mod poison_recover;
 mod repro;
 mod size;
 mod unsafe_ledger;
@@ -23,9 +22,9 @@ const USAGE: &str = "usage: cargo xtask <task>
 tasks:
   codegen [--check] Zod and serde types from contracts/; --check fails on drift
   arch-map          crates follow crates/architecture-map.json
-  cross-target      every core crate's tests pass on wasm32 (Node) as natively, same count
+  cross-target      every core, ports, ops and adapters crate's tests pass on wasm32 (Node) as natively, same count
   inputs            untrusted-input entries declare caps in crates/input-caps.json
-  wasm-imports      core crates built for wasm32 import nothing
+  wasm-imports      core, ports, ops and adapters crates built for wasm32 import nothing
   size [--update]   wasm artifacts fit crates/wasm-size-ledger.json
   coverage [--update]
                     native line and region coverage meets crates/coverage-floor.json
@@ -38,7 +37,6 @@ tasks:
   repro-check [native|wasm]...
                     two release builds, from two source paths, are byte-equal
   notices           THIRD-PARTY-NOTICES for the wasm and native artifacts
-  poison-recover    the wasm panic-recovery scenario (fails: not yet runnable)
   unsafe-ledger [--update]
                     dependency `unsafe` fits crates/unsafe-ledger.json";
 
@@ -59,7 +57,6 @@ fn main() -> ExitCode {
         ["dist", rest @ ..] => dist::run_task(rest),
         ["repro-check", rest @ ..] => repro::run(rest),
         ["notices"] => notices::run(),
-        ["poison-recover"] => poison_recover::run(),
         ["unsafe-ledger"] => unsafe_ledger::run(unsafe_ledger::Mode::Check),
         ["unsafe-ledger", "--update"] => unsafe_ledger::run(unsafe_ledger::Mode::Update),
         _ => Err(vec![USAGE.to_owned()]),

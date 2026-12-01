@@ -19,11 +19,13 @@ import { fileURLToPath } from 'node:url'
 // the runtime step cannot drift from the widget by being a second hand copy.
 import { canvasViewCall, threadAddCall } from '@kamiazya/whiteboard-canvas-viewer/widget-tool-calls'
 import { assertCanonicalWorkspaceId } from './lib/canonical-workspace-id.mjs'
+import { canvasViewHandsTheWidgetItsPicture } from './lib/canvas-view-picture.mjs'
 import { canvasViewDrawsTheThemeAndKeepsItOnRefresh } from './lib/canvas-view-theme.mjs'
 import { watchChild } from './lib/child-watch.mjs'
 import { assertCanvasFacetWritesRefused } from './lib/facet-write-refusals.mjs'
 import { folderRenameNamesAFolder } from './lib/folder-rename.mjs'
 import { assertListedRowIsNotPinned } from './lib/listed-pin.mjs'
+import { noteRenderDrawsItsBoardAndSection } from './lib/note-render.mjs'
 import { assertProposalAuthor, SMOKE_AUTHOR } from './lib/proposal-author.mjs'
 import { anAutomaticCheckpointFollowsAMoveOrDelete } from './lib/session-end-checkpoint.mjs'
 import { resolveSmokeEntry } from './lib/smoke-entry.mjs'
@@ -546,6 +548,7 @@ async function anEditWithNoModeIsProposedAndTheBatchActorIsStamped(ctx) {
   }
   console.log('[e2e] wb_workspace_edit → two documents, ids returned, batch actor stamped')
   await folderRenameNamesAFolder({ callTool, expectToolError, workspaceId: WORKSPACE_ID })
+  await noteRenderDrawsItsBoardAndSection({ callTool, expectToolError, workspaceId: WORKSPACE_ID })
 }
 
 async function placementNamingAndDeletionRoundTrip(ctx) {
@@ -1759,6 +1762,7 @@ async function canvasViewAnswersTheWidget(ctx) {
     throw new Error(`canvas_view returned unexpected shape: ${JSON.stringify(viewed)}`)
   }
   console.log('[e2e] canvas_view → scene + references + both ids for the widget')
+  await canvasViewHandsTheWidgetItsPicture(rpc, WORKSPACE_ID, documentId)
   // The look is the widget's to draw, so the tool only echoes it — and the
   // SDK validates that echo against the outputSchema.
   const viewedStyled = await callTool('canvas_view', {

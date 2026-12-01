@@ -1,4 +1,4 @@
-//! Where an edge's label sits (`edges/edge-label-anchor.ts`): the arc-length
+//! Where an edge's label sits (the deleted TypeScript's label anchor): the arc-length
 //! midpoint of the DRAWN line, slid clear of what it would cover. The one
 //! producer for the drawn label and the editor's inline label editor alike.
 
@@ -11,7 +11,7 @@ use whiteboard_model::spatial::SpatialNode;
 use whiteboard_scene::{BoundingBox, SceneNode, ScenePoint};
 
 use crate::node_box::{LabelPlace, NodeBoxOptions, label_of, label_runs};
-use crate::node_content::is_frame;
+use whiteboard_model::node_content::is_frame;
 
 /// The size of a label's box.
 #[derive(Debug, Clone, Copy, PartialEq)]

@@ -1,4 +1,11 @@
-import type { SyncWriteRefusalCode } from '@kamiazya/whiteboard-model'
+import {
+  SYNC_WORKSPACE_BREACH_CODES,
+  type SyncWriteRefusalCode,
+  TooManyDocuments,
+  TooManyFolders,
+  WORKSPACE_MAX_DOCUMENTS,
+  WORKSPACE_MAX_FOLDERS,
+} from '@kamiazya/whiteboard-model'
 
 /**
  * A write the keeper refused for what it would do to the workspace record.
@@ -15,35 +22,17 @@ export abstract class SyncWriteRefusalError extends Error {
 }
 
 /**
- * The most documents a workspace record held by this keeper may list. A
- * browser keeper refuses to grow past 2000 documents on any device (ADR-0044's
- * 2026-09-28 addendum), so a record the editor produced never arrives larger.
- * Counted in documents because that is the axis the cost follows — the
- * record's memory is super-linear in document count, and each edited document
- * takes a checkpoint — while the body ceilings already bound the bytes.
- *
- * One number for every way documents arrive, held at each: the sync update of
- * the workspace record (`placementRefusal`) and a promote judge the record
- * they would leave, and every place that mints ONE new document — the index's
- * create, duplicate and trash restore, and the daemon's per-document save of a
- * path the tree does not hold — asks `refuseNewDocuments` first.
- */
-export const WORKSPACE_MAX_DOCUMENTS = 2000
-
-/**
  * A write refused because it would leave the workspace record listing more
  * than `WORKSPACE_MAX_DOCUMENTS` documents, and more than it listed before —
  * so a record already past the bound still takes an edit that adds none, and
  * deleting is how it shrinks. Nothing of the write was kept.
  */
 export class TooManyDocumentsError extends SyncWriteRefusalError {
-  readonly code = 'too_many_documents'
+  readonly code = SYNC_WORKSPACE_BREACH_CODES['too-many-documents']
   readonly status = 413
 
   constructor(public readonly documents: number) {
-    super(
-      `This write would leave the workspace holding ${documents} documents; a workspace holds at most ${WORKSPACE_MAX_DOCUMENTS}. Move some documents to another workspace first`,
-    )
+    super(TooManyDocuments(documents, WORKSPACE_MAX_DOCUMENTS))
     this.name = 'TooManyDocumentsError'
   }
 }
@@ -60,34 +49,17 @@ export function refuseNewDocuments(held: number, adding = 1): void {
 }
 
 /**
- * The most FOLDERS — nodes holding a path component and no document — a
- * workspace record held by this keeper may list. Every listing walks every
- * node, and a folder costs a listing what a document does (measured: about
- * 22 µs a node, so 10000 folders add about 215 ms to every listing and 50000
- * over a second), while a client mints folders as freely as documents and a
- * path holds at most `DOCUMENT_PATH_MAX_LENGTH / 2` of them.
- *
- * Twice the document ceiling: room for every document to sit in a folder of
- * its own two levels deep. A separate ceiling rather than a share of the
- * document one, because a folder exists only to hold documents — counting it
- * as one would refuse a workspace of 2000 documents for being organised.
- */
-export const WORKSPACE_MAX_FOLDERS = 2 * WORKSPACE_MAX_DOCUMENTS
-
-/**
  * A write refused because it would leave the workspace record listing more
  * than `WORKSPACE_MAX_FOLDERS` folders, and more than it listed before. As
  * with documents, a record already past the bound still takes a write that
  * adds none. Nothing of the write was kept.
  */
 export class TooManyFoldersError extends SyncWriteRefusalError {
-  readonly code = 'too_many_folders'
+  readonly code = SYNC_WORKSPACE_BREACH_CODES['too-many-folders']
   readonly status = 413
 
   constructor(public readonly folders: number) {
-    super(
-      `This write would leave the workspace holding ${folders} folders; a workspace holds at most ${WORKSPACE_MAX_FOLDERS}. Move or delete some folders' documents first`,
-    )
+    super(TooManyFolders(folders, WORKSPACE_MAX_FOLDERS))
     this.name = 'TooManyFoldersError'
   }
 }

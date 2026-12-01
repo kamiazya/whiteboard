@@ -41,16 +41,18 @@ import {
   LABEL_MAX_CHARS,
   MARKDOWN_MAX_CHARS,
   NODE_TEXT_MAX_CHARS,
+  WORKSPACE_MAX_DOCUMENTS,
 } from '@kamiazya/whiteboard-model'
 import { textNode } from '@kamiazya/whiteboard-model/test-utils'
-import { WORKSPACE_MAX_DOCUMENTS } from '@kamiazya/whiteboard-ports'
 import { apiErrorBodySchema, type ServerDeps } from '@kamiazya/whiteboard-server-core'
 import type * as versionEntry from '@kamiazya/whiteboard-server-core/versions/version-entry'
 import { PROMOTE_MAX_JUDGED_SIZE } from '@kamiazya/whiteboard-server-core/versions/version-entry'
 import { encodeFrontiers, LoroDoc } from 'loro-crdt'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { workspaceRecordCopy } from '../../store/_test-workspace-record.js'
 import {
   documentIdAt,
+  documentOf,
   resolveTestServerDeps,
   seedWorkspaceRow,
   testDocumentRouterOptions,
@@ -82,7 +84,6 @@ vi.mock('../../config.js', () => ({
 }))
 
 const { createDocumentRouter } = await import('../document.js')
-const { clearDocCacheForTests } = await import('../../store/doc-cache.js')
 const { _clearWorkspaceDocCacheForTests } = await import('../../store/document-store.js')
 const { createIsolatedDb } = await import('../../store/db/test-helpers.js')
 const { FileVersionStore } = await import('../../store/version-store.js')
@@ -91,7 +92,6 @@ let handle: Awaited<ReturnType<typeof createIsolatedDb>>
 beforeEach(async () => {
   tempDir = await mkdtemp(join(tmpdir(), 'promote-route-'))
   handle = await createIsolatedDb({ dataDir: tempDir })
-  clearDocCacheForTests()
   _clearWorkspaceDocCacheForTests()
   await seedWorkspaceRow(tempDir, '01M8BBN7JS60N0ZAR13NP8SXBF')
   serverDeps = await resolveTestServerDeps(tempDir)
@@ -439,7 +439,7 @@ it('carries a trashed document so the daemon restores it with its content', asyn
     },
   )
   expect(restored.status).toBe(200)
-  const workspaceDoc = await serverDeps.workspaceDocuments.get('01M8BBN7JS60N0ZAR13NP8SXBF')
+  const workspaceDoc = await workspaceRecordCopy('01M8BBN7JS60N0ZAR13NP8SXBF')
   expect(readMarkdownBody(documentContainers(workspaceDoc, GONE_ID))).toBe(
     '# trashed in the browser',
   )
@@ -463,7 +463,7 @@ it.each([
     },
   )
   expect(restored.status).toBe(404)
-  const workspaceDoc = await serverDeps.workspaceDocuments.get('01M8BBN7JS60N0ZAR13NP8SXBF')
+  const workspaceDoc = await workspaceRecordCopy('01M8BBN7JS60N0ZAR13NP8SXBF')
   expect(resolveWorkspaceDocumentById(workspaceDoc, GONE_ID)).toBeNull()
 })
 
@@ -498,7 +498,7 @@ it.each([
     },
   )
   expect(other.status).toBe(200)
-  const workspaceDoc = await serverDeps.workspaceDocuments.get('01GMPGTKWFGGGN52ZV6JFQP5HM')
+  const workspaceDoc = await workspaceRecordCopy('01GMPGTKWFGGGN52ZV6JFQP5HM')
   expect(readMarkdownBody(documentContainers(workspaceDoc, GONE_ID))).toBe(
     '# trashed in the browser',
   )
@@ -537,7 +537,7 @@ it('carries saved versions: listed for their document, label kept, restorable to
     { method: 'POST' },
   )
   expect(restored.status).toBe(200)
-  const workspaceDoc = await serverDeps.workspaceDocuments.get('01M8BBN7JS60N0ZAR13NP8SXBF')
+  const workspaceDoc = await workspaceRecordCopy('01M8BBN7JS60N0ZAR13NP8SXBF')
   expect(readMarkdownBody(documentContainers(workspaceDoc, ROADMAP_ID))).toBe('# as drafted')
 })
 
@@ -583,8 +583,7 @@ it('confirms every carried version on a re-run after the daemon took a checkpoin
   const first = promoteWorkspaceResponseSchema.parse(await (await promote(body)).json())
   expect([...first.versionsKept].sort()).toEqual(ids)
 
-  const doc = await serverDeps.liveDocuments.get('01M8BBN7JS60N0ZAR13NP8SXBF', 'notes/roadmap')
-  await serverDeps.versions.save('01M8BBN7JS60N0ZAR13NP8SXBF', 'notes/roadmap', doc, { auto: true })
+  await serverDeps.versions.save('01M8BBN7JS60N0ZAR13NP8SXBF', 'notes/roadmap', { auto: true })
 
   const second = promoteWorkspaceResponseSchema.parse(await (await promote(body)).json())
   expect([...second.versionsKept].sort()).toEqual(ids)
@@ -679,25 +678,30 @@ it('answers a restore of a saved state past a sync limit with 413 in the sync re
     edges: [],
   })
   // Stored past the sync judge, as a carried version once was.
-  await serverDeps.liveDocuments.save('01M8BBN7JS60N0ZAR13NP8SXBF', 'canvas-a', oversized, {
-    kind: 'spatial',
-  })
-  const version = await serverDeps.versions.save(
+  await serverDeps.liveDocuments.create(
     '01M8BBN7JS60N0ZAR13NP8SXBF',
     'canvas-a',
-    oversized,
+    oversized.export({ mode: 'snapshot' }),
     {
-      auto: false,
+      kind: 'spatial',
     },
   )
-  const live = await serverDeps.liveDocuments.get('01M8BBN7JS60N0ZAR13NP8SXBF', 'canvas-a')
+  const version = await serverDeps.versions.save('01M8BBN7JS60N0ZAR13NP8SXBF', 'canvas-a', {
+    auto: false,
+  })
+  const live = await documentOf(serverDeps, '01M8BBN7JS60N0ZAR13NP8SXBF', 'canvas-a')
   writeSpatialCanvas(live, {
     nodes: [textNode({ id: 'kept', text: 'k', x: 0, y: 0, width: 1, height: 1 })],
     edges: [],
   })
-  await serverDeps.liveDocuments.save('01M8BBN7JS60N0ZAR13NP8SXBF', 'canvas-a', live, {
-    overwrite: true,
-  })
+  await serverDeps.liveDocuments.create(
+    '01M8BBN7JS60N0ZAR13NP8SXBF',
+    'canvas-a',
+    live.export({ mode: 'snapshot' }),
+    {
+      overwrite: true,
+    },
+  )
 
   const canvasId = await documentIdAt(serverDeps, '01M8BBN7JS60N0ZAR13NP8SXBF', 'canvas-a')
   const res = await app.request(
@@ -706,6 +710,6 @@ it('answers a restore of a saved state past a sync limit with 413 in the sync re
   )
   expect(res.status).toBe(413)
   expect(await res.json()).toMatchObject({ error: 'too_many_nodes_or_edges' })
-  const after = await serverDeps.liveDocuments.get('01M8BBN7JS60N0ZAR13NP8SXBF', 'canvas-a')
+  const after = await documentOf(serverDeps, '01M8BBN7JS60N0ZAR13NP8SXBF', 'canvas-a')
   expect(readSpatialCanvas(after).nodes.map((node) => node.id)).toEqual(['kept'])
 })

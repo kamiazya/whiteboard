@@ -9,11 +9,18 @@ function coreAnswering(answer: unknown) {
   const glue: CoreGlue = {
     initSync: () => undefined,
     abi_version: () => EXPECTED_ABI,
+    __wbg_reset_state: () => undefined,
     edge_route_layout: () => new Float64Array(),
     okf_parse: () => '',
     okf_serialize: () => '',
     json_canvas_parse: () => '',
     json_canvas_serialize: () => '',
+    layout_spatial_canvas: () => '[]',
+    register_layout_fonts: () => '[]',
+    release_layout_fonts: () => false,
+    release_layout_cache: () => false,
+    search_op: () => '[]',
+    layout_query: () => '',
     facet_bucket_check: (target, bucket, library) => {
       sent.push([target, bucket, library])
       return raw

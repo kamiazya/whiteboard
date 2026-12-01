@@ -193,13 +193,15 @@ fn the_wide_ranges_stop_exactly_at_their_edges() {
 }
 
 #[test]
-fn a_mark_or_format_code_point_joins_what_precedes_it() {
-    use whiteboard_canvas_render::segment_joins::{joins_preceding, ranges};
-    for ch in ['\u{300}', '\u{301}', '\u{36f}', '\u{ad}', '\u{200d}', '\u{e0100}'] {
-        assert!(joins_preceding(ch), "{ch:?}");
-    }
-    for ch in ['a', ' ', '\u{2ff}', '\u{370}', '日', '😀', '\u{10ffff}'] {
-        assert!(!joins_preceding(ch), "{ch:?}");
-    }
-    assert!(ranges().windows(2).all(|w| w[0].1 < w[1].0), "sorted and disjoint");
+fn a_measurer_holds_the_families_it_has_a_face_of_and_no_other() {
+    let measurer = built!(two("Roboto", "Yomogi", BOLD));
+    assert!(measurer.has_family("Roboto"));
+    assert!(measurer.has_family("Yomogi"));
+    assert!(!measurer.has_family("Caveat"), "measured in Roboto, so never declared");
+    assert!(!FontTableMeasurer::new().has_family("Roboto"));
+    // Every other measurer measures whatever family it is asked about.
+    assert!(ConstantRatioMeasure.has_family("Caveat"));
+    let by_ref: &dyn Measure = &&measurer;
+    assert!(!by_ref.has_family("Caveat"));
+    assert!(by_ref.has_family("Yomogi"));
 }

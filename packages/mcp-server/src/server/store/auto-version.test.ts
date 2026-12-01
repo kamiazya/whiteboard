@@ -12,6 +12,7 @@ import {
   testStoreScope,
   withTempDataDir,
 } from '../routes/_test-helpers.js'
+import { subjectOf } from './_test-checkpoint-subject.js'
 import { versionStoreMock } from './test-utils/version-store-mock.js'
 
 const tmp = withTempDataDir('whiteboard-auto-version-test-')
@@ -35,7 +36,6 @@ vi.mock('../config.js', () => ({
 
 const { createAutoVersionTrigger } = await import('./auto-version.js')
 const { corruptStoredData } = await import('./corrupt-stored-data.js')
-const { clearDocCacheForTests } = await import('./doc-cache.js')
 const { loadDocument } = await import('./document-store.js')
 const { createDocumentRouter } = await import('../routes/document.js')
 const wsModule = await import('../sync-audience.js')
@@ -74,18 +74,17 @@ describe('createAutoVersionTrigger', () => {
     // A failed checkpoint must leave the key looking uncovered, or the next
     // edit would be skipped by the diff check and the failure would be
     // permanent for as long as nothing else changed.
-    trigger('01M8BBN7JS60N0ZAR13NP8SXBF', 'canvas-a', doc)
+    trigger('01M8BBN7JS60N0ZAR13NP8SXBF', 'canvas-a', subjectOf(doc))
     await trigger.flush()
     doc.getMap('m').set('k', 1)
     doc.commit()
-    trigger('01M8BBN7JS60N0ZAR13NP8SXBF', 'canvas-a', doc)
+    trigger('01M8BBN7JS60N0ZAR13NP8SXBF', 'canvas-a', subjectOf(doc))
     await trigger.flush()
     expect(save).toHaveBeenCalledTimes(2)
     expect(save).toHaveBeenNthCalledWith(
       2,
       '01M8BBN7JS60N0ZAR13NP8SXBF',
       'canvas-a',
-      doc,
       expect.anything(),
     )
     trigger.stop()
@@ -109,18 +108,17 @@ describe('createAutoVersionTrigger', () => {
     // A failed checkpoint must leave the key looking uncovered, or the next
     // edit would be skipped by the diff check and the failure would be
     // permanent for as long as nothing else changed.
-    trigger('01M8BBN7JS60N0ZAR13NP8SXBF', 'canvas-a', doc)
+    trigger('01M8BBN7JS60N0ZAR13NP8SXBF', 'canvas-a', subjectOf(doc))
     await trigger.flush()
     doc.getMap('m').set('k', 1)
     doc.commit()
-    trigger('01M8BBN7JS60N0ZAR13NP8SXBF', 'canvas-a', doc)
+    trigger('01M8BBN7JS60N0ZAR13NP8SXBF', 'canvas-a', subjectOf(doc))
     await trigger.flush()
     expect(save).toHaveBeenCalledTimes(2)
     expect(save).toHaveBeenNthCalledWith(
       2,
       '01M8BBN7JS60N0ZAR13NP8SXBF',
       'canvas-a',
-      doc,
       expect.anything(),
     )
     trigger.stop()
@@ -130,11 +128,8 @@ describe('createAutoVersionTrigger', () => {
 describe('auto-version corruption handling', () => {
   beforeEach(async () => {
     await mkdir(join(tmp.dir, '01M8BBN7JS60N0ZAR13NP8SXBF'), { recursive: true })
-    clearDocCacheForTests()
   })
-  afterEach(() => {
-    clearDocCacheForTests()
-  })
+  afterEach(() => {})
 
   it('returns 200 and skips version_created when auto-version save reports corruption', async () => {
     const sendVersionCreated = vi
@@ -172,7 +167,6 @@ describe('auto-version corruption handling', () => {
     expect(versionStore.save).toHaveBeenCalledTimes(1)
     expect(sendVersionCreated).not.toHaveBeenCalled()
 
-    clearDocCacheForTests()
     const serverDoc = await loadDocument('01M8BBN7JS60N0ZAR13NP8SXBF', 'canvas-a')
     expect(readSpatialCanvas(serverDoc).nodes.map((node) => node.id)).toEqual(['e1'])
   })
@@ -192,11 +186,8 @@ describe('auto-version corruption handling', () => {
 describe('an unchanged document', () => {
   beforeEach(async () => {
     await mkdir(join(tmp.dir, '01M8BBN7JS60N0ZAR13NP8SXBF'), { recursive: true })
-    clearDocCacheForTests()
   })
-  afterEach(() => {
-    clearDocCacheForTests()
-  })
+  afterEach(() => {})
 
   it('takes no second checkpoint when the newest version already holds this state', async () => {
     const store = new FileVersionStore()
@@ -238,7 +229,9 @@ describe('an unchanged document', () => {
     // what a daemon restart leaves behind — signalled for the state the
     // newest version already holds.
     const askedBefore = asked
-    let restarted: ((workspaceId: string, path: string, doc: LoroDoc) => void) | undefined
+    let restarted:
+      | ((workspaceId: string, path: string, frontier: () => Promise<Uint8Array>) => void)
+      | undefined
     createDocumentRouter({
       scope: testStoreScope(),
       serverDeps,
@@ -252,7 +245,12 @@ describe('an unchanged document', () => {
     restarted?.(
       '01M8BBN7JS60N0ZAR13NP8SXBF',
       'canvas-a',
-      await serverDeps.liveDocuments.get('01M8BBN7JS60N0ZAR13NP8SXBF', 'canvas-a'),
+      async () =>
+        (
+          await serverDeps.documentStore.readFrontier({
+            docRef: { kind: 'workspace-tree', workspaceId: '01M8BBN7JS60N0ZAR13NP8SXBF' },
+          })
+        )?.frontier ?? new Uint8Array(),
     )
     await vi.waitFor(() => {
       expect(asked).toBeGreaterThan(askedBefore)

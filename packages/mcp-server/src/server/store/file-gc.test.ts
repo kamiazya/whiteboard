@@ -36,7 +36,6 @@ const WS_UNREADABLE = '01MVE8AT3F5JXZ49DZMVQ0W37V'
 const WS_V = '011NS8H5QYXT03TKXY3CSNQBWB'
 
 let tempDir: string
-
 vi.mock('../config.js', () => ({
   get DATA_DIR() {
     return tempDir
@@ -266,7 +265,7 @@ describe('purgeDanglingFiles', () => {
     // Step 1: live state references "version-only" via a file node.
     await saveDocument(WS_V, 'evolving', makeSpatialDocWithImage('version-only'))
     const store = new FileVersionStore()
-    await store.save(WS_V, 'evolving', await loadDocument(WS_V, 'evolving'), { auto: false })
+    await store.save(WS_V, 'evolving', { auto: false })
 
     // Step 2: live state changes — the original node is replaced by a
     // brand-new one. After this the live doc references only "live-now",
@@ -307,9 +306,8 @@ describe('purgeDanglingFiles', () => {
     const fakeStore = {
       listIdsByDocument: async () => ['v-broken'],
       openCheckouts: async () => ({
-        load: async () => {
-          throw new Error('frontier rows missing')
-        },
+        release: () => {},
+        load: () => Promise.reject(new Error('frontier rows missing')),
       }),
     }
 
@@ -486,7 +484,7 @@ describe('purgeDanglingFiles', () => {
 
     const fakeStore = {
       listIdsByDocument: async () => ['v-missing'],
-      openCheckouts: async () => ({ load: async () => null }),
+      openCheckouts: async () => ({ load: async () => null, release: () => {} }),
     }
 
     await expect(
@@ -564,14 +562,15 @@ describe('purgeDanglingFiles: what a live document draws or can bring back', () 
   // through the daemon's store, so its verdict is the one a pass would reach
   // had no backup been running: the bytes are gone.
   it('reads a trash entry whose delete a backup deferred as already gone', async () => {
-    const { deleteDocument, openWorkspaceDocIfStored } = await import('./document-store.js')
+    const { deleteDocument } = await import('./document-store.js')
+    const { storedWorkspaceRecordCopy } = await import('./_test-workspace-record.js')
     const { globalStoreScope } = await import('./store-scope.js')
     const { readTrashEntries } = await import('@kamiazya/whiteboard-loro-adapter')
     const { daemonBlobStore } = await import('./backup-guarded-blob-store.js')
     await saveDocument(WS_DEFERRED, 'page', makeSpatialDocWithImage('asset-d'))
     await seedFile(WS_DEFERRED, 'asset-d', '.png', 500)
     await deleteDocument(WS_DEFERRED, 'page')
-    const record = await openWorkspaceDocIfStored(WS_DEFERRED, globalStoreScope)
+    const record = await storedWorkspaceRecordCopy(WS_DEFERRED, globalStoreScope)
     const [entry] = readTrashEntries(record ?? new LoroDoc())
     if (entry === undefined) throw new Error('the delete left no trash entry')
     const blobs = daemonBlobStore(tempDir, SELF_HOST_TENANT_ID)
@@ -596,7 +595,7 @@ describe('purgeDanglingFiles: what a live document draws or can bring back', () 
     await deleteDocument(WS_PURGED, 'page')
     expect((await purgeDanglingFiles(WS_PURGED, withVersions())).purgedCount).toBe(0)
 
-    const index = await workspaceTreeIndex(globalStoreScope)
+    const index = workspaceTreeIndex(globalStoreScope)
     expect(
       await index.purgeTrashEntry({ workspaceId: WS_PURGED, documentId: documentId ?? '' }),
     ).toBe(true)
@@ -649,8 +648,7 @@ describe('purgeDanglingFiles: what a live document draws or can bring back', () 
 })
 
 /**
- * ADR-0020. GC judges "referenced" from `openWorkspaceDocIfStored`, which
- * answers the cached workspace document, and a cache that trusted itself was
+ * ADR-0020. GC judges "referenced" from the cached workspace record, and a cache that trusted itself was
  * authoritative only while one
  * process wrote: a pass on instance A could not see a document instance B
  * created, and unlinked B's blobs as dangling, for as long as nothing caught
@@ -740,7 +738,7 @@ it('stands down when another instance writes while the pass is deciding', async 
       }
       return []
     },
-    openCheckouts: async () => ({ load: async () => null }),
+    openCheckouts: async () => ({ load: async () => null, release: () => {} }),
   }
 
   const result = await purgeDanglingFiles(workspaceId, {

@@ -65,13 +65,17 @@ function draftSize(
   const width =
     draft.width ?? (draft.type === 'group' ? size.width : (ctx.s.boardWidth ?? size.width))
   if (draft.height !== undefined) return { width, height: draft.height }
-  if (draft.type !== 'text' || ctx.s.measure === undefined) return { width, height: size.height }
+  // The root resolves the core with the measurer, so either answers whether a node is sized.
+  if (draft.type !== 'text' || ctx.s.measure === undefined || ctx.s.core === undefined) {
+    return { width, height: size.height }
+  }
   return {
     width,
     height: fittedHeight(
       { ...draftContent(draft), id, x: 0, y: 0, width, height: size.height },
       ctx.s.measure,
       size.height,
+      ctx.s.core,
     ),
   }
 }
@@ -433,8 +437,8 @@ const CANVAS_EDIT_HANDLERS: {
     // through `rest` — see WRITE_EXTENSION.
     const parsed = spatialNodeSchema.safeParse(nodeFromDraft(draft, id, at, width, height))
     if (!parsed.success) fail(index, op.op, ctx.s.issues(parsed.error))
-    if (draft.height !== undefined && ctx.s.measure !== undefined) {
-      assertTextFits(index, op.op, parsed.data, ctx.s.measure)
+    if (draft.height !== undefined && ctx.s.measure !== undefined && ctx.s.core !== undefined) {
+      assertTextFits(index, op.op, parsed.data, ctx.s.measure, ctx.s.core)
     }
     if (positioned && group !== undefined) {
       holdChosenPosition(ctx, index, op.op, group, parsed.data)
@@ -734,7 +738,11 @@ const CANVAS_EDIT_HANDLERS: {
       op.within !== undefined
         ? ctx.s.nodeTargets(index, op.op, { within: op.within })
         : op.scope?.flatMap((id) => ctx.s.nodeTargets(index, op.op, { id }))
+    if (ctx.s.core === undefined) {
+      throw new Error('a tidy op reached the batch without the core that answers it')
+    }
     const moved = tidyNodes(tidyBoxes(ctx.s.nodes), {
+      core: ctx.s.core,
       scope: scope === undefined ? undefined : new Set(scope),
       locked: (id) => ctx.s.nodeLocks.has(id),
       edges: ctx.s.edges,

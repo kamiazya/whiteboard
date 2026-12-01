@@ -12,8 +12,13 @@
 #![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::arithmetic_side_effects))]
 
 pub mod checks;
+#[cfg(feature = "emoji-search")]
+pub mod emoji_search;
 pub mod host;
 pub mod read;
 pub mod render;
+pub mod shortcode;
+pub mod stencil_library;
+pub mod tag_library;
 #[path = "generated/visual.rs"]
 pub mod visual;

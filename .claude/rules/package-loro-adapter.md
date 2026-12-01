@@ -59,11 +59,21 @@ implementations live in the composition roots.
   `FileReferenceReads` — each read through `collectImageRefIds`, which counts
   what an OPEN proposed change would draw (a decided one protects nothing) —
   and reports what it could not read as `unjudged` so
-  a deleting caller fails closed. The daemon's `file-gc.ts` and the browser's
-  `browser-file-sweep.ts` both judge by it;
+  a deleting caller fails closed. The daemon's `file-gc.ts` judges by it over a
+  `LoroDoc`, the browser's `browser-file-sweep.ts` over an engine lease
+  (`scanFileReferencesOfLease`, `engine/lease-file-references.ts`); both are
+  one walk (`walkFileReferences`) over a `FileReferenceSource`;
   `test-utils/file-collection-conformance` is the scenario both run; a
   verdict one keeper is known to reach differently is a `knownDivergences`
   entry with its reason, never an omitted step (today there are none).
+- **The CRDT document engine** (`src/engine/`): `createCrdtEngine` is the
+  TypeScript implementation of `contracts/crdt/document-engine.schema.json`
+  (ADR-0054's engine seam), dispatching through the writer and reader tables
+  the recorded oracles replay; `journaledEngine` keeps base bytes plus
+  unacknowledged updates host-side to rebuild a lost handle.
+  `test-utils/crdt-engine-conformance` is the suite any engine passes. A
+  refused write or update leaves the document as it was; undo history of the
+  handle restarts then.
 - **A duplicate is one record change** (`workspace-duplicate.ts`), written
   through the projection rather than `copyNodeData`, so the source's id,
   segment, name, timestamps and plane keys stay behind.
@@ -162,7 +172,7 @@ implementations live in the composition roots.
   `readAnnotations` throws `RetiredCommentPlaneError` for a document still
   holding rows there, rather than reading it as having no conversation, and
   each keeper surfaces that (409 on `/api/v1`; a read-failure screen in the
-  web app). The probe (`holdsRetiredCommentPlane`) goes through the optional
+  web app). The probe (`retiredCommentRows`, the row count the engine's query of the same name answers) goes through the optional
   `DocumentContainers.peekMap`, because opening a container on a tree node
   is a WRITE and would clear the undo manager's redo stack.
   `annotations.test.ts` holds all three.

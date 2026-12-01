@@ -15,15 +15,16 @@
  * blob there is the leak, and an empty directory is the one thing a leak
  * cannot satisfy.
  */
+
 import { mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { wbDocumentCreate, wbDocumentDelete } from '@kamiazya/whiteboard-server-core'
-import { LoroDoc } from 'loro-crdt'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { documentOf } from '../server/routes/_test-helpers.js'
+import { editWorkspaceRecord } from '../server/store/_test-workspace-record.js'
 import { disposeAutoCompact, uninstallAutoCompact } from '../server/store/auto-compact.js'
 import { clearDbCacheForTests, closeDb, getDb } from '../server/store/db/index.js'
-import { clearDocCacheForTests } from '../server/store/doc-cache.js'
 import { purgeDanglingFiles } from '../server/store/file-gc.js'
 import { createFileGcSweeper } from '../server/store/file-gc-sweeper.js'
 import { loadWorkspaceNames, setWorkspaceName } from '../server/store/names-store.js'
@@ -46,7 +47,6 @@ beforeEach(async () => {
 afterEach(async () => {
   uninstallAutoCompact()
   await disposeAutoCompact()
-  clearDocCacheForTests()
   _clearWorkspaceDocCacheForTests()
   await closeDb(served)
   clearDbCacheForTests()
@@ -67,9 +67,14 @@ describe('bootSelfHostDeps over a dir the process global does not name', () => {
       kind: 'spatial',
     })
 
-    const doc = await deps.liveDocuments.get('01ZVM89A4A1V9FS03Z9J64KEK1', 'note')
-    await deps.liveDocuments.save('01ZVM89A4A1V9FS03Z9J64KEK1', 'note', doc, { overwrite: true })
-    const version = await deps.versions.save('01ZVM89A4A1V9FS03Z9J64KEK1', 'note', doc, {
+    const doc = await documentOf(deps, '01ZVM89A4A1V9FS03Z9J64KEK1', 'note')
+    await deps.liveDocuments.create(
+      '01ZVM89A4A1V9FS03Z9J64KEK1',
+      'note',
+      doc.export({ mode: 'snapshot' }),
+      { overwrite: true },
+    )
+    const version = await deps.versions.save('01ZVM89A4A1V9FS03Z9J64KEK1', 'note', {
       auto: false,
     })
     const { ref } = await deps.blobStore.put({ bytes: new Uint8Array([1, 2, 3]) })
@@ -82,10 +87,7 @@ describe('bootSelfHostDeps over a dir the process global does not name', () => {
       displayName: 'Served',
     })
     expect(await deps.workspaceDocuments.exists('01ZVM89A4A1V9FS03Z9J64KEK1')).toBe(true)
-    await deps.workspaceDocuments.save(
-      '01ZVM89A4A1V9FS03Z9J64KEK1',
-      await deps.workspaceDocuments.get('01ZVM89A4A1V9FS03Z9J64KEK1'),
-    )
+    await editWorkspaceRecord('01ZVM89A4A1V9FS03Z9J64KEK1', () => {}, storeScope(served))
     expect(
       (await deps.liveDocuments.list('01ZVM89A4A1V9FS03Z9J64KEK1')).map((entry) => entry.path),
     ).toEqual(['note'])
@@ -126,7 +128,7 @@ describe('bootSelfHostDeps over a dir the process global does not name', () => {
       path: 'note',
       kind: 'spatial',
     })
-    await deps.versions.save('01ZVM89A4A1V9FS03Z9J64KEK1', 'note', new LoroDoc(), { auto: false })
+    await deps.versions.save('01ZVM89A4A1V9FS03Z9J64KEK1', 'note', { auto: false })
 
     expect(await db.selectFrom('versions').select('id').execute()).toHaveLength(1)
     expect(
@@ -150,7 +152,6 @@ describe('bootSelfHostDeps over a dir the process global does not name', () => {
     await deps.documentWritten?.({
       workspaceId: '01ZVM89A4A1V9FS03Z9J64KEK1',
       documentId: created.documentId,
-      doc: new LoroDoc(),
     })
     // The debounce elapses and the compaction runs: with no versions it
     // declines, having read the workspace record and the versions table.

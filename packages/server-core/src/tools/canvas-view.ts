@@ -4,14 +4,14 @@ import {
   loadedReferenceToWire,
   loadedReferenceWireSchema,
   type ReferenceGraph,
-  referenceTargets,
+  type ReferenceWire,
   resolveCanvasThemeFontFamily,
   spatialRenderStyleSchema,
   themeFontSchema,
   withDeclaredColours,
+  writtenTargets,
 } from '@kamiazya/whiteboard-canvas-render'
 import { jsonCanvasDocumentSchema, toJsonCanvas } from '@kamiazya/whiteboard-codec'
-import { readAnnotations } from '@kamiazya/whiteboard-loro-adapter'
 import {
   commentThreadSchema,
   documentIdSchema,
@@ -19,7 +19,8 @@ import {
   workspaceCanonicalIdSchema,
 } from '@kamiazya/whiteboard-model'
 import { z } from 'zod'
-import { loadDocument } from '../document-io.js'
+import { withDocument } from '../document-session.js'
+import { annotationsOf, canvasOf } from '../document-session-reads.js'
 import { assertSpatialDocument } from '../render/assert-spatial-document.js'
 import { loadReferenceGraph } from '../render/reference-graph.js'
 import type { ServerDeps } from '../server-deps.js'
@@ -103,6 +104,29 @@ function referenceWireEntry(
   return [[target, loadedReferenceToWire(loaded)]]
 }
 
+type NamedOnly = (target: string) => LoadedReference | null | undefined
+
+/**
+ * What a target the walk never loaded — past its budget — is known as
+ * anyway: the id and name the workspace index answered for it, which is a
+ * record with no content, as the loader answers past its content account. So
+ * a link the canvas writes keeps its target and title however many it writes.
+ */
+function namedOnly(wire: ReferenceWire): NamedOnly {
+  const aliases = new Map(wire.aliases)
+  const titles = new Map(wire.titles)
+  return (target) => {
+    // Id first, then path, as the loader reads one: a ULID-shaped PATH names
+    // no id and resolves through the alias table.
+    const documentId =
+      documentIdSchema.safeParse(target).success && titles.has(target)
+        ? target
+        : aliases.get(target)
+    const name = documentId === undefined ? undefined : titles.get(documentId)
+    return documentId === undefined || name === undefined ? undefined : { documentId, name }
+  }
+}
+
 /**
  * What the widget draws — `canvas` and every canvas the reference graph
  * loaded — each with the colour its tags declare in the workspace's library,
@@ -114,11 +138,13 @@ async function colouredDrawing(
   deps: ServerDeps,
   workspaceId: string,
   canvas: SpatialCanvas,
-): Promise<{ canvas: SpatialCanvas; graph: ReferenceGraph }> {
-  const { graph } = await loadReferenceGraph(deps, workspaceId, { canvases: [canvas] })
+): Promise<{ canvas: SpatialCanvas; graph: ReferenceGraph; named: NamedOnly }> {
+  const { graph, wire } = await loadReferenceGraph(deps, workspaceId, { canvases: [canvas] })
+  const named = namedOnly(wire)
   const library = await taggedDrawingLibrary(deps, workspaceId, [canvas], graph)
-  if (library === undefined) return { canvas, graph }
+  if (library === undefined) return { canvas, graph, named }
   return {
+    named,
     canvas: withDeclaredColours(canvas, library),
     graph: new Map(
       [...graph].map(([target, ref]) => [
@@ -129,6 +155,14 @@ async function colouredDrawing(
       ]),
     ),
   }
+}
+
+/** The canvas and its conversations, read from a document that is spatial. */
+function readViewedCanvas(deps: ServerDeps, input: CanvasViewInput) {
+  return withDocument(deps, input.workspaceId, input.documentId, async (session) => {
+    await assertSpatialDocument(deps, session, 'canvas_view')
+    return { canvas: await canvasOf(session), threads: await annotationsOf(session) }
+  })
 }
 
 /**
@@ -155,8 +189,7 @@ export function createCanvasViewTool(deps: ServerDeps) {
     outputSchema: canvasViewOutputSchema,
     async execute(input: CanvasViewInput): Promise<CanvasViewOutput> {
       await assertDocumentInWorkspace(deps.documentIndex, input.workspaceId, input.documentId)
-      const { doc, canvas } = await loadDocument(deps, input.workspaceId, input.documentId)
-      await assertSpatialDocument(deps, input.workspaceId, input.documentId, doc, 'canvas_view')
+      const { canvas, threads } = await readViewedCanvas(deps, input)
       const drawn = await colouredDrawing(deps, input.workspaceId, canvas)
       // Resolved from the style the CALLER asked for, not from the document's
       // facet alone: a canvas naming a theme drawn under the bundled look
@@ -173,10 +206,10 @@ export function createCanvasViewTool(deps: ServerDeps) {
         // `facets` and `embed` as its own fields and the format carries them
         // under its extension key.
         scene: toJsonCanvas(drawn.canvas),
-        threads: readAnnotations(doc),
+        threads,
         ...(input.style === undefined ? {} : { style: input.style }),
         ...(themeFont === undefined ? {} : { themeFont }),
-        // Everything THIS canvas names, through the one definition of a
+        // Everything THIS canvas writes, through the one definition of a
         // reference rather than a node-kind filter: its file nodes AND what
         // its text nodes embed or link. Seeded without `loaded`, so it stops
         // at what the canvas itself says — not the transitive closure the
@@ -185,9 +218,11 @@ export function createCanvasViewTool(deps: ServerDeps) {
         // body. Filtering by node kind instead is what left a text node's
         // `![[note]]` a bracket literal here while the same canvas resolved
         // it through `wb_scene_render`, which passes the whole bundle.
+        // Written rather than loaded targets: one past the walk's budget
+        // still answers the index's id and name.
         references: Object.fromEntries(
-          referenceTargets({ canvases: [canvas] }).flatMap((target) =>
-            referenceWireEntry(target, drawn.graph.get(target)),
+          writtenTargets({ canvases: [canvas] }).flatMap((target) =>
+            referenceWireEntry(target, drawn.graph.get(target) ?? drawn.named(target)),
           ),
         ),
       }

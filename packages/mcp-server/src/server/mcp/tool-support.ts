@@ -7,6 +7,7 @@ import type {
   ToolAnnotations,
 } from '@modelcontextprotocol/server'
 import type { z } from 'zod'
+import { coreTrapAsEngineTrap } from '../../shared/core-trap.js'
 import { getLogger } from '../log.js'
 import { getTracer, MCP_ATTR } from '../observability/tracing.js'
 import { callerReadsServerLog, toolErrorText } from '../security/mcp-caller.js'
@@ -28,6 +29,19 @@ export function structuredJsonResult<T extends object>(result: T) {
     structuredContent,
     content: [{ type: 'text' as const, text: JSON.stringify(structuredContent) }],
   }
+}
+
+/**
+ * `result` with `note`, when there is one, as a second text item after its
+ * structured JSON: words a caller should read beside an output whose shape
+ * cannot say them, such as a render drawn as a refusal.
+ */
+export function withTextNote<R extends { content: { type: 'text'; text: string }[] }>(
+  result: R,
+  note: string | undefined,
+): R {
+  if (note === undefined) return result
+  return { ...result, content: [...result.content, { type: 'text' as const, text: note }] }
 }
 
 // Mirrors the modern `_meta.ui.resourceUri` MCP Apps (SEP-1865) linkage
@@ -55,6 +69,12 @@ export type ToolHandlerReturn<O extends z.ZodTypeAny | undefined> = O extends z.
           structuredContent: z.infer<O>
           content: CallToolResult['content']
           isError?: false
+          /**
+           * What a result carries for an MCP Apps view and no model reads —
+           * `canvas_view`'s laid-out picture. Outside `outputSchema` by
+           * design: the model-visible surface stays the structured content.
+           */
+          _meta?: CallToolResult['_meta']
         }
       | {
           isError: true
@@ -177,7 +197,7 @@ export function registerToolWithAnnotations<
     try {
       return await tracedHandler(args as InferToolArgs<I>, extra)
     } catch (err) {
-      const message = toolErrorText(name, err)
+      const message = toolErrorText(name, coreTrapAsEngineTrap(err) ?? err)
       return {
         isError: true,
         content: [{ type: 'text' as const, text: message }],

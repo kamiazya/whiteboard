@@ -14,8 +14,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { deleteWorkspaceNodeAtPath } from '@kamiazya/whiteboard-loro-adapter'
 import { hasDocumentTrash } from '@kamiazya/whiteboard-ports'
-import { LoroDoc } from 'loro-crdt'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { editWorkspaceRecord } from './_test-workspace-record.js'
 
 let tempDir: string
 
@@ -47,7 +47,7 @@ async function setUp() {
     kind: 'spatial',
   })
   const versions = new FileVersionStore()
-  const own = await versions.save('01PAW75F73PVC402Y3V151KT6R', 'doomed', new LoroDoc(), {
+  const own = await versions.save('01PAW75F73PVC402Y3V151KT6R', 'doomed', {
     auto: false,
   })
   const ownRow = await db
@@ -102,9 +102,9 @@ describe('sweeping a deleted document’s versions', () => {
     await deps.documentTeardown.around(
       { workspaceId: '01PAW75F73PVC402Y3V151KT6R', documentId, path: 'doomed' },
       async () => {
-        const record = await deps.workspaceDocuments.get('01PAW75F73PVC402Y3V151KT6R')
-        expect(deleteWorkspaceNodeAtPath(record, 'doomed')).toBe(true)
-        await deps.workspaceDocuments.save('01PAW75F73PVC402Y3V151KT6R', record)
+        await editWorkspaceRecord('01PAW75F73PVC402Y3V151KT6R', (record) => {
+          expect(deleteWorkspaceNodeAtPath(record, 'doomed')).toBe(true)
+        })
       },
     )
     expect(await rowsOf('01PAW75F73PVC402Y3V151KT6R')).toEqual([])

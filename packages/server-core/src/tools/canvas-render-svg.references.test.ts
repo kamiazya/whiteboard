@@ -1,12 +1,13 @@
 // `wb_scene_render`'s opt-in reference resolution: a file node pointing at a
 // markdown document in the same workspace renders that document's body.
 //
-// Opt-in, not default, because `composeCanvasScene` also backs
-// `wb_canvas_snapshot({ layout: true })`. Resolving by default would make a
+// Opt-in, not default, because the same layout options
+// (`compose-canvas-scene.ts`) also back `wb_canvas_snapshot({ layout: true })`. Resolving by default would make a
 // canvas's layout analysis move
 // whenever a DIFFERENT document was edited, which is the property that makes
 // that analysis usable as a change signal at all.
 
+import { fakeLayoutCore } from '@kamiazya/whiteboard-canvas-render/test-utils'
 import {
   writeDocumentKind,
   writeMarkdownBody,
@@ -273,7 +274,7 @@ describe('wb_canvas_snapshot({ layout: true })', () => {
   // stronger than "nobody wired it".
   //
   // What it does guard is that chrome-only contract from the other side: if
-  // `sceneDigest` ever started reporting laid-out content, a canvas's
+  // the digest ever started reporting laid-out content, a canvas's
   // analysis would begin moving whenever a DIFFERENT document was edited,
   // and this goes red at that moment. The opt-in itself is guarded by
   // 'leaves the default render untouched' above, which IS mutation-checked.
@@ -305,24 +306,22 @@ describe('wb_canvas_snapshot({ layout: true })', () => {
   test('lays the canvas out through the core ServerDeps hands it', async () => {
     const store = new FakeDocumentStore()
     await seedWorkspace(store, NOTE_ID)
-    // A core that refuses: the layout reports it and the TypeScript answers,
-    // so the digest is unchanged and the report is the proof the core was asked.
-    const reports: string[] = []
+    // A core that throws: nothing answers in its place, so the throw reaching
+    // the caller is the proof the core was asked.
+    const asked = new Error('the core was asked')
     const deps = {
       ...makeDeps(store),
-      layoutCore: async () => ({
-        routing: {
-          routeLayout: () => {
-            throw new Error('refused')
+      layoutCore: async () =>
+        fakeLayoutCore({
+          // The digest is read where the core lays the canvas out, through its query entry.
+          query: {
+            layoutQuery: () => {
+              throw asked
+            },
           },
-        },
-        impl: { routeLayout: 'rust' as const },
-        onMismatch: (m: { kind: string }) => reports.push(m.kind),
-      }),
+        }),
     }
     const input = { workspaceId: WORKSPACE_ID, documentId: DOCUMENT_ID, layout: true }
-    const withCore = await createCanvasSnapshotTool(deps).execute(input)
-    expect(reports).toEqual(['refused'])
-    expect(withCore).toEqual(await createCanvasSnapshotTool(makeDeps(store)).execute(input))
+    await expect(createCanvasSnapshotTool(deps).execute(input)).rejects.toBe(asked)
   })
 })

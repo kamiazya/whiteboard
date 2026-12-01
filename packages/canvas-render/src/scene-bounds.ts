@@ -1,9 +1,8 @@
 import type { BoundingBox, Scene, SceneInk, SceneNode } from '@kamiazya/whiteboard-scene'
 import { edgeArrowPolygons } from './edge-arrows.js'
-import { glowReachPx } from './layout/ink/glow.js'
-import { SKETCH_INK_REACH_PX } from './layout/ink/sketch.js'
+import { glowReachPx } from './ink/glow.js'
 import { LEGEND_MARGIN_PX, legendPanelSize } from './legend/legend-geometry.js'
-import { type SceneWalkNode, sceneChildrenOf } from './scene-children.js'
+import { type SceneWalkNode, sceneChildrenOf, subtreeOffsetX } from './scene-children.js'
 import { TEXT_HALO_PAD_PX } from './theme/text-halo.js'
 
 /**
@@ -59,18 +58,11 @@ function bboxEdges(bbox: BoundingBox): { x0: number; y0: number; x1: number; y1:
 }
 
 /**
- * The x-shift a node applies to its own subtree. `renderListItem` and
- * `renderTableCell` are the only renderers that emit a transform, and both
- * translate by their own `bbox.x` on the x axis only — so their descendants
- * are stored in wrapper-relative coordinates and must be re-offset here to
- * land where they are actually drawn. Every other wrapper emits a plain
- * `<g>`, leaving its children absolute. A non-finite `bbox.x` contributes no
- * shift rather than poisoning the whole subtree with NaN.
+ * How far (px) sketch ink may leave the semantic geometry it draws: the core's
+ * `SKETCH_INK_REACH_PX`, which `sketch_properties.rs` holds every stroke
+ * to.
  */
-function subtreeOffsetX(node: SceneWalkNode): number {
-  if (node.kind !== 'listItem' && node.kind !== 'tableCell') return 0
-  return Number.isFinite(node.bbox.x) ? node.bbox.x : 0
-}
+const SKETCH_INK_REACH_PX = 8
 
 const inkReach = (ink: SceneInk | undefined): number =>
   ink?.style === 'sketch' ? SKETCH_INK_REACH_PX : 0
@@ -83,6 +75,8 @@ const inkReach = (ink: SceneInk | undefined): number =>
  * never clips it. Nothing else moves.
  */
 function decorationReachPx(node: SceneWalkNode): number {
+  // Only an edge or a shape carries `ink`, so the kind test is equivalent to
+  // reading `node.ink` alone; it stays so the type narrows to the two.
   return Math.max(
     node.kind === 'edge' || node.kind === 'shape' ? inkReach(node.ink) : 0,
     'appearance' in node ? glowReachPx(node.appearance?.glow?.radiusPx ?? 0) : 0,
@@ -199,6 +193,8 @@ export function sceneBounds(scene: Scene): BoundingBox {
  */
 export function sceneDocumentBounds(scene: Scene, padding = 0): BoundingBox {
   const bounds = withLegendRoom(scene, sceneBounds(scene))
+  // A zero padding returns the bounds either way, so `< 0` here would answer
+  // the same; `<= 0` skips building a copy.
   if (!Number.isFinite(padding) || padding <= 0) return bounds
   return {
     x: bounds.x - padding,

@@ -7,17 +7,19 @@ paths:
   - "apps/web/**"
 ---
 
-# codec — OKF-Markdown / JSON Canvas serialize+parse + remark pipeline
+# codec — OKF-Markdown / JSON Canvas serialize+parse + the reference grammar
 
 ## What belongs here
 
 - Single-document OKF-Markdown (YAML frontmatter + markdown body) serialize/parse (`okf/`).
 - Single-document JSON Canvas 1.0 (+ `x-whiteboard` extension) serialize/parse, including the
   strict-mode degradation rule (`spatial/`).
-- The remark/unified markdown pipeline: `parseMarkdownBody`/`stringifyMarkdownBody` over the
-  closed CommonMark + GFM + math syntax set, and `normalizeMdast` (`markdown/`).
-- Pure, injected-resolver reference resolution: `resolveReferences` (import) and
-  `resolveReferencesForExport` (export) (`references/`).
+- The reference grammar's SCANNER, `findNextReference`/`scanReferences` (`references/scan.ts`), and
+  the path rewrite built on it (`references/rewrite.ts`). A markdown body's PARSE and the resolution
+  of its `[[…]]` into typed `wikiLink`/`embed` nodes are NOT here: the Rust core answers both
+  ([ADR-0054](../../docs/contributing/adr/0054-rust-core.md) A5; `PORTED_FUNCTIONS`' `absorbed`
+  shape holds the TypeScript gone, remark with it). What this package keeps of them is their frozen
+  recordings (`markdown/oracle`, `references/oracle`), which the Rust crates replay.
 - The reference grammar's WRITER (`referenceMarkup`, `documentReferenceMarkup`, `packages/codec/src/references/markup.ts`),
   beside the scanner that reads it: what may sit inside `[[...]]` is decided once, by refusing what
   the scanner would truncate (`]` anywhere, `|`/`#` in a target, a line break) — it has no escape
@@ -42,12 +44,13 @@ paths:
   declines (past 4 MiB, a lone surrogate, nesting past 64, a link whose host it has no tables for)
   is a failure at stage `json-canvas-schema` carrying the core's reason; a write it declines, or
   that strict mode refuses, is a `ZodError` (one issue at the root for a decline, the core's places
-  for a strict refusal). What TypeScript JSON Canvas code remains, and why: the READER
-  `readJsonCanvasText` (`spatial/read-json-canvas-text.ts`), which only `canvas-viewer` may use
-  because the widget iframe has no core (`tools/arch-lint`'s `spatial-reader-isolation.test.ts`),
-  and the projection (`toJsonCanvas`/`fromJsonCanvas`, the wire schema, the ledgers, the OCIF
-  lift), which the registry's confluence properties judge. There is NO TypeScript writer of
-  JSON Canvas text: the registry's `write` and `writeForForeignReader` call the core.
+  for a strict refusal). What TypeScript JSON Canvas code remains, and why: the projection
+  (`toJsonCanvas`/`fromJsonCanvas`, the wire schema, the ledgers, the OCIF lift), which
+  `canvas_view`'s published output and its reference wire use and the registry's confluence
+  properties judge. There is NO TypeScript reader or writer of JSON Canvas TEXT: the widget's
+  reader went when the widget stopped reading a canvas (ADR-0054 S17, q49), the registry's
+  `write` and `writeForForeignReader` call the core, and `tools/arch-lint`'s `PORTED_FUNCTIONS`
+  holds every file the TypeScript lived in gone.
 - The JSON Canvas PROJECTION ([ADR-0037](../../docs/contributing/adr/0037-model-and-format.md)):
   the wire shape (`jsonCanvasDocumentSchema`), `toJsonCanvas`/`fromJsonCanvas`, the
   `JSON_CANVAS_PROJECTION` ledger and the loss tables generated from it
@@ -64,26 +67,26 @@ paths:
 
 ## Dependency rules
 
-Runtime dependencies: `@kamiazya/whiteboard-model` (workspace), `zod`, and the closed
-`unified`/`remark-*`/`yaml` set (all `catalog:`). Forbidden: `node:*`, DOM globals, `inversify`,
+Runtime dependencies: `@kamiazya/whiteboard-model` (workspace), `zod` and `yaml` (both `catalog:`). Forbidden: `node:*`, DOM globals, `inversify`,
 `loro-crdt`. Enforced by `tools/arch-lint` (`arch-lint-node` vitest project) — both the banned-
 construct scan and the package.json dependency-direction check run against this package's `src/`.
 
 ## Consumers
 
 Besides `loro-adapter` and `canvas-viewer`, `apps/web` depends on this package directly (its
-markdown-editor preview pane calls `parseMarkdownBody` to feed canvas-render's
-`layoutMdastBlocks`/`renderSceneToSvg`, the same parse path `canvas-viewer` and `mcp-server` use
-for spatial text nodes and export — kept as one renderer instead of a second markdown-to-HTML
-fallback). `apps/web` is a composition root, so this is an allowed forward dependency per
+markdown-editor preview pane lays a note out through canvas-render's `layoutMarkdownDocument`,
+which hands the body to the Rust core to parse and lay out, and draws with
+the core's SVG, the same parse path `canvas-viewer` and `mcp-server` use for spatial text
+nodes and export — kept as one renderer instead of a second markdown-to-HTML fallback; the page
+still calls codec itself for block lines, references and the OKF envelope). `apps/web` is a composition root, so this is an allowed forward dependency per
 `architecture-map.md`; it is not source-scanned by `tools/arch-lint` (only the reverse-direction
 guard applies to composition roots), so this note is the boundary's only documentation.
 
 The "one renderer" half of that has a second caller now, and it is worth naming because the
 obvious reuse was the wrong one. A COMMENT's body is markdown too (ADR-0026's 2026-09-06
 supplement), so `apps/web`'s comment card and rail draw it through canvas-render as well — but
-through `layoutCommentBody`, NOT through the preview renderer. The two differ in the markdown
-THEME: the preview passes `MARKDOWN_THEME_DOCUMENT` (30px h1, 16px block gap) and a comment
+through `layoutCommentDocument`, NOT through the preview renderer. The two differ in the markdown
+THEME: the preview lays out at the core's DOCUMENT scale (30px h1, 16px block gap) and a comment
 takes the NODE theme the canvas bubble takes (24px, 12px). Reaching for "the markdown renderer"
 would have given a comment document typography and read as a design choice. There is still no
 markdown-to-HTML fallback anywhere, and adding one for comments was considered and refused for
@@ -312,52 +315,23 @@ rather than in a string, so joining its runs yields `tightenthis`.
   on an imported document are stripped and never re-emitted — is pinned by
   `spatial/extension-contract.property.test.ts`; its machine-readable half is
   `docs/reference/x-whiteboard.schema.json` (generated by model).
-- `parseMarkdownBody` does NOT parse `[[wikiLink]]`/`![[embed]]` syntax: it stays plain text, and
-  `references/resolve.ts` turns it into typed `wikiLink`/`embed` nodes with an injected resolver.
-  `stringifyMarkdownBody` writes the syntax BARE, from typed nodes and from text values alike,
-  through a `referenceLiteral` node and its own `toMarkdownExtensions` handler
-  (`markdown/to-remark.ts`): `unsafe` can only ADD escapes, so it cannot stop remark-stringify
-  writing `\[\[`, and the handler routes the address and alias through `safe()` so special
-  characters inside still re-read as written. `references/resolve-for-export.ts` emits typed
-  `link`/`image` nodes, so a bundle export reads as links. `markdown/reference-writer.property.test.ts`
-  holds `resolveReferences(parse(stringify(x))) = x`; GFM autolink triggers (`@`, `:`, `www`) are
-  excluded from its generators as a writer limit for ALL text, not a reference one.
-- `normalizeMdast` canonicalizes representational degrees of freedom markdown text cannot preserve
-  (null vs. absent optional fields, empty vs. absent fence `meta`, adjacent merged text nodes,
-  inferred `list.ordered`/`.spread`/`listItem.checked`) — it must run BEFORE any round-trip
-  equality check, and its own idempotence/non-loss properties are tested ahead of the round-trip
-  property so an over-eager normalizer can't mask real data loss.
+- A markdown body's `[[wikiLink]]`/`![[embed]]` syntax stays plain text in the core's parse; the
+  core's `resolve_references` turns it into typed nodes with an alias table, and the reference
+  tests that need that tree read it from the core's `oracle-surface` export
+  (`apps/web/src/test-utils/markdown-model.ts`, the `web-rust` project). `scan.ts` is the one
+  TypeScript reader of the grammar left, because the shared packages scan synchronously;
+  `references/oracle/scan-recorded-oracle.test.ts` holds it equal to its recording, which the Rust
+  scanner replays.
 
 ## Tests
 
 - Vitest project: `codec-node` runs every OKF and JSON Canvas suite on the Rust core its setup file
-  installs (it needs the artifact). `parse.test.ts` holds the core and the viewer's TypeScript
-  reader to the same assertions, and `oracle/json-canvas-recorded-oracle.test.ts` replays the
-  frozen recording (taken from the TypeScript codec before its writer was deleted) against the
-  core, whose declines are held to the inputs that earn them (`test-utils/json-canvas-oracle/earned.ts`),
-  and against the viewer reader, which declines nothing.
-- Round-trip properties: OKF (up to canonical key order), extended JSON Canvas (lossless), and
-  markdown body (modulo `normalizeMdast`, over a syntax subset that excludes constructs with
-  inherent CommonMark/GFM encoding ambiguities — adjacent same-delimiter inline spans, emphasis/
-  strikethrough flanking-rule interactions, reference-style links/definitions, and non-HTML-shaped
-  `html` node values, a line ending at a block's first or last text — the block boundary itself,
-  which the writer emits raw where it encodes a boundary space as `&#x20;` — a blank line inside a
-  text value, or inside an image's `alt` or a link's/image's `title`, which the writer
-  emits raw (a paragraph break; the `alt` half found by seed 1557987087), a line ending inside a code span or inline math (CommonMark reads
-  it as a space and the writer writes one whenever the next character could open a block; in an
-  ATX-only heading it splits the heading), and a destination starting with `<` (the writer leaves
-  it raw where the parser reads a pointy-bracket destination) — the last two pinned by
-  `markdown-writer-limits-round-trip.test.ts`; each exclusion is commented at its filter). The
-  text those properties draw is dense on purpose — words with spaces, markdown punctuation, line
-  endings, characters outside ASCII (model's `markdownTextArbitrary`) — and the property held at
-  1500 runs once the two newline exclusions were in; before the densification no text value
-  carried a line ending at all.
-- Every fast-check counterexample this package's own round-trip property found was pinned as an
-  example test in `markdown/normalize.test.ts` before the corresponding `normalizeMdast` fix landed.
+  installs (it needs the artifact). `parse.test.ts` holds the core's failure classes, and
+  `oracle/json-canvas-recorded-oracle.test.ts` replays the frozen recording (taken from the
+  TypeScript codec before its writer was deleted) against the core, whose declines are held to
+  the inputs that earn them (`test-utils/json-canvas-oracle/earned.ts`).
+- Round-trip properties: OKF (up to canonical key order) and extended JSON Canvas (lossless).
 
 ## Common mistakes (append as review finds them)
 
 - Adding a hand-written interface next to a Zod schema instead of `z.infer`.
-- Treating a markdown round-trip mismatch as a normalizeMdast bug before checking whether it is
-  actually an inherent CommonMark/GFM encoding ambiguity (adjacent delimiters, flanking rules) —
-  fix the property's arbitrary (exclude + comment the class), not the normalizer, in that case.

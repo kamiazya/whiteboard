@@ -1,5 +1,5 @@
 //! The line jumps' broad phase, `place` and `SegmentGrid` in canvas-render's
-//! `layout/edges/edge-jumps.ts`: a hierarchy of uniform grids, each straight
+//! deleted TypeScript line jumps: a hierarchy of uniform grids, each straight
 //! run filed at the level whose cell holds its extent, so it touches a
 //! handful of cells whatever its length and wherever on the number line it
 //! sits. Two runs that meet share a cell at the coarser of their two levels: a
@@ -260,7 +260,10 @@ impl SegmentGrid {
         if self.work > MAX_GRID_WORK_PER_SCENE {
             return None;
         }
-        found.sort_by(usize::cmp);
+        // The ascending order any sort gives indices, through the stable sort a
+        // `BTreeSet<usize>` already links, so no second copy is instantiated.
+        #[expect(clippy::stable_sort_primitive, reason = "shares the linked sort over usize")]
+        found.sort();
         found.dedup();
         Some(found)
     }

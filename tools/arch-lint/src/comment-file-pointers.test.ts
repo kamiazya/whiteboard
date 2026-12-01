@@ -146,8 +146,6 @@ const DELIBERATE: Record<string, string> = {
   // The `.claude/**/*.md` half. Every one of these is a sentence whose
   // SUBJECT is the file's absence — a rule explaining why a surface went.
   // Correcting the name would make each say the opposite of what it says.
-  '.claude/rules/package-canvas-render.md#scene-transform.ts':
-    "mcp-server's FORMER file, named to say where `layout/translate-scene.ts` came from",
   '.claude/rules/package-canvas-render.md#spatial-scene-appearance.ts':
     'one of the three per-surface resolvers the theme layer deleted; the sentence is the list of what it replaced',
   '.claude/rules/package-canvas-render.md#viewer-appearance.ts': 'same list, canvas-viewer half',
@@ -404,9 +402,10 @@ describe('a repo-rooted path in AGENTS.md, a contributor doc, a rule or a skill 
   it('resolves a crate path, and a planned crate by its declared directory alone', () => {
     expect(resolvesExactly('crates/core/det/src/lib.rs', tracked)).toBe(true)
     expect(resolvesExactly('crates/architecture-map.json', tracked)).toBe(true)
-    expect(resolvesExactly('crates/core/search', tracked)).toBe(true)
-    expect(resolvesExactly('crates/core/search/', tracked)).toBe(true)
-    expect(resolvesExactly('crates/core/search/src/lib.rs', tracked)).toBe(false)
+    expect(resolvesExactly('crates/adapters/http', tracked)).toBe(true)
+    expect(resolvesExactly('crates/adapters/http/', tracked)).toBe(true)
+    expect(resolvesExactly('crates/adapters/http/src/lib.rs', tracked)).toBe(false)
+    expect(resolvesExactly('crates/ops/ops/src/lib.rs', tracked)).toBe(true)
     expect(resolvesExactly('crates/core/no-such-crate', tracked)).toBe(false)
   })
 

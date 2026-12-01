@@ -1,21 +1,24 @@
 //! The text node: its chrome and its markdown body, laid out at the node's
 //! content width, cut to its box, and kept in the content cache.
 
+use std::cell::Cell;
+
 use whiteboard_model::spatial::SpatialNode;
 use whiteboard_scene::SceneNode;
 
 use super::{ComposeOptions, Degradation};
+use crate::comments::passage::passage_highlights;
 use crate::node_box::{
     NodeBoxOptions, chrome_shape, chrome_with_fit, content_width, fit_scene_in_node, label_run,
     place_in_node,
 };
-use crate::node_content::node_text;
 use crate::scene_digest::json::{number, quote};
 use crate::theme::asset::markdown_theme;
 use crate::theme::markdown::MarkdownTheme;
 use crate::typeset::{
     FittedBlocks, SyntaxFills, TypesetOptions, first_line_of_blocks, typeset_mdast_blocks,
 };
+use whiteboard_model::node_content::node_text;
 
 /// What a body is typeset with besides its width (`mdastOptionsFor`): the
 /// markdown theme the active theme's palette colours, and the family and fill
@@ -60,12 +63,12 @@ impl MdastStyle {
             font_family: &self.font_family,
             theme: &self.theme,
             text_fill: self.text_fill.as_deref(),
-            seams: compose.body.inline,
-            highlight: compose.body.highlight,
+            seams: compose.layout.body.inline,
+            highlight: compose.layout.body.highlight,
             syntax: self.syntax.as_ref(),
-            math: compose.body.math,
-            diagram: compose.body.diagram,
-            embeds: compose.body.embeds,
+            math: compose.layout.body.math,
+            diagram: compose.layout.body.diagram,
+            embeds: compose.layout.body.embeds,
             canvas_layout: Some(compose),
             budget: Some(compose.budget),
             embed_path: compose.embed_path,
@@ -83,7 +86,10 @@ fn push_nullable(key: &mut String, value: Option<&str>) {
 /// The content cache's key: `JSON.stringify` of everything a body's layout
 /// depends on but its position, since the value is origin-relative. The
 /// silhouette is part of it (a shaped node lays out against its inscribed box),
-/// and so are the label family and the theme's id.
+/// and so are the label family, the theme's id and the embed path; and, for a
+/// layout given a fragment table, a `"fragments"` marker, since a body drawn
+/// without one shows a fallback the table may now replace. Only then, so every
+/// other key is the one canvas-render's `contentCacheKey` builds.
 fn cache_key(node: &SpatialNode, text: &str, options: &ComposeOptions<'_>) -> String {
     let nb = &options.node_box;
     let mut key = String::from("[");
@@ -98,6 +104,19 @@ fn cache_key(node: &SpatialNode, text: &str, options: &ComposeOptions<'_>) -> St
     push_nullable(&mut key, nb.appearance.resolve_label().font_family.as_deref());
     key.push(',');
     push_nullable(&mut key, options.theme_id);
+    // The documents laid out around this one: a body's embed is a cycle on one
+    // path and drawn on another, and past the depth cap at one depth only.
+    key.push_str(",[");
+    for (at, entered) in options.embed_path.iter().enumerate() {
+        if at > 0 {
+            key.push(',');
+        }
+        quote(&mut key, entered);
+    }
+    key.push(']');
+    if options.layout.fragment_table_reads.is_some() {
+        key.push_str(",\"fragments\"");
+    }
     key.push(']');
     key
 }
@@ -113,8 +132,11 @@ fn fit_text_body(
 }
 
 /// The body laid out and fitted, or its text as one line when it does not
-/// parse. A body this render's budget refused something for is not cached: it
-/// is degraded only because THIS render ran out.
+/// parse. Only a body that left the render's account untouched is cached: one
+/// refused something is degraded only because THIS render ran out, and one that
+/// drew an embed or coloured a fence spent from the account, a charge a hit
+/// would skip. Nor is one that asked a renderer beside a fragment table, which
+/// its key does not carry.
 fn lay_out_body(
     node: &SpatialNode,
     text: &str,
@@ -123,17 +145,22 @@ fn lay_out_body(
     options: &ComposeOptions<'_>,
 ) -> FittedBlocks {
     let nb = &options.node_box;
-    let refused_before = options.budget.refused();
-    let Ok(root) = options.host.parse_body(text) else {
-        options.host.degrade(Degradation::BodyParseFailed { node_id: node.id.clone() });
+    let reads = || options.layout.fragment_table_reads.map(Cell::get);
+    let account = || {
+        let budget = options.budget;
+        (budget.layouts_remaining(), budget.tokenizer_remaining(), budget.refused(), reads())
+    };
+    let before = account();
+    let Ok(root) = options.layout.host.parse_body(text) else {
+        options.layout.host.degrade(Degradation::BodyParseFailed { node_id: node.id.clone() });
         let line = SceneNode::TextRun(Box::new(label_run(text, nb, max_width)));
         return fit_text_body(&[line], node, nb);
     };
     let style = mdast_style_for(nb);
     let laid = typeset_mdast_blocks(&root, &style.options(max_width, options));
     let body = fit_text_body(&laid.nodes, node, nb);
-    if let (Some(cache), Some(key)) = (options.content_cache, key)
-        && options.budget.refused() == refused_before
+    if let (Some(cache), Some(key)) = (options.layout.content_cache, key)
+        && account() == before
     {
         cache.set(key, &body);
     }
@@ -145,18 +172,20 @@ pub(super) fn compose_text_node(
     options: &ComposeOptions<'_>,
 ) -> Vec<SceneNode> {
     let nb = &options.node_box;
-    if options.host.body_suppressed(&node.id) {
+    if options.layout.suppressed.contains(&node.id) {
         return vec![SceneNode::Shape(Box::new(chrome_shape(node, nb)))];
     }
     let text = node_text(node).unwrap_or_default();
     let max_width = content_width(node, nb);
-    let key = options.content_cache.map(|_| cache_key(node, text, options));
-    let cached = options.content_cache.zip(key.as_deref()).and_then(|(cache, key)| cache.get(key));
+    let key = options.layout.content_cache.map(|_| cache_key(node, text, options));
+    let cached =
+        options.layout.content_cache.zip(key.as_deref()).and_then(|(cache, key)| cache.get(key));
     let body =
         cached.unwrap_or_else(|| lay_out_body(node, text, max_width, key.as_deref(), options));
     // Behind the runs and in the same origin-relative space, so placing the
     // body carries them into the node with it.
-    let mut content = options.host.passage_highlights(node, text, &body);
+    let mut content =
+        if options.annotated { passage_highlights(node, text, &body, options) } else { Vec::new() };
     let chrome = chrome_with_fit(node, nb, body.truncated, body.overflows);
     content.extend(body.nodes);
     let mut drawn = vec![SceneNode::Shape(Box::new(chrome))];

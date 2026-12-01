@@ -1,17 +1,44 @@
-import { type ReferenceSeams, referenceSeams } from '@kamiazya/whiteboard-canvas-render'
+import {
+  type FragmentAsk,
+  fragmentAskKey,
+  type ReferenceSeams,
+  type RenderedSvgFragment,
+  referenceSeamsFromWire,
+  referenceWire,
+} from '@kamiazya/whiteboard-canvas-render'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { StrictMode } from 'react'
 import { describe, expect, it, vi } from 'vitest'
-import type { FragmentLoaders, FragmentSeams } from '../lib/fragment-requests.js'
+import type { FragmentLoaders, FragmentTable } from '../lib/fragment-requests.js'
 import { layoutMarkdownOutline } from '../lib/render-preview.js'
 import { fakeMeasure } from '../test-utils/fake-measure.js'
 import { useMarkdownFragments } from './use-markdown-fragments.js'
 
+/** A reference bundle rebuilt from a wire, as every root builds one: the core carries a wire. */
+const wired = (...args: Parameters<typeof referenceWire>) =>
+  referenceSeamsFromWire(referenceWire(...args))
+
 const LAYOUT = { measure: fakeMeasure, maxWidth: 480 }
 
+/** What a layout would be answered for one source, read off the table without asking. */
+interface FragmentProbe {
+  readonly renderMath: (value: string) => RenderedSvgFragment | undefined
+  readonly renderDiagram: (lang: string, value: string) => RenderedSvgFragment | undefined
+}
+
+function probe(table: FragmentTable): FragmentProbe {
+  const answer = (ask: FragmentAsk) =>
+    table.fragments.find(([key]) => key === fragmentAskKey(ask))?.[1]
+  return {
+    renderMath: (value) => answer({ kind: 'math', value }),
+    renderDiagram: (lang, value) => answer({ kind: 'diagram', lang, value }),
+  }
+}
+
 /**
- * The hook as the preview uses it: the seams are handed to a layout of
- * `body` on every render, and that layout is what asks for the sources.
+ * The hook as the preview uses it: the table is handed to a layout of
+ * `body` on every render, and that layout is what asks for the sources. The
+ * probe reads the same table and asks for nothing, so only the layout asks.
  */
 function useLaidOutFragments({
   body,
@@ -21,10 +48,14 @@ function useLaidOutFragments({
   body: string
   loaders: FragmentLoaders
   references?: ReferenceSeams
-}): FragmentSeams {
-  const { seams } = useMarkdownFragments(loaders)
-  layoutMarkdownOutline(body, { ...LAYOUT, ...(references ? { references } : {}), ...seams })
-  return seams
+}): FragmentProbe {
+  const { table } = useMarkdownFragments(loaders)
+  layoutMarkdownOutline(body, {
+    ...LAYOUT,
+    ...(references ? { references } : {}),
+    fragments: table,
+  })
+  return probe(table)
 }
 const TARGET_ID = '01ARZ3NDEKTSV4RRFFQ69G5FAV'
 
@@ -45,7 +76,7 @@ describe('useMarkdownFragments', () => {
   it('resolves a math block through the async loader and serves it synchronously', async () => {
     const l = loaders()
     const { result } = renderHook(() => useLaidOutFragments({ body: MATH_BODY, loaders: l }))
-    // Before the first render lands, the sync seam misses (layout keeps its
+    // Before the first render lands, the table misses (layout keeps its
     // placeholder fallback).
     expect(result.current.renderMath('x^2')).toBeUndefined()
     await waitFor(() =>
@@ -155,7 +186,7 @@ describe('useMarkdownFragments', () => {
 
   it("renders an embedded note's math and diagram fence, as the layout asks for them", async () => {
     const l = loaders()
-    const references = referenceSeams(
+    const references = wired(
       new Map([
         [TARGET_ID, { name: 'Target', body: '$$\ny^2\n$$\n\n```mermaid\ngraph TD; C-->D\n```\n' }],
       ]),
@@ -188,7 +219,7 @@ describe('useMarkdownFragments', () => {
     expect(l.math).not.toHaveBeenCalledWith('y^2')
 
     rerender({
-      references: referenceSeams(new Map([[TARGET_ID, { name: 'T', body: '$$\ny^2\n$$\n' }]])),
+      references: wired(new Map([[TARGET_ID, { name: 'T', body: '$$\ny^2\n$$\n' }]])),
     })
     await waitFor(() => expect(result.current.renderMath('y^2')).toBeDefined())
     expect(l.math).toHaveBeenCalledWith('y^2')

@@ -7,9 +7,9 @@
  *
  * This is jsdom on purpose: the failure under test is the event wiring, not
  * browser layout, and a stub Worker is the only way to fire the event
- * deterministically. The real-eval-failure case (the
- * decode-named-character-reference alias) is covered by the parity browser
- * test; this covers what the EDITOR does if that class of failure ever ships.
+ * deterministically. The real-eval-failure case is covered by the parity
+ * browser test; this covers what the EDITOR does if that class of failure
+ * ever ships.
  */
 
 import { createFixedMeasure } from '@kamiazya/whiteboard-canvas-render/test-utils'
@@ -73,7 +73,7 @@ it('falls back to a synchronous layout when the worker module fails to evaluate'
     ({ canvas }: { canvas: SpatialCanvas }) => useWorkerScene(canvas, base, seams, undefined),
     { initialProps: { canvas: canvasWith('first-scene') } },
   )
-  expect(result.current.svg).toContain('first-scene')
+  expect(result.current.keyed.svg).toContain('first-scene')
 
   // The edit whose layout the (dead) worker is asked for.
   await act(async () => {
@@ -87,5 +87,5 @@ it('falls back to a synchronous layout when the worker module fails to evaluate'
     worker?.fire('error', new Event('error'))
   })
 
-  expect(result.current.svg).toContain('second-scene')
+  expect(result.current.keyed.svg).toContain('second-scene')
 })

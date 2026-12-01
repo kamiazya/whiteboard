@@ -5,7 +5,8 @@ import {
   ContentFactsCache,
 } from '@kamiazya/whiteboard-reference-graph'
 import { getBrowserWorkspaceId } from './browser-workspace-id.js'
-import { lazyContentRecord, projectDocumentContent } from './workspace-content.js'
+import { searchReady } from './search-core.js'
+import { lazyContentRecord, withHeldDocument } from './workspace-content.js'
 
 /**
  * The browser keeper's answer to "what links here": the reference graph the
@@ -32,13 +33,30 @@ export function browserBacklinksReader(index: DocumentIndex): (documentId: strin
   const cache = new ContentFactsCache({
     // The workspace is the browser's active one — the only one this keeper
     // holds open — so the port's workspace argument has nothing to select.
-    loadDocument: async (_workspaceId, documentId) =>
-      projectDocumentContent(await record(), documentId),
+    loadContent: async (_workspaceId, entry) =>
+      withHeldDocument(await record.open(), entry.documentId, (held) =>
+        held.contentWithTags(entry.kind),
+      ),
   })
-  return async (documentId) => {
-    record = lazyContentRecord()
-    const workspaceId = getBrowserWorkspaceId()
-    const entries = await index.listDocuments({ workspaceId })
-    return backlinksIn(entries, await cache.factsFor(workspaceId, entries), documentId)
+  const ask = async (documentId: string) => {
+    // Extraction and the excerpts are the search core's.
+    await searchReady()
+    const asked = lazyContentRecord()
+    record = asked
+    try {
+      const workspaceId = getBrowserWorkspaceId()
+      const entries = await index.listDocuments({ workspaceId })
+      return backlinksIn(entries, await cache.factsFor(workspaceId, entries), documentId)
+    } finally {
+      await asked.release()
+    }
+  }
+  // One ask at a time: `loadContent` reads `record`, so an ask that overlapped
+  // another could read through, or open, a record the other one gives back.
+  let queued: Promise<unknown> = Promise.resolve()
+  return (documentId) => {
+    const answer = queued.then(() => ask(documentId))
+    queued = answer.catch(() => undefined)
+    return answer
   }
 }
