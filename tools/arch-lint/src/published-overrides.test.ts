@@ -71,6 +71,14 @@ const LEDGER: Record<string, { verdict: Verdict; reason: string }> = {
     verdict: 'in-range',
     reason: '^2.2.1 admits 2.4.0',
   },
+  'cross-spawn@>=7.0.0 <7.1.2 <- @modelcontextprotocol/client ^7.0.5': {
+    verdict: 'in-range',
+    reason: '^7.0.5 admits 7.1.2',
+  },
+  'cross-spawn@>=7.0.0 <7.1.2 <- @modelcontextprotocol/sdk ^7.0.5': {
+    verdict: 'in-range',
+    reason: '^7.0.5 admits 7.1.2',
+  },
   'fast-uri@<3.1.9 <- ajv ^3.0.1': {
     verdict: 'in-range',
     reason: '^3.0.1 admits 3.1.9',

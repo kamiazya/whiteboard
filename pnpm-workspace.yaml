@@ -78,7 +78,12 @@ minimumReleaseAge: 10080
 # `minimum-release-age-exclude.test.ts` fails once that day arrives, because a
 # hole nobody closes is a hole in the supply-chain hardening above. Empty is
 # the healthy state: every locked version has aged past the window.
-minimumReleaseAgeExclude: []
+minimumReleaseAgeExclude:
+  # GHSA-ghv9-86vm-4v8m (critical) is cleared only by cross-spawn releases
+  # published 2026-11-28/29; 7.1.2 is the newest 7.x (7.1.1/7.1.2 harden the
+  # same batch-file escaping 7.1.0 fixed). Exact version, so no other release
+  # skips the window. prune on or after 2026-12-07
+  - cross-spawn@7.1.2
 minimumReleaseAgeIgnoreMissingTime: false
 minimumReleaseAgeStrict: true
 
@@ -139,6 +144,11 @@ overrides:
   # reaches us only as @modelcontextprotocol/ext-apps' peer (^1.29.0, which
   # 1.31 satisfies) — the widget's App bridge, which uses no OAuth client.
   "@modelcontextprotocol/sdk@>=1.12.0 <1.31.0": ^1.31.0
+  # GHSA-ghv9-86vm-4v8m (critical): command injection on Windows when
+  # spawning batch files, cleared at 7.1.0; 7.1.1/7.1.2 harden the same
+  # escaping. Reaches the published runtime via @modelcontextprotocol/client
+  # and @modelcontextprotocol/sdk, both ^7.0.5, which admits the fix.
+  "cross-spawn@>=7.0.0 <7.1.2": ^7.1.2
   # GHSA-c83g-rgw3-j3cx + GHSA-73wf-gq98-2v4g (high): cleared at 4.28.7
   # (dev path via babel <- stryker; the alert pair still shows in the tab).
   browserslist@<4.28.7: ^4.28.7
