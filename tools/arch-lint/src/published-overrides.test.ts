@@ -145,6 +145,10 @@ const LEDGER: Record<string, { verdict: Verdict; reason: string }> = {
     verdict: 'in-range',
     reason: '^6.14.0 admits 6.16.0',
   },
+  'ws@>=8.0.0 <8.23.0 <- @libsql/isomorphic-ws ^8.13.0': {
+    verdict: 'in-range',
+    reason: '^8.13.0 admits 8.23.0',
+  },
 }
 
 interface Manifest {
