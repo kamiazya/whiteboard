@@ -215,6 +215,11 @@ overrides:
   # into two store entries (see the catalog entry above). The SDK's own types
   # compile against the 24 declarations the workspace already uses.
   "@types/node@<24": ^24
+  # Dev-only advisories with a fix inside the parents' own ranges that the
+  # lockfile had not taken: undici 8 under jsdom (GHSA ranges < 8.12.2) and
+  # terser under vite and @rollup/plugin-terser (< 5.51.3).
+  undici@>=8.0.0 <8.12.2: ^8.12.2
+  terser@<5.51.3: ^5.51.3
 
 # Advisories acknowledged as not applicable to this codebase. Each entry needs a
 # reason and should be re-checked when the affected dependency is next touched.
