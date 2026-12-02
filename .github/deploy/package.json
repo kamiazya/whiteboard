@@ -3,6 +3,9 @@
   "private": true,
   "description": "The wrangler the Cloudflare Pages deploy jobs run, outside the pnpm workspace so a deploy job installs it from this lockfile alone, with --ignore-scripts, and never runs the workspace's dependency code beside the deploy token. tools/arch-lint/src/workflow-credentials.test.ts holds the pin and the jobs to it.",
   "dependencies": {
-    "wrangler": "4.123.0"
+    "wrangler": "4.168.0"
+  },
+  "overrides": {
+    "ws": "8.23.0"
   }
 }

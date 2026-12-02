@@ -210,6 +210,11 @@ overrides:
   # @hono/node-server share. Both manifests ask for ^4.13.7 themselves, so
   # nothing is pinned off the range the app is built against.
   hono@<4.13.7: ^4.13.7
+  # Type declarations only. wrangler reaches the Cloudflare API SDK, whose
+  # manifest asks for @types/node ^18, and a second @types/node splits vitest
+  # into two store entries (see the catalog entry above). The SDK's own types
+  # compile against the 24 declarations the workspace already uses.
+  "@types/node@<24": ^24
 
 # Advisories acknowledged as not applicable to this codebase. Each entry needs a
 # reason and should be re-checked when the affected dependency is next touched.
