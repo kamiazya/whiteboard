@@ -242,8 +242,8 @@
       "reason": "loro's dependency tree only (whiteboard-crdt), not shipped (built on native only or not at all): parking lot under parking_lot; thread parking over OS futexes; native only"
     },
     "pin-project-lite": {
-      "ceiling": 46,
-      "reason": "wasm test harness only (wasm-bindgen-test, a wasm32 dev-dependency of the core crates for QR-21 layer 3), never shipped: pin projection in futures-util and tokio"
+      "ceiling": 49,
+      "reason": "wasm test harness only (wasm-bindgen-test, a wasm32 dev-dependency of the core crates for QR-21 layer 3), never shipped: pin projection in futures-util and tokio. 0.2.19 (+3) adds an unsafe GeneratedDrop marker trait and its impls, the compile-time check that a Drop impl came from the macro; no new pointer operations"
     },
     "postcard": {
       "ceiling": 11,
