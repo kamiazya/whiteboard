@@ -17,7 +17,7 @@ describe('docs/ contract', () => {
   // output is parsed through the schema that command prints through, and the
   // version column is read against the same schemas.
   describe('self-host-with-docker.md output examples', () => {
-    const guide = readFileSync(join(DOCS_ROOT, 'how-to/self-host-with-docker.md'), 'utf8')
+    const guide = readFileSync(join(DOCS_ROOT, 'how-to-guides/self-host-with-docker.md'), 'utf8')
     const OUTPUTS = {
       backup: serverBackupResultSchema,
       restore: serverRestoreOutputSchema,

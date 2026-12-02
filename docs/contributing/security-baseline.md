@@ -113,7 +113,7 @@ auditor persona clean too.
 | OSPS-BR-03.01 | official channels are encrypted | met | GitHub, npm, GHCR and the hosted app are HTTPS only |
 | OSPS-BR-03.02 | distribution channels are authenticated | met | npm and GHCR over TLS, with provenance and signatures |
 | OSPS-BR-07.01 | secrets are kept out of version control | met, partly | `secretlint` blocks a staged secret at pre-commit (`lefthook.yml`). Fix: run it in CI too, since a hook can be skipped (an integrator item for `ci.yml`). Owner: enable GitHub secret scanning push protection |
-| OSPS-DO-01.01 | user guides for basic functionality | met | `docs/tutorials`, `docs/how-to` |
+| OSPS-DO-01.01 | user guides for basic functionality | met | `docs/tutorials`, `docs/how-to-guides` |
 | OSPS-DO-02.01 | a guide for reporting defects | met | `.github/ISSUE_TEMPLATE/bug_report.yml` |
 | OSPS-GV-02.01 | a public discussion mechanism | met | GitHub issues and pull requests |
 | OSPS-GV-03.01 | the contribution process is documented | met | `CONTRIBUTING.md` |

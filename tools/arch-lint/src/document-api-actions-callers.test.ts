@@ -35,7 +35,7 @@ const DOCUMENT_URL_BUILDERS: ReadonlySet<string> = new Set(['documentByIdApiUrl'
 const ACTIONS_FILE = 'packages/daemon-client/src/api-contracts/document-url.ts'
 
 const NO_CALLER_REASON_EXPORT =
-  'no first-party caller by decision (owner, 2026-11-06): kept as the socket-only scripting API, whose supported caller is curl over the daemon socket — docs/how-to/export-a-canvas-from-the-daemon.md'
+  'no first-party caller by decision (owner, 2026-11-06): kept as the socket-only scripting API, whose supported caller is curl over the daemon socket — docs/how-to-guides/export-a-canvas-from-the-daemon.md'
 
 /** Actions the daemon serves that nothing in the product calls, each with why. */
 const LEDGER: Readonly<Record<string, string>> = {

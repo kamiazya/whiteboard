@@ -323,7 +323,7 @@ describe('runServerBackup with the database outside the data directory', () => {
 /**
  * The guard must not depend on the invoking shell's environment.
  *
- * `docs/how-to/self-host-with-docker.md` tells the operator to stop the
+ * `docs/how-to-guides/self-host-with-docker.md` tells the operator to stop the
  * container and run this command HOST-side. `WHITEBOARD_DATABASE_URL` lives
  * in the container's --env-file, so the host shell does not have it: an
  * env-only check reads a clean environment, concludes the database is local,

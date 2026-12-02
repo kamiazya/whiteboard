@@ -32,8 +32,8 @@ describe('docs layout contract', () => {
     expect(existsSync(resolve(REPO_ROOT, 'docs/reference/configuration.md'))).toBe(true)
   })
 
-  it('docs/how-to/self-host-with-docker.md exists at the new path', () => {
-    expect(existsSync(resolve(REPO_ROOT, 'docs/how-to/self-host-with-docker.md'))).toBe(true)
+  it('docs/how-to-guides/self-host-with-docker.md exists at the new path', () => {
+    expect(existsSync(resolve(REPO_ROOT, 'docs/how-to-guides/self-host-with-docker.md'))).toBe(true)
   })
 
   it('docs/contributing/observability.md exists at the new path', () => {

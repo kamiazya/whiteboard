@@ -1,5 +1,5 @@
 // The `--json` stdout of the operator commands, one declaration each.
-// docs/how-to/self-host-with-docker.md advertises these for scripting, so a
+// docs/how-to-guides/self-host-with-docker.md advertises these for scripting, so a
 // script reads a versioned shape rather than whatever a handler happened to
 // build. Every output is one JSON line, parsed through its schema on the way
 // out: a field a handler forgets or adds is a crash in the command, not a
