@@ -67,6 +67,10 @@ const LEDGER: Record<string, { verdict: Verdict; reason: string }> = {
     verdict: 'outside-selector',
     reason: 'sdk-node pins 2.10.0, above the selector',
   },
+  '@types/node@<24 <- @types/ws *': {
+    verdict: 'in-range',
+    reason: '* admits 24, the one @types/node the workspace resolves',
+  },
   'body-parser@<2.4.0 <- express ^2.2.1': {
     verdict: 'in-range',
     reason: '^2.2.1 admits 2.4.0',
