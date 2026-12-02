@@ -74,7 +74,8 @@ const NOT_THIS_APPS_UI: Readonly<Record<string, string>> = {
   'docs/how-to-guides/self-host-with-docker.md::Backup': 'a bold lead-in to a section of prose',
   'docs/how-to-guides/self-host-with-docker.md::In the sign-in configuration':
     'a bold lead-in to a sentence about configuration, not a control',
-  'docs/how-to-guides/view-canvas-in-chat.md::Phase A': "the name of a stage of a feature's roadmap",
+  'docs/how-to-guides/view-canvas-in-chat.md::Phase A':
+    "the name of a stage of a feature's roadmap",
 }
 
 const found = candidates()

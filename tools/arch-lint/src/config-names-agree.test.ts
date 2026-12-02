@@ -101,7 +101,10 @@ export function registryReferences(commands: string): { repo: string; tag: strin
   }))
 }
 
-const DOCS = ['docs/how-to-guides/self-host-with-docker.md', 'docs/contributing/releasing.md'] as const
+const DOCS = [
+  'docs/how-to-guides/self-host-with-docker.md',
+  'docs/contributing/releasing.md',
+] as const
 
 const snippets = DOCS.map((path) => ({ path, commands: codeText(read(path)) }))
 

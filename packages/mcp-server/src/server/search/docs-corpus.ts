@@ -117,7 +117,11 @@ export interface DocsJudgedQuery {
  */
 export const DOCS_JUDGED_QUERIES: readonly DocsJudgedQuery[] = [
   // ---------------- lexical: the words are in the document ----------------
-  { query: 'pairing code', category: 'lexical', relevant: { 'how-to-guides/connect-to-local-daemon': 3 } },
+  {
+    query: 'pairing code',
+    category: 'lexical',
+    relevant: { 'how-to-guides/connect-to-local-daemon': 3 },
+  },
   {
     query: 'keyboard shortcuts',
     category: 'lexical',
