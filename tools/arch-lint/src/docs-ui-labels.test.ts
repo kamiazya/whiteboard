@@ -63,18 +63,18 @@ function candidates(): Candidate[] {
 
 /** Bold in these guides that is emphasis or somebody else's UI, not a control of this app. */
 const NOT_THIS_APPS_UI: Readonly<Record<string, string>> = {
-  'docs/how-to/connect-to-local-daemon.md::Developer mode':
+  'docs/how-to-guides/connect-to-local-daemon.md::Developer mode':
     "the browser's own extensions page, where the unpacked extension is loaded",
-  'docs/how-to/connect-to-local-daemon.md::Load unpacked':
+  'docs/how-to-guides/connect-to-local-daemon.md::Load unpacked':
     "the browser's own extensions page, where the unpacked extension is loaded",
-  'docs/how-to/choose-a-theme.md::Yomogi':
+  'docs/how-to-guides/choose-a-theme.md::Yomogi':
     'a font family from the downloadable catalogue, not a label of the app',
-  'docs/how-to/define-your-own-stencils.md::One library per workspace':
+  'docs/how-to-guides/define-your-own-stencils.md::One library per workspace':
     'a bold lead-in to a constraint, not a control',
-  'docs/how-to/self-host-with-docker.md::Backup': 'a bold lead-in to a section of prose',
-  'docs/how-to/self-host-with-docker.md::In the sign-in configuration':
+  'docs/how-to-guides/self-host-with-docker.md::Backup': 'a bold lead-in to a section of prose',
+  'docs/how-to-guides/self-host-with-docker.md::In the sign-in configuration':
     'a bold lead-in to a sentence about configuration, not a control',
-  'docs/how-to/view-canvas-in-chat.md::Phase A': "the name of a stage of a feature's roadmap",
+  'docs/how-to-guides/view-canvas-in-chat.md::Phase A': "the name of a stage of a feature's roadmap",
 }
 
 const found = candidates()

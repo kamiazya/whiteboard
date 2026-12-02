@@ -41,7 +41,7 @@ waits in **Trash (_n_)** just above the list, which names it, the folder it was
 in and when it went, with **Restore** beside each one. Use the
 toolbar to search everything or move a document to a new path; to put a
 document in a folder, use **Move to folder…** in its menu or drag it onto the
-folder ([organize into folders](../how-to/organize-into-folders.md)). **Back to
+folder ([organize into folders](../how-to-guides/organize-into-folders.md)). **Back to
 documents** returns you to the folder the document was in.
 
 **New** in that toolbar opens the same two choices — **Canvas** or **Markdown

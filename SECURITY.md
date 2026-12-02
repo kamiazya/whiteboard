@@ -48,7 +48,7 @@ These are what the automated gates enforce, not a statement of intent:
 
 ## What is in scope
 
-A report is in scope when it affects the latest published `@kamiazya/whiteboard-mcp`, the container image, or the hosted web app, in any of the three runtimes above, including self-hosted server mode ([Self-host with Docker](docs/how-to/self-host-with-docker.md)).
+A report is in scope when it affects the latest published `@kamiazya/whiteboard-mcp`, the container image, or the hosted web app, in any of the three runtimes above, including self-hosted server mode ([Self-host with Docker](docs/how-to-guides/self-host-with-docker.md)).
 
 ## What is **not** in scope
 

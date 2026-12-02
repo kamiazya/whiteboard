@@ -9,7 +9,7 @@ import { signInConfigSchema } from './security/sign-in-config.js'
 // where the operator's own value goes, so each is filled in before parsing:
 // what is checked is the SHAPE the page teaches, and a copy that still holds
 // its placeholder is refused by name in sign-in-config.test.ts.
-const GUIDE = readFileSync(join(repoRoot(), 'docs/how-to/self-host-with-docker.md'), 'utf8')
+const GUIDE = readFileSync(join(repoRoot(), 'docs/how-to-guides/self-host-with-docker.md'), 'utf8')
 
 /** Every yaml fence, dedented by the indentation of its opening line (list-item fences are indented). */
 function yamlFences(markdown: string): unknown[] {

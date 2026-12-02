@@ -34,7 +34,7 @@ function shapeKinds(): string[] {
   return contract.$defs.VisualShapeKind.enum
 }
 
-const page = read('docs/how-to/define-your-own-stencils.md')
+const page = read('docs/how-to-guides/define-your-own-stencils.md')
 const bundled = bundledSilhouettes()
 
 describe('define-your-own-stencils.md against the bundled stencils', () => {

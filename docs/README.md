@@ -11,8 +11,8 @@ when you're ready. Pick where you are:
 | I want to… | Start with |
 |---|---|
 | **Just try it in my browser** — no install, no account; my data stays in my browser | [Getting started →](tutorials/getting-started.md) <sub>(run from a checkout · kept in your browser)</sub> |
-| **Draw with my AI agent** (Claude Code, Codex, Gemini) | [Connect to the local daemon →](how-to/connect-to-local-daemon.md) <sub>(Local daemon + MCP)</sub> |
-| **Self-host for my team** | [Self-host with Docker →](how-to/self-host-with-docker.md) <sub>(Server mode)</sub> |
+| **Draw with my AI agent** (Claude Code, Codex, Gemini) | [Connect to the local daemon →](how-to-guides/connect-to-local-daemon.md) <sub>(Local daemon + MCP)</sub> |
+| **Self-host for my team** | [Self-host with Docker →](how-to-guides/self-host-with-docker.md) <sub>(Server mode)</sub> |
 
 <sub>The browser door runs from a checkout for now: a canonical hosted URL is still to be
 chosen, and live preview origins are intentionally blocked.</sub>
@@ -23,7 +23,7 @@ This documentation follows the [Diátaxis](https://diataxis.fr/) framework:
 
 - **[Tutorials](tutorials/)** — learning-oriented. Start here if you are new and want a guided
   "follow along and it works" path.
-- **[How-to guides](how-to/)** — goal-oriented. Steps to accomplish a specific task.
+- **[How-to guides](how-to-guides/)** — goal-oriented. Steps to accomplish a specific task.
 - **[Reference](reference/)** — information-oriented. Configuration, formats, and contracts,
   stated precisely.
 - **[Explanation](explanation/)** — understanding-oriented. How the runtimes fit together and

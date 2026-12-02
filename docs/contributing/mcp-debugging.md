@@ -174,7 +174,7 @@ points at (credentials removed), never an assumed `~/.whiteboard`.
   Canvas** for a canvas); start this release on a fresh data directory (an
   empty `WHITEBOARD_DATA_DIR`, or the old one moved aside); then bring the
   files in with **New → Import file…**
-  ([export and import a document](../how-to/export-and-import-a-document.md)).
+  ([export and import a document](../how-to-guides/export-and-import-a-document.md)).
   Versions, comments and uploaded images do not travel in those files. With
   nothing to keep, move the data directory aside and restart. A backup taken
   by the earlier release (`whiteboard server backup`) restores the old
