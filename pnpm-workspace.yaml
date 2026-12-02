@@ -40,8 +40,8 @@ catalog:
   # plugin has a `tsgo` generator that reads TypeScript 7 directly.
   typescript: "^7.0.2"
   vite: "^8.2.4"
-  vitest: "^5.0.0"
-  "@vitest/browser-playwright": "^5.0.0"
+  vitest: "^5.1.1"
+  "@vitest/browser-playwright": "^5.1.1"
   # Exact pin, shared by four workspaces: the browser binary a Playwright
   # release drives is tied to its version, so two versions would run the
   # browser projects against different Chromium builds.
@@ -56,10 +56,10 @@ catalog:
   # run from inside a package then loads a different vitest than the one
   # `@fast-check/vitest` bound to. One range here keeps it one entry.
   "@types/node": "^24"
-  "@vitest/coverage-v8": "^5.0.0"
+  "@vitest/coverage-v8": "^5.1.1"
   # the html reporter and `vitest --ui`; the only surfaces that persist a
   # browser traceView replay (measured: the flag alone writes nothing).
-  "@vitest/ui": "^5.0.0"
+  "@vitest/ui": "^5.1.1"
   # mcp-server's first InversifyJS composition root (DI wiring only, no
   # decorators/reflect-metadata) — pinned old enough to clear minimumReleaseAge.
   inversify: "^8.2.3"
