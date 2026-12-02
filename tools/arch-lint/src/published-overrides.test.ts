@@ -83,7 +83,7 @@ const LEDGER: Record<string, { verdict: Verdict; reason: string }> = {
     verdict: 'in-range',
     reason: '^3.0.1 admits 3.1.9',
   },
-  'hono@<4.13.7 <- @hono/node-server ^4': {
+  'hono@<4.13.7 <- @hono/node-server ^4 || ^5.0.0-0': {
     verdict: 'in-range',
     reason: "a peer, satisfied by the daemon's own ^4.13.7",
   },
