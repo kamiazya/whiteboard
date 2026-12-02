@@ -96,6 +96,6 @@
     "vite-plugin-svgr": "^5.2.0",
     "vite-plugin-wasm": "^3",
     "vitest": "catalog:",
-    "wrangler": "^4.123.0"
+    "wrangler": "^4.168.0"
   }
 }
