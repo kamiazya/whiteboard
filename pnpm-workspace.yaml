@@ -121,7 +121,7 @@ overrides:
   # certificate as authorized, cleared at 1.14.5. Reached only through the
   # OTLP gRPC exporters under @opentelemetry/sdk-node.
   "@grpc/grpc-js@<1.14.5": ^1.14.5
-  shell-quote@<1.9.0: ^1.9.0
+  shell-quote@<1.11.0: ^1.11.0
   # Not a CVE bump like the rest — a DEDUPE. @libsql/kysely-libsql@0.4.1 is the
   # latest and still asks for @libsql/client@^0.8.0, which drags libsql@0.3.19
   # and its native bindings alongside the 0.17.3 the manifest declares. The
@@ -220,6 +220,16 @@ overrides:
   # terser under vite and @rollup/plugin-terser (< 5.51.3).
   undici@>=8.0.0 <8.12.2: ^8.12.2
   terser@<5.51.3: ^5.51.3
+  # Same, with the fix inside each package's own major version (shell-quote,
+  # critical below 1.11.0 under concurrently, is the older entry above, raised
+  # from 1.9.0): source-map-js under
+  # @tailwindcss/node (< 1.2.2), ws under miniflare, which pins 8.21.0
+  # (< 8.23.0), smol-toml under knip (<= 1.8.0) and serialize-javascript under
+  # @rollup/plugin-terser (< 7.1.3).
+  source-map-js@<1.2.2: ^1.2.2
+  ws@>=8.0.0 <8.23.0: ^8.23.0
+  smol-toml@<1.9.0: ^1.9.0
+  serialize-javascript@<7.1.3: ^7.1.3
 
 # Advisories acknowledged as not applicable to this codebase. Each entry needs a
 # reason and should be re-checked when the affected dependency is next touched.
