@@ -22,7 +22,7 @@ import { describe, expect, it } from 'vitest'
 import { REPO_ROOT } from './scan-roots.js'
 import { isTestPath, walkSourceFiles } from './source-scan.js'
 
-const GUIDE_DIRS = ['docs/how-to', 'docs/tutorials'] as const
+const GUIDE_DIRS = ['docs/how-to-guides', 'docs/tutorials'] as const
 
 function markdownFiles(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
