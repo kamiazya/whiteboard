@@ -71,17 +71,25 @@ const LEDGER: Record<string, { verdict: Verdict; reason: string }> = {
     verdict: 'in-range',
     reason: '^2.2.1 admits 2.4.0',
   },
+  'cross-spawn@>=7.0.0 <7.1.2 <- @modelcontextprotocol/client ^7.0.5': {
+    verdict: 'in-range',
+    reason: '^7.0.5 admits 7.1.2',
+  },
+  'cross-spawn@>=7.0.0 <7.1.2 <- @modelcontextprotocol/sdk ^7.0.5': {
+    verdict: 'in-range',
+    reason: '^7.0.5 admits 7.1.2',
+  },
   'fast-uri@<3.1.9 <- ajv ^3.0.1': {
     verdict: 'in-range',
     reason: '^3.0.1 admits 3.1.9',
   },
-  'hono@<4.13.7 <- @hono/node-server ^4': {
+  'hono@<4.13.7 <- @hono/node-server ^4 || ^5.0.0-0': {
     verdict: 'in-range',
     reason: "a peer, satisfied by the daemon's own ^4.13.7",
   },
-  'hono@<4.13.7 <- @kamiazya/whiteboard-mcp ^4.13.7': {
+  'hono@<4.13.7 <- @kamiazya/whiteboard-mcp ^4.13.16': {
     verdict: 'outside-selector',
-    reason: 'the published manifest asks for ^4.13.7 itself',
+    reason: 'the published manifest asks for ^4.13.16 itself',
   },
   'hono@<4.13.7 <- @modelcontextprotocol/sdk ^4.11.4': {
     verdict: 'in-range',

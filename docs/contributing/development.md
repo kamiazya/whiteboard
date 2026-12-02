@@ -45,7 +45,7 @@ pnpm install
 pnpm --filter @kamiazya/whiteboard-web exec playwright install --with-deps chromium
 ```
 
-This installs Playwright's own Chromium, which is what a local browser-mode run uses. **CI does not**: every browser job in `.github/workflows/ci.yml` sets `WHITEBOARD_CHROME_PATH=/usr/bin/google-chrome-stable`, so CI drives the runner's system Chrome. Local and CI therefore execute browser tests in *different* browser builds — worth remembering when a browser test disagrees between them, since the browser itself is one of the variables. Set `WHITEBOARD_CHROME_PATH` locally to match CI when you are chasing exactly that kind of divergence.
+This installs Playwright's own Chromium, which is what a local browser-mode run uses. **CI mostly does not**: the browser jobs in `.github/workflows/ci.yml` set `WHITEBOARD_CHROME_PATH=/usr/bin/google-chrome-stable`, so CI drives the runner's system Chrome. Two jobs are exceptions: `widget-smoke` runs on Playwright's headless shell while the runner's Chrome 158 crashes on sandboxed srcdoc iframes (the job's comment has the details), and `extension-smokes` runs `smoke:bridge` on Playwright's own Chromium because branded Chrome ignores `--load-extension`. Local and CI therefore execute browser tests in *different* browser builds — worth remembering when a browser test disagrees between them, since the browser itself is one of the variables. Set `WHITEBOARD_CHROME_PATH` locally to match CI when you are chasing exactly that kind of divergence, except for those two jobs: leave it unset there, since they run on Playwright's browsers.
 
 ## Recommended: develop against the dev daemon's `/mcp`
 
