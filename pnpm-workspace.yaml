@@ -222,10 +222,12 @@ overrides:
   terser@<5.51.3: ^5.51.3
   # Same, with the fix inside each package's own major version (shell-quote,
   # critical below 1.11.0 under concurrently, is the older entry above, raised
-  # from 1.9.0): source-map-js under
-  # @tailwindcss/node (< 1.2.2), ws under miniflare, which pins 8.21.0
-  # (< 8.23.0), smol-toml under knip (<= 1.8.0) and serialize-javascript under
-  # @rollup/plugin-terser (< 7.1.3).
+  # from 1.9.0): source-map-js under @tailwindcss/node (< 1.2.2), smol-toml
+  # under knip (<= 1.8.0), serialize-javascript under @rollup/plugin-terser
+  # (< 7.1.3), and ws (< 8.23.0) on two paths. The dev-only one is miniflare,
+  # which pins 8.21.0. The other is @kamiazya/whiteboard-mcp's runtime through
+  # @libsql/isomorphic-ws (^8.13.0): a workspace override is not published, so
+  # it does not reach a user's install there; that range already admits 8.23.0.
   source-map-js@<1.2.2: ^1.2.2
   ws@>=8.0.0 <8.23.0: ^8.23.0
   smol-toml@<1.9.0: ^1.9.0
