@@ -47,68 +47,11 @@ function namesShapedSurface(source: ts.SourceFile): boolean {
  * contract). Shrink-only.
  */
 const LORO_DIRECT: Readonly<Record<string, string>> = {
-  'apps/web/src/lib/browser-backend.ts': 'M5: browser keeper',
-  'apps/web/src/lib/browser-file-sweep.ts': 'M5: browser keeper',
-  'apps/web/src/lib/browser-files-source.ts': 'M5: browser keeper',
-  'apps/web/src/lib/browser-version-store.ts': 'M5: browser keeper',
-  'apps/web/src/lib/browser-versions-backend.ts': 'M5: browser keeper',
-  'apps/web/src/lib/browser-workspace-docs.ts': 'M5: browser keeper',
-  'apps/web/src/lib/carried-planes.ts': 'M5: browser keeper',
-  'apps/web/src/lib/command-writes.ts': 'M5: browser keeper',
-  'apps/web/src/lib/document-sync-session.ts': 'M6: editor session',
-  'apps/web/src/lib/loro-codemirror-sync.ts': 'M6: editor session',
-  'apps/web/src/lib/promote-workspace.ts': 'M5: browser keeper',
-  'apps/web/src/lib/replica-cache.ts': 'M4: replica',
-  'apps/web/src/lib/replica-images.ts': 'M4: replica',
-  'apps/web/src/lib/replica-push.ts': 'M4: replica',
-  'apps/web/src/lib/replica-record.ts': 'M4: replica',
-  'apps/web/src/lib/session-body-binding.ts': 'M6: editor session',
-  'apps/web/src/lib/sse-shared-worker.ts': 'M4: sse shared worker',
-  'apps/web/src/lib/unreadable-snapshot.ts': 'M5: browser keeper',
-  'apps/web/src/lib/workspace-content.ts': 'M5: browser keeper',
-  'apps/web/src/lib/workspace-record-ids.ts': 'M5: browser keeper',
-  'packages/mcp-server/src/server/routes/document/versions.ts': 'M8: daemon store',
-  'packages/mcp-server/src/server/routes/document/workspace-document.ts': 'M8: daemon store',
-  'packages/mcp-server/src/server/store/auto-checkpoint.ts': 'M8: daemon store',
-  'packages/mcp-server/src/server/store/doc-cache.ts': 'M8: daemon store',
   'packages/mcp-server/src/server/store/document-store.ts': 'M8: daemon store',
-  'packages/mcp-server/src/server/store/moved-paths.ts': 'M8: daemon store',
-  'packages/mcp-server/src/server/store/version-store.ts': 'M8: daemon store',
-  'packages/mcp-server/src/server/store/workspace-doc-cache.ts': 'M8: daemon store',
-  'packages/mcp-server/src/server/store/workspace-plane.ts': 'M8: daemon store',
-  'packages/mcp-server/src/server/store/workspace-tail.ts': 'M8: daemon store',
-  'packages/server-core/src/document-io.ts': 'M7: server-core',
-  'packages/server-core/src/operations/apply-workspace-document-update.ts': 'M7: server-core',
-  'packages/server-core/src/operations/promote-carried.ts': 'M7: server-core',
-  'packages/server-core/src/operations/promote-workspace.ts': 'M7: server-core',
-  'packages/server-core/src/operations/restore-version.ts': 'M7: server-core',
-  'packages/server-core/src/operations/sync-update-limit.ts': 'M7: server-core',
-  'packages/server-core/src/render/assert-spatial-document.ts': 'M7: server-core',
-  'packages/server-core/src/render/resolve-file-references.ts':
-    'C1: documentContent has no index-row kind fallback',
-  'packages/server-core/src/server-deps.ts': 'M7: server-core',
-  'packages/server-core/src/tools/body-edit.ts': 'M7: server-core',
-  'packages/server-core/src/tools/canvas-edit-session.ts': 'M7: server-core',
-  'packages/server-core/src/tools/canvas-edit.ts': 'M7: server-core',
-  'packages/server-core/src/tools/canvas-propose.ts': 'M7: server-core',
-  'packages/server-core/src/tools/canvas-render-svg.ts': 'M7: server-core',
-  'packages/server-core/src/tools/document-crud.ts': 'M7: server-core',
-  'packages/server-core/src/tools/document-set.ts': 'M7: server-core',
-  'packages/server-core/src/tools/facet-set.ts': 'M7: server-core',
-  'packages/server-core/src/tools/thread-edit.ts': 'M7: server-core',
-  'packages/workspace-index/src/document-store-workspace-docs.ts': 'M8: workspace-index storage',
-  'packages/workspace-index/src/loro-workspace-document-index.ts': 'M8: workspace-index storage',
-  'packages/workspace-index/src/restore-judgement.ts': 'C1: needs an importWorkspaceSubtree writer',
-  'packages/workspace-index/src/workspace-docs.ts': 'M8: workspace-index storage',
 }
 
 /** Shipped files outside loro-adapter that hold a LoroDoc without importing `loro-crdt`. Shrink-only. */
-const LORO_SHAPED: Readonly<Record<string, string>> = {
-  'apps/web/src/lib/apply-adopted-passages.ts': 'M5: browser keeper',
-  'apps/web/src/lib/browser-import-content.ts': 'M5: browser keeper',
-  'apps/web/src/lib/browser-linkify.ts': 'M5: browser keeper',
-  'apps/web/src/lib/browser-tag-library-write.ts': 'M5: browser keeper',
-}
+const LORO_SHAPED: Readonly<Record<string, string>> = {}
 
 const SCANNED = /^(?:apps|packages)\/[^/]+\/src\//
 const ADAPTER = 'packages/loro-adapter/src/'

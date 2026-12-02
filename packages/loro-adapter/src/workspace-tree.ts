@@ -29,10 +29,9 @@ import {
 } from '@kamiazya/whiteboard-model'
 import {
   LoroDoc,
-  LoroList,
-  LoroMap,
+  type LoroMap,
   LoroMovableList,
-  LoroText,
+  type LoroText,
   type LoroTreeNode,
   type TreeID,
 } from 'loro-crdt'
@@ -47,12 +46,14 @@ import {
   freshNodeRoots,
   holdsDeclaredContent,
   nodeRoots,
+  peekNodeContainer,
   projectedKind,
   rootFitsNode,
   syncRootContainer,
 } from './content-sync.js'
 import { CONTENT_CONTAINER_KEYS } from './loro-bridge.js'
 import { openMergeableMovableList } from './mergeable-containers.js'
+import { peekRootMap } from './root-peek.js'
 
 /** The one root container a workspace document has. */
 export const WORKSPACE_TREE_KEY = 'tree'
@@ -383,7 +384,7 @@ function workspaceMetaMap(doc: LoroDoc): LoroMap {
 }
 
 export function readWorkspaceMeta(doc: LoroDoc): WorkspaceMeta {
-  const raw = workspaceMetaMap(doc).get('lastCompactedAt')
+  const raw = peekRootMap(doc, WORKSPACE_META_KEY)?.get('lastCompactedAt')
   const parsed = workspaceMetaSchema.safeParse(raw === undefined ? {} : { lastCompactedAt: raw })
   return parsed.success ? parsed.data : {}
 }
@@ -400,7 +401,7 @@ export function setWorkspaceLastCompactedAt(doc: LoroDoc, at: number): void {
  * writing anything.
  */
 export function readPinnedDocumentIds(doc: LoroDoc): string[] {
-  const existing = workspaceMetaMap(doc).get(PINNED_KEY)
+  const existing = peekRootMap(doc, WORKSPACE_META_KEY)?.get(PINNED_KEY)
   if (!(existing instanceof LoroMovableList)) return []
   return existing.toArray().filter((v): v is string => typeof v === 'string')
 }
@@ -518,6 +519,22 @@ export function resolveWorkspaceDocument(
     }
   }
   return null
+}
+
+/**
+ * The entry of a document node, its path read off the nodes above it; `null`
+ * when the node, or one above it, is not one a listing would show.
+ */
+export function entryOfDocumentNode(node: LoroTreeNode): WorkspaceDocumentEntry | null {
+  const read = readMeta(node)
+  if (read === null || read.type !== 'document') return null
+  const segments = [read.meta.segment]
+  for (let up = node.parent(); up !== undefined; up = up.parent()) {
+    const above = readMeta(up)
+    if (above === null) return null
+    segments.unshift(above.type === 'document' ? above.meta.segment : above.segment)
+  }
+  return entryOf(node, read, segments.join('/'))
 }
 
 export function resolveWorkspaceDocumentById(
@@ -980,8 +997,13 @@ export function deleteWorkspaceNodeAtPath(doc: LoroDoc, path: string): boolean {
  * (segment, kind, name, documentId) are tree bookkeeping and stay behind —
  * only containers are content.
  */
-export function projectWorkspaceDocument(doc: LoroDoc, id: string, omit = new Set<string>()) {
-  const node = nodeById(doc, id)
+export function projectWorkspaceDocument(
+  doc: LoroDoc,
+  id: string,
+  omit = new Set<string>(),
+  locate: (doc: LoroDoc, documentId: string) => LoroTreeNode | null = nodeById,
+) {
+  const node = locate(doc, id)
   if (node === null) return null
   const out = new LoroDoc()
   for (const key of node.data.keys()) {
@@ -1032,8 +1054,12 @@ export function reconcileDocContent(target: LoroDoc, past: LoroDoc): void {
  * everything the first one put there. Measured — `setContainer` on an
  * occupied key leaves `{}`.
  */
-export function documentContainers(doc: LoroDoc, documentId: string): DocumentContainers {
-  const node = nodeById(doc, documentId)
+export function documentContainers(
+  doc: LoroDoc,
+  documentId: string,
+  locate: (doc: LoroDoc, documentId: string) => LoroTreeNode | null = nodeById,
+): DocumentContainers {
+  const node = locate(doc, documentId)
   if (node === null) throw new Error(`No document "${documentId}" in this workspace`)
   const id: TreeID = node.id
   // Resolved per call rather than captured, so a handle stays valid across a
@@ -1047,23 +1073,14 @@ export function documentContainers(doc: LoroDoc, documentId: string): DocumentCo
   return {
     getMap: (key) => nodeRoots(live().data).map(key),
     getText: (key) => nodeRoots(live().data).text(key),
-    peekMap: (key) => {
-      const held = live().data.get(key)
-      return held instanceof LoroMap ? held : undefined
-    },
-    peekList: (key) => {
-      const held = live().data.get(key)
-      return held instanceof LoroMovableList || held instanceof LoroList ? held : undefined
-    },
+    peekMap: (key) => peekNodeContainer<LoroMap>(live().data, key, 'map'),
+    peekList: (key) => peekNodeContainer<LoroMovableList>(live().data, key, 'list'),
     // A text root is pre-attached on creation, so this answers `undefined`
     // only for a node an older writer left without one — exactly the note
     // whose body still sits in a canvas text node, which the retired-shape
     // probe reads. `getText` there would open the container: a write, which
     // clears redo (measured: 433 -> 438 bytes, canRedo true -> false).
-    peekText: (key) => {
-      const held = live().data.get(key)
-      return held instanceof LoroText ? held : undefined
-    },
+    peekText: (key) => peekNodeContainer<LoroText>(live().data, key, 'text'),
     commit: () => doc.commit(),
   }
 }

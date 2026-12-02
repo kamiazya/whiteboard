@@ -7,32 +7,22 @@ import {
   sandwichedAutoVersionIds,
 } from '@kamiazya/whiteboard-history'
 import {
-  countSpatialNodes,
-  projectWorkspaceDocument,
-  resolveWorkspaceDocument,
+  type RecordSession,
+  type RecordView,
+  sharedCrdtEngine,
 } from '@kamiazya/whiteboard-loro-adapter'
 import { DocumentNotFoundError } from '@kamiazya/whiteboard-ports'
-import { DocumentStoreWorkspaceDocs } from '@kamiazya/whiteboard-workspace-index'
-import type { Insertable } from 'kysely'
 import { sql } from 'kysely'
-import {
-  decodeFrontiers,
-  encodeFrontiers,
-  type Frontiers,
-  type LoroDoc,
-  VersionVector,
-} from 'loro-crdt'
 import { nanoid } from 'nanoid'
 import { getLogger } from '../log.js'
 import { validateDocumentPath, validateVersionId, validateWorkspaceId } from '../validators.js'
 import { corruptStoredData } from './corrupt-stored-data.js'
-import type { DatabaseSchema } from './db/schema.js'
-import { LibsqlDocumentStore } from './libsql/libsql-document-store.js'
-import { documentStoreReady } from './store-handles.js'
 import { globalStoreScope, type StoreScope } from './store-scope.js'
 import { insertAdoptedRows } from './version-adopt-rows.js'
 import { refusePastManualCeiling, refusePastRestorePointCeiling } from './version-ceilings.js'
-import { openWorkspaceDocIfStored } from './workspace-doc-cache.js'
+import { insertCheckpoints, statedAtRecord } from './version-checkpoints.js'
+import { type SaveVersionOpts, versionRow } from './version-row.js'
+import { withPersistedWorkspaceRecord, withStoredWorkspaceRecord } from './workspace-doc-cache.js'
 import { withWorkspaceWriteLock } from './workspace-lock.js'
 
 const log = getLogger('version-store')
@@ -106,7 +96,7 @@ export interface VersionStore extends VersionHistory {
    * compaction's cut must lie before (`compactionCut`). Empty when the
    * workspace has no versions.
    */
-  workspaceVersionFrontiers(workspaceId: string): Promise<Frontiers[]>
+  workspaceVersionFrontiers(workspaceId: string): Promise<StoredFrontiers[]>
   /**
    * One copy of the workspace record, checked out at each version asked for —
    * for a caller walking many versions, which would otherwise copy the whole
@@ -135,8 +125,27 @@ export interface VersionStore extends VersionHistory {
 /** See `VersionStore.openCheckouts`. */
 export interface VersionCheckouts {
   /** What `VersionStore.load` answers, read off the shared copy. */
-  load(versionId: string): Promise<LoroDoc | null>
+  load(versionId: string): Promise<Uint8Array | null>
+  /** Gives the shared copy back; call it once the walk is done. */
+  release(): void
 }
+
+/** The same points loro-crdt's `Frontiers` names, spelled without importing it. */
+export type StoredFrontiers = Array<{ peer: `${number}`; counter: number }>
+
+/**
+ * The engine's answers are the shapes the loro-adapter readers return; this
+ * store asserts the type and holds no schema of its own for it.
+ */
+const assertedAs = <T>() => ({ parse: (value: unknown) => value as T })
+
+interface PathEntry {
+  documentId: string
+  contentDigest: string
+}
+
+const entryAtPath = (record: RecordSession, path: string) =>
+  record.read({ query: 'workspaceDocumentEntry', args: { path } }, assertedAs<PathEntry | null>())
 
 interface VersionRow {
   id: string
@@ -208,56 +217,6 @@ function parseStoredAttestation(
   }
 }
 
-/** What `save` takes beyond the document itself. */
-type SaveVersionOpts = Parameters<FileVersionStore['save']>[3]
-
-/**
- * The row a saved version becomes. Every optional field is written as NULL
- * rather than omitted, because the column exists either way.
- */
-function versionRow({
-  id,
-  documentId,
-  workspaceId,
-  opts,
-  operator,
-  elementCount,
-  frontiers,
-  contentDigest,
-  createdAt,
-}: {
-  id: string
-  documentId: string
-  workspaceId: string
-  opts: SaveVersionOpts
-  operator: SaveVersionOpts['operator']
-  elementCount: number
-  frontiers: string
-  contentDigest: string
-  createdAt: number
-}): Insertable<DatabaseSchema['versions']> {
-  return {
-    id,
-    documentId,
-    workspaceId,
-    auto: opts.auto ? 1 : 0,
-    label: opts.label ?? null,
-    operatorKind: operator?.kind ?? '',
-    operatorActor: operator?.actor ?? '',
-    operatorDisplayName: operator?.displayName ?? null,
-    operatorAgentId: operator?.agentId ?? null,
-    operatorWorkspaceId: operator?.workspaceId ?? null,
-    elementCount,
-    frontiers,
-    contentDigest,
-    createdAt,
-    restoredFrom: opts.restoredFrom ?? null,
-    // Nothing saves a version with a person's evidence; the column is kept
-    // for the rows that already carry one, which `rowToEntry` still reads.
-    attestation: null,
-  }
-}
-
 /**
  * What the caller is told it saved. Spread-or-nothing on every optional
  * field, so a version with no label carries no `label` key at all rather
@@ -302,7 +261,6 @@ export class FileVersionStore implements VersionStore {
   async save(
     workspaceId: string,
     path: string,
-    doc: LoroDoc,
     opts: {
       auto: boolean
       label?: string
@@ -323,8 +281,6 @@ export class FileVersionStore implements VersionStore {
       const id = nanoid(12)
       validateVersionId(id)
 
-      const elementCount = countSpatialNodes(doc)
-
       const createdAt = Date.now()
       const operator = opts.operator
 
@@ -335,18 +291,29 @@ export class FileVersionStore implements VersionStore {
       // the first daemon restart. The record must hold only persisted ops,
       // because that is what the frontier will point at — and it is also the
       // address book: the path resolves in the tree.
-      const storedWorkspace = await this.persistedRecord(workspaceId)
-      const entry =
-        storedWorkspace === null ? null : resolveWorkspaceDocument(storedWorkspace, path)
-      if (storedWorkspace === null || entry === null) {
-        throw new DocumentNotFoundError(workspaceId, path)
-      }
-      const documentId = entry.documentId
+      const { documentId, elementCount, frontiers, contentDigest } =
+        await withPersistedWorkspaceRecord(workspaceId, this.scope, async (record) => {
+          const entry = record === null ? null : await entryAtPath(record, path)
+          if (record === null || entry === null) throw new DocumentNotFoundError(workspaceId, path)
+          // Counted off the record the frontier below names, so the row says
+          // how many nodes the state it points at holds.
+          const elementCount = await record.read(
+            { query: 'spatialNodeCount', args: { documentId: entry.documentId } },
+            assertedAs<number>(),
+          )
+          return {
+            documentId: entry.documentId,
+            elementCount,
+            frontiers: frontiersToBase64(record.version().encodedFrontiers),
+            // Free: `entry` is the resolve this save already did, and the
+            // digest is derived on that same read of the tree node.
+            contentDigest: entry.contentDigest,
+          }
+        })
       if (!opts.auto) await refusePastManualCeiling(db, workspaceId, documentId)
       if (opts.restoredFrom !== undefined) {
         await refusePastRestorePointCeiling(db, workspaceId, documentId)
       }
-      const frontiers = frontiersToText(storedWorkspace.frontiers())
       await db
         .insertInto('versions')
         .values(
@@ -358,9 +325,7 @@ export class FileVersionStore implements VersionStore {
             operator,
             elementCount,
             frontiers,
-            // Free: `entry` is the resolve this save already did, and the
-            // digest is derived on that same read of the tree node.
-            contentDigest: entry.contentDigest,
+            contentDigest,
             createdAt,
           }),
         )
@@ -369,6 +334,32 @@ export class FileVersionStore implements VersionStore {
       await this.prune(workspaceId, documentId)
 
       return savedVersion({ id, path, createdAt, elementCount, operator, opts })
+    })
+  }
+
+  async saveAll(
+    workspaceId: string,
+    documents: readonly { documentId: string; path: string }[],
+    opts: { auto: boolean; operator?: OperatorInfo },
+  ): Promise<string[]> {
+    validateWorkspaceId(workspaceId)
+    for (const { path } of documents) validateDocumentPath(path)
+    if (documents.length === 0) return []
+    return withWorkspaceWriteLock(workspaceId, async () => {
+      const db = await this.scope.db()
+      const { frontiers, stated } = await withPersistedWorkspaceRecord(
+        workspaceId,
+        this.scope,
+        (record) => statedAtRecord(workspaceId, record, documents),
+      )
+      return insertCheckpoints({
+        db,
+        workspaceId,
+        opts,
+        frontiers,
+        stated,
+        prune: (documentId) => this.prune(workspaceId, documentId),
+      })
     })
   }
 
@@ -404,7 +395,7 @@ export class FileVersionStore implements VersionStore {
             opts: row,
             operator: row.operator,
             elementCount: row.elementCount,
-            frontiers: frontiersToText(row.frontiers),
+            frontiers: frontiersToBase64(row.frontiers),
             contentDigest: row.contentDigest,
             createdAt: row.createdAt,
           }),
@@ -418,18 +409,24 @@ export class FileVersionStore implements VersionStore {
     })
   }
 
-  async load(workspaceId: string, id: string): Promise<LoroDoc | null> {
+  async load(workspaceId: string, id: string): Promise<Uint8Array | null> {
     validateWorkspaceId(workspaceId)
     validateVersionId(id)
-    return (await this.openCheckouts(workspaceId)).load(id)
+    const checkouts = await this.openCheckouts(workspaceId)
+    try {
+      return await checkouts.load(id)
+    } finally {
+      checkouts.release()
+    }
   }
 
   async openCheckouts(workspaceId: string): Promise<VersionCheckouts> {
     validateWorkspaceId(workspaceId)
     const db = await this.scope.db()
-    // Forked on the first version that needs it, so a walk over a document
-    // with no versions copies nothing.
-    let copy: LoroDoc | null = null
+    // Opened on the first version that needs it, so a walk over a document
+    // with no versions copies nothing; one copy of the record then stands for
+    // the whole walk and is moved from version to version.
+    let view: RecordView | null = null
     let standsAt: string | null = null
     return {
       load: async (id) => {
@@ -444,29 +441,32 @@ export class FileVersionStore implements VersionStore {
         // Checked out against the WORKSPACE record, whose oplog the frontiers
         // were recorded in — never against a live per-document projection,
         // whose fresh lineage does not contain them. The past state is then
-        // projected back out as a standalone doc, which is the shape every
-        // caller expects; the projection copies, so the next checkout of the
+        // projected back out as a standalone document, which is the shape every
+        // caller expects; the projection copies, so the next move of the
         // shared copy cannot reach it.
-        if (copy === null) {
-          const record = await openWorkspaceDocIfStored(workspaceId, this.scope)
-          if (record === null) {
+        if (view === null) {
+          view = await this.viewAtVersion(workspaceId, id, row.frontiers, () => {
             throw corruptStoredData(
               `versions/${id}`,
               'workspace-scoped version has no stored workspace document to check out against',
             )
-          }
-          copy = record.fork()
-        }
-        if (standsAt !== row.frontiers) {
-          checkoutVersion(copy, id, row.frontiers)
+          })
+          standsAt = row.frontiers
+        } else if (standsAt !== row.frontiers) {
+          const open = view
+          checkedOut(id, () => open.moveTo(frontiersFromBase64(row.frontiers)))
           standsAt = row.frontiers
         }
-        return projectWorkspaceDocument(copy, row.documentId)
+        return view.exportProjection(row.documentId)
+      },
+      release() {
+        view?.release()
+        view = null
       },
     }
   }
 
-  async loadWorkspaceAt(workspaceId: string, id: string): Promise<LoroDoc | null> {
+  async loadWorkspaceAt(workspaceId: string, id: string): Promise<RecordView | null> {
     validateWorkspaceId(workspaceId)
     validateVersionId(id)
     const db = await this.scope.db()
@@ -477,11 +477,21 @@ export class FileVersionStore implements VersionStore {
       .where('id', '=', id)
       .executeTakeFirst()
     if (!row) return null
-    const record = await openWorkspaceDocIfStored(workspaceId, this.scope)
-    if (record === null) return null
-    const clone = record.fork()
-    checkoutVersion(clone, id, row.frontiers)
-    return clone
+    return this.viewAtVersion(workspaceId, id, row.frontiers, () => null)
+  }
+
+  /** A view of the stored record at a version's point; frontiers it cannot reach are corruption. */
+  private viewAtVersion<T extends null | never>(
+    workspaceId: string,
+    versionId: string,
+    frontiers: string,
+    noRecord: () => T,
+  ): Promise<RecordView | T> {
+    return withStoredWorkspaceRecord(workspaceId, this.scope, async (record) =>
+      record === null
+        ? noRecord()
+        : checkedOut(versionId, () => record.view(frontiersFromBase64(frontiers))),
+    )
   }
 
   async list(workspaceId: string, path: string): Promise<VersionEntry[]> {
@@ -636,9 +646,9 @@ export class FileVersionStore implements VersionStore {
     validateWorkspaceId(workspaceId)
     validateDocumentPath(path)
     const db = await this.scope.db()
-    const record = await openWorkspaceDocIfStored(workspaceId, this.scope)
-    if (record === null) return false
-    const entry = resolveWorkspaceDocument(record, path)
+    const entry = await withStoredWorkspaceRecord(workspaceId, this.scope, async (record) =>
+      record === null ? null : entryAtPath(record, path),
+    )
     if (entry === null) return false
     const row = await db
       .selectFrom('versions')
@@ -655,7 +665,7 @@ export class FileVersionStore implements VersionStore {
     return row.contentDigest === entry.contentDigest
   }
 
-  async workspaceVersionFrontiers(workspaceId: string): Promise<Frontiers[]> {
+  async workspaceVersionFrontiers(workspaceId: string): Promise<StoredFrontiers[]> {
     validateWorkspaceId(workspaceId)
     const db = await this.scope.db()
     const rows = await db
@@ -663,9 +673,14 @@ export class FileVersionStore implements VersionStore {
       .select(['id', 'frontiers'])
       .where('workspaceId', '=', workspaceId)
       .execute()
+    if (rows.length === 0) return []
+    const engine = await sharedCrdtEngine()
     return rows.map((row) => {
       try {
-        return frontiersFromText(row.frontiers)
+        // The engine's own decode of the stored bytes, entries as the points
+        // `Frontiers` names; a text that is no frontier throws.
+        const { entries } = engine.decode({ kind: 'frontiers', bytes: row.frontiers })
+        return entries.map(({ peer, counter }) => ({ peer: peer as `${number}`, counter }))
       } catch (error) {
         throw corruptStoredData(
           `versions/${row.id}`,
@@ -677,33 +692,8 @@ export class FileVersionStore implements VersionStore {
 
   /** The record is the address book: a path resolves in its tree. */
   private async resolveDocumentId(workspaceId: string, path: string): Promise<string | null> {
-    const record = await openWorkspaceDocIfStored(workspaceId, this.scope)
-    if (record === null) return null
-    return resolveWorkspaceDocument(record, path)?.documentId ?? null
-  }
-
-  /**
-   * The cached record when it holds exactly what the store persisted, which
-   * under the workspace write barrier is the rule: every in-process write
-   * persists before it releases the barrier, and the access caught the cache
-   * up with any other process's. The one read that checks is the record's
-   * persisted frontier. A cache holding ops the store does not — a caller
-   * inside the barrier that has not saved yet — falls back to the stored
-   * record, so a frontier saved here never names an op a restart would lose.
-   */
-  private async persistedRecord(workspaceId: string): Promise<LoroDoc | null> {
-    const cached = await openWorkspaceDocIfStored(workspaceId, this.scope)
-    if (cached === null) return null
-    const store = await documentStoreReady(this.scope)
-    const stored = await store.readFrontier({ docRef: { kind: 'workspace-tree', workspaceId } })
-    if (
-      stored !== null &&
-      cached.oplogVersion().compare(VersionVector.decode(stored.frontier)) === 0
-    ) {
-      return cached
-    }
-    return new DocumentStoreWorkspaceDocs(new LibsqlDocumentStore(await this.scope.db())).open(
-      workspaceId,
+    return withStoredWorkspaceRecord(workspaceId, this.scope, async (record) =>
+      record === null ? null : ((await entryAtPath(record, path))?.documentId ?? null),
     )
   }
 
@@ -759,20 +749,10 @@ export class FileVersionStore implements VersionStore {
   }
 }
 
-/** A frontier as the text a version row stores: the engine's bytes, base64. */
-function frontiersToText(frontiers: Frontiers): string {
-  return frontiersToBase64(encodeFrontiers(frontiers))
-}
-
-/** Throws on text that is not a stored frontier. */
-function frontiersFromText(text: string): Frontiers {
-  return decodeFrontiers(frontiersFromBase64(text))
-}
-
-/** Moves `doc` to a saved version's point; frontiers it cannot reach are corruption. */
-function checkoutVersion(doc: LoroDoc, versionId: string, frontiers: string): void {
+/** Runs a move of a view to a saved point; one the record cannot reach is corruption. */
+function checkedOut<T>(versionId: string, move: () => T): T {
   try {
-    doc.checkout(frontiersFromText(frontiers))
+    return move()
   } catch (error) {
     throw corruptStoredData(
       `versions/${versionId}`,

@@ -123,6 +123,17 @@ describe('restoreVersion in-place mode', () => {
     expectAllCallsLocked(live)
   })
 
+  it('answers not-found, writing nothing, for a document the record no longer holds when the write is reached', async () => {
+    // The history still names the version, but another process over the same
+    // data directory removed the document between the lookup and the write.
+    const live = new FakeLive()
+    const result = await run(live, versionsWith({ v1: { doc: spatialDoc(['n1']) } }))
+    expect(result).toEqual({ kind: 'not-found' })
+    expect(live.calls.map((c) => c.method)).not.toContain('save')
+    expect(live.recordsDropped).toEqual([])
+    expectAllCallsLocked(live)
+  })
+
   it('evicts the live doc when save fails, and the failure propagates', async () => {
     const live = new FakeLive()
     live.seed('canvas-a', spatialDoc(['n1']))
@@ -130,16 +141,27 @@ describe('restoreVersion in-place mode', () => {
     await expect(run(live, versionsWith({ v1: { doc: spatialDoc(['n2']) } }))).rejects.toThrow(
       'disk full',
     )
-    expect(live.evicted).toEqual(['canvas-a'])
+    // The record the write landed in is dropped unsaved.
+    expect(live.recordsDropped).toEqual([WS])
+    expect(nodeIdsAt(live, 'canvas-a')).toEqual(['n1'])
+    // And the next open does not meet the unsaved write: nothing of it was kept.
+    expect(await live.nodeIdsInRecord('canvas-a')).toEqual(['n1'])
+    expectAllCallsLocked(live)
   })
 
-  it('evicts the live doc when reconcile itself fails', async () => {
+  it('evicts the live doc when the past state is one the restore cannot write back', async () => {
     const live = new FakeLive()
     live.seed('canvas-a', spatialDoc(['n1']))
-    // Not a LoroDoc at all: reconcileDocContent throws before any save runs.
-    const poisoned = versionsWith({ v1: { doc: {} as LoroDoc } })
+    // A past state holding a node in the retired shape (a kind and its own
+    // field), which the restore cannot write back: it is refused at the sync
+    // judge, before the reconcile and before any save. A failure AFTER the
+    // judge is held by the save-fails case above.
+    const mismatched = new LoroDoc()
+    mismatched.getMap('nodes').set('n1', { id: 'n1', type: 'text', text: 'old shape' })
+    mismatched.commit()
+    const poisoned = versionsWith({ v1: { doc: mismatched } })
     await expect(run(live, poisoned)).rejects.toThrow()
-    expect(live.evicted).toEqual(['canvas-a'])
+    expect(live.recordsDropped).toEqual([WS])
     expect(live.calls.map((c) => c.method)).not.toContain('save')
   })
 
@@ -179,7 +201,6 @@ describe('restoreVersion restore-to-target mode', () => {
     })
     expect(live.stored('canvas-new')?.id).not.toBe(live.stored('canvas-a')?.id)
     expect(live.stored('canvas-new')?.kind).toBe('markdown')
-    expect(live.evicted).toEqual(['canvas-new'])
     expectAllCallsLocked(live)
   })
 
@@ -302,8 +323,8 @@ describe('restoreVersion subtree mode', () => {
     expect(result).toEqual({ kind: 'restored-subtree', restoredCount: 3 })
     expect(live.paths()).toEqual(['canvas-a', 'canvas-a/child', 'canvas-a/deleted', 'elsewhere'])
     expect(live.stored('canvas-a/deleted')?.kind).toBe('markdown')
-    // The recreated document (no live row) is evicted; reconciled ones are not.
-    expect(live.evicted).toEqual(['canvas-a/deleted'])
+    // And the recreated document is announced, as every document a restore writes is.
+    expect(live.written).toContain('canvas-a/deleted')
     expect(events).toEqual([
       { workspaceId: WS, path: 'canvas-a', phase: 'started', label: 'ws' },
       { workspaceId: WS, path: 'canvas-a', phase: 'complete' },
@@ -397,6 +418,10 @@ describe('restoreVersion subtree mode', () => {
       )
       expect(live.paths()).toEqual(['canvas-a', `canvas-a${suffix}`].sort())
     },
+    // 200 subtree restores, each building a workspace record: measured 1.7 to
+    // 2.0 s alone and 2.7 s a pass under `--repeats`, and past the 5 s default
+    // in CI's parallel stress job.
+    20_000,
   )
 
   it('records the merge point on every document a subtree rollback moved, and on no other', async () => {
@@ -478,10 +503,11 @@ describe('a restore records the merge point it creates', () => {
     live.seed('canvas-a', spatialDoc(['now']))
     const versions = versionsWith({ 'v-past': { doc: spatialDoc(['then']), path: 'canvas-a' } })
 
-    const result = await restoreVersion(
-      { versions, liveDocuments: live },
-      { workspaceId: WS, path: 'canvas-a', versionId: 'v-past' },
-    )
+    const result = await restoreVersion(live.deps(versions), {
+      workspaceId: WS,
+      path: 'canvas-a',
+      versionId: 'v-past',
+    })
 
     expect(result).toEqual({ kind: 'restored-in-place' })
     expect(versions.saved).toHaveLength(1)
@@ -498,10 +524,12 @@ describe('a restore records the merge point it creates', () => {
     live.seed('canvas-a', spatialDoc(['now']))
     const versions = versionsWith({ 'v-past': { doc: spatialDoc(['then']), path: 'canvas-a' } })
 
-    const result = await restoreVersion(
-      { versions, liveDocuments: live },
-      { workspaceId: WS, path: 'canvas-a', versionId: 'v-past', targetPath: 'canvas-new' },
-    )
+    const result = await restoreVersion(live.deps(versions), {
+      workspaceId: WS,
+      path: 'canvas-a',
+      versionId: 'v-past',
+      targetPath: 'canvas-new',
+    })
 
     expect(result).toMatchObject({ kind: 'restored-to-target', targetPath: 'canvas-new' })
     expect(versions.saved).toEqual([
@@ -515,16 +543,13 @@ describe('a restore records the merge point it creates', () => {
     live.seed('canvas-b', spatialDoc(['other']))
     const versions = versionsWith({ 'v-past': { doc: spatialDoc(['then']), path: 'canvas-a' } })
 
-    await restoreVersion(
-      { versions, liveDocuments: live },
-      {
-        workspaceId: WS,
-        path: 'canvas-a',
-        versionId: 'v-past',
-        targetPath: 'canvas-b',
-        overwrite: true,
-      },
-    )
+    await restoreVersion(live.deps(versions), {
+      workspaceId: WS,
+      path: 'canvas-a',
+      versionId: 'v-past',
+      targetPath: 'canvas-b',
+      overwrite: true,
+    })
 
     // The document that CHANGED is the one whose history gained a point.
     expect(versions.saved).toHaveLength(1)

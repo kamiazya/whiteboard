@@ -335,14 +335,16 @@ const FUNCTION_SIZE_GRANDFATHER: Record<string, number> = {
   // Raised by twenty-six for `documentRemoved`: the open document deleted
   // elsewhere is seen by the session alone, which stops writing and says so.
   // Raised by two more for a trash restore bringing it back, which resumes it.
-  'apps/web/src/lib/document-sync-session.ts#createDocumentSyncSession': 927, // +17: a document a live update made unreadable takes no further write, queued ones included
+  // Raised by ten for an undo over typed note text: it commits the text as
+  // its own step before taking it back, where dropping its timer left it
+  // shown and never written. Raised by six more so a push queued by an undo or
+  // a redo is counted by dispose() before it lets the keeper go.
+  'apps/web/src/lib/document-sync-session.ts#createDocumentSyncSession': 910, // the session closure: one connection's debounce, publish, undo and removal state
   // Both raised for the refused write: one more backend message in the
   // handler table, and the snapshot that answers it ending the wait. Both
   // raised by one more for a reconnect whose snapshot no longer holds the
   // document, which is the same delete rather than unreadable bytes.
-  'apps/web/src/lib/document-sync-session.ts#createDocumentSyncSession.connect': 201, // +6: a snapshot holding the retired comment plane is refused rather than shown without its comments
-  'apps/web/src/lib/document-sync-session.ts#createDocumentSyncSession.connect.onSnapshot': 96, // +6: a snapshot holding the retired comment plane is refused rather than shown without its comments
-  'apps/web/src/lib/command-writes.ts#writeCommandTarget': 119,
+  'apps/web/src/lib/document-sync-session.ts#createDocumentSyncSession.connect': 133, // the backend handler table: one entry per keeper event
   'apps/web/src/lib/idb-document-store.ts#loadSnapshot': 60,
   'apps/web/src/lib/keyed-svg-patcher.ts#mountKeyedSvg': 76,
   'apps/web/src/lib/layout-worker-pool.ts#createLayoutWorkerPool': 171, // +18: a fatal reply retires its worker before it settles, and re-queues a newer request the closed worker was holding
@@ -352,7 +354,6 @@ const FUNCTION_SIZE_GRANDFATHER: Record<string, number> = {
   // which several authenticators decide there rather than at assertion time.
   // One property on the options object; its reasoning is a named constant
   // beside the function rather than a comment inside it.
-  'apps/web/src/lib/promote-workspace.ts#promoteWorkspaceUnsafe': 79,
   'apps/web/src/lib/spatial/commands.ts#applyCommand': 132,
   'apps/web/src/lib/spatial/fragment-insert.ts#buildFragmentInsertCommand': 84,
   'apps/web/src/lib/spatial/freehand.ts#freehandLine': 58,
@@ -396,11 +397,11 @@ const FUNCTION_SIZE_GRANDFATHER: Record<string, number> = {
   // keeps the page's cognitive complexity under the threshold; the entries
   // below are the pieces still over the line budget, and each is one concern
   // rather than several.
-  'apps/web/src/pages/ReplicaReadPage.tsx#ReplicaReadPage': 138,
+  'apps/web/src/pages/ReplicaReadPage.tsx#ReplicaReadPage': 139,
   // One load: attempt, unlock, the remembered blob, and what each outcome
   // leaves on screen. The states are ADR-0042 decision 6's and they share
   // the same `setState`, so splitting them would split one transition.
-  'apps/web/src/pages/ReplicaReadPage.tsx#useReplicaRecord': 70,
+  'apps/web/src/hooks/use-replica-record.ts#useReplicaRecord': 70,
   // The read surface: the banner, the tree and the editor. JSX, and the
   // three are what a replica IS to a reader. +3: the replica's tag library,
   // handed to both editors. +2: the picture seams a copy and paste carry.
@@ -542,7 +543,6 @@ const FUNCTION_SIZE_GRANDFATHER: Record<string, number> = {
   'packages/mcp-server/src/server/store/db/index.ts#buildDb': 62,
   // Renamed from compactDocument: the per-document address went.
   'packages/mcp-server/src/server/store/document-store.ts#compactWorkspace': 87,
-  'packages/mcp-server/src/server/store/document-store.ts#saveDocument': 54,
   'packages/mcp-server/src/server/store/file-gc-sweeper.ts#createFileGcSweeper': 113,
   'packages/mcp-server/src/server/store/file-gc.ts#purgeDanglingFiles': 80,
   'packages/mcp-server/src/server/store/libsql/libsql-document-store.ts#saveCompactedSnapshot': 75,
@@ -572,15 +572,12 @@ const FUNCTION_SIZE_GRANDFATHER: Record<string, number> = {
   // The tool bodies left `execute` for module functions when the write
   // lock became the operation's own: `execute` takes the lock and calls
   // them. Moved, not grown — recorded at the measurement.
-  'packages/server-core/src/tools/body-edit.ts#editBody': 61,
-  'packages/server-core/src/tools/canvas-edit.ts#editCanvas': 72,
   // Arrow-valued class properties: bound to the session so they can be passed as callbacks.
   'packages/server-core/src/tools/canvas-edit-session.ts#growToHold': 59,
   'packages/server-core/src/tools/canvas-edit-session.ts#placeAround': 56,
   'packages/server-core/src/tools/document-crud.ts#wbDocumentCreate': 130,
   'packages/server-core/src/tools/document-search.ts#createDocumentSearchTool': 147,
   'packages/server-core/src/tools/document-search.ts#createDocumentSearchTool.execute': 135,
-  'packages/server-core/src/tools/document-set.ts#createDocumentSetOperation': 70,
   'packages/server-core/src/tools/facet-list.ts#createFacetListTool': 87,
   // The one exported chunk-size constant is 18 characters longer than the local
   // `MAX_CHUNK_BYTES` it replaced, so the call sites that used to fit on one line
@@ -676,6 +673,9 @@ describe('functions stay under the line budget, or are recorded shrinking', () =
  * in the file it tests.
  */
 const RUST_FUNCTION_SIZE_GRANDFATHER: Record<string, number> = {
+  // The refusals generator's longest step: one check per rule an entry can
+  // break, a sequence a reader follows top to bottom.
+  'crates/xtask/src/codegen/refusals.rs#check_entry': 77,
   // The map checked against itself and the workspace against the map: one
   // pass per rule, each a few lines, run in sequence. The next shrink is one
   // function per rule, the way the TypeScript checks are one module each.
@@ -703,8 +703,8 @@ const RUST_FUNCTION_SIZE_GRANDFATHER: Record<string, number> = {
   // Generated: a match arm per value of the contract's WriterName enum, which
   // grows with the writers of the CRDT write oracle. The emitter writes one arm
   // per value, so the next shrink is a table the emitter emits instead.
-  'crates/core/model/src/generated/crdt.rs#WriterName.as_str': 52,
-  'crates/core/model/src/generated/crdt.rs#WriterName.from_wire': 53,
+  'crates/core/model/src/generated/crdt.rs#WriterName.as_str': 54,
+  'crates/core/model/src/generated/crdt.rs#WriterName.from_wire': 55,
   // The vendored markdown-rs (crates/core/markdown/src/vendored): the upstream
   // tokenizer's states, resolvers and tree builder, each one long because it
   // walks a stream of events by position in one pass, and `state::call` one

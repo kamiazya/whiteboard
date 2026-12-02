@@ -24,6 +24,14 @@ export const breachShapeSchema = z.enum([
   'retired-shape',
   'retired-comment-plane',
   'unattached-container',
+  'causal-gap',
+  'too-many-documents',
+  'too-many-folders',
+  'unreadable-document-meta',
+  'invalid-path',
+  'document-name-too-long',
+  'folder-name-refused',
+  'document-kind-changed',
 ])
 export type BreachShape = z.infer<typeof breachShapeSchema>
 
@@ -31,13 +39,28 @@ export type BreachShape = z.infer<typeof breachShapeSchema>
 export const bytesSchema = z.string()
 export type Bytes = z.infer<typeof bytesSchema>
 
+/** What a decoded byte string holds: a version vector or a frontier. */
+export const decodeKindSchema = z.enum(['version', 'frontiers'])
+export type DecodeKind = z.infer<typeof decodeKindSchema>
+
 /** A document id: the workspace tree node hosting it. */
 export const documentIdSchema = z.string()
 export type DocumentId = z.infer<typeof documentIdSchema>
 
+/** The display name of a folder of a workspace record, by its path. */
+export const folderNameSchema = z.strictObject({
+  path: z.string(),
+  name: z.string(),
+})
+export type FolderName = z.infer<typeof folderNameSchema>
+
 /** What open answers: an engine-held document, never reused in an engine life. A close ends it. */
 export const handleSchema = z.number().int().meta({ minimum: undefined, maximum: undefined })
 export type Handle = z.infer<typeof handleSchema>
+
+/** What judges imported bytes: text limits, workspace-sync checks too, or none. */
+export const importJudgeSchema = z.enum(['text', 'workspace-sync', 'none'])
+export type ImportJudge = z.infer<typeof importJudgeSchema>
 
 /** A Loro peer id: the unsigned 64-bit number in decimal. */
 export const peerIdSchema = z.string()
@@ -47,6 +70,7 @@ export type PeerId = z.infer<typeof peerIdSchema>
 export const queryNameSchema = z.enum([
   'documentKind',
   'documentContent',
+  'documentContentWithTags',
   'spatialCanvas',
   'nodeLocks',
   'edgeLocks',
@@ -58,10 +82,12 @@ export const queryNameSchema = z.enum([
   'facets',
   'annotations',
   'commentThreads',
+  'threadMessageCounts',
   'threadMarks',
   'proposals',
   'imageRefIds',
   'retiredStoredShape',
+  'retiredCommentRows',
   'stateSize',
   'contentDigest',
   'textLimitBreach',
@@ -78,6 +104,8 @@ export const queryNameSchema = z.enum([
   'fileReferences',
   'workspaceDocumentEntry',
   'workspaceDocumentProjection',
+  'containerPlace',
+  'documentJudgement',
 ])
 export type QueryName = z.infer<typeof queryNameSchema>
 
@@ -86,6 +114,25 @@ export const readResponseSchema = z.strictObject({
   value: z.unknown(),
 })
 export type ReadResponse = z.infer<typeof readResponseSchema>
+
+/** One replacement in a text container. */
+export const textRunSchema = z.strictObject({
+  index: z.number().int().min(0).meta({ maximum: undefined }),
+  remove: z.number().int().min(0).meta({ maximum: undefined }),
+  insert: z.string(),
+})
+export type TextRun = z.infer<typeof textRunSchema>
+
+/** What the undo history of a document can do. */
+export const undoStateResponseSchema = z.strictObject({
+  canUndo: z.boolean(),
+  canRedo: z.boolean(),
+})
+export type UndoStateResponse = z.infer<typeof undoStateResponseSchema>
+
+/** What judges a local change: the text limits, or none when the keeper judges pushes. */
+export const writeJudgeSchema = z.enum(['text', 'none'])
+export type WriteJudge = z.infer<typeof writeJudgeSchema>
 
 /** A write by name: one per writer of the recorded write oracle. */
 export const writerNameSchema = z.enum([
@@ -136,6 +183,9 @@ export const writerNameSchema = z.enum([
   'pruneEmptyFolders',
   'recordTrashEntry',
   'duplicateWorkspaceDocument',
+  'spliceText',
+  'forgetTrashEntry',
+  'reapplyFolderNames',
 ])
 export type WriterName = z.infer<typeof writerNameSchema>
 
@@ -143,6 +193,7 @@ export type WriterName = z.infer<typeof writerNameSchema>
 export const breachSchema = z.strictObject({
   shape: breachShapeSchema,
   container: z.string().optional(),
+  detail: z.unknown().optional(),
 })
 export type Breach = z.infer<typeof breachSchema>
 
@@ -152,11 +203,20 @@ export const closeRequestSchema = z.strictObject({
 })
 export type CloseRequest = z.infer<typeof closeRequestSchema>
 
-/** What an export produced. */
-export const exportResponseSchema = z.strictObject({
+/** Read a version or a frontier an engine encoded; no document is needed. */
+export const decodeRequestSchema = z.strictObject({
+  kind: decodeKindSchema,
   bytes: bytesSchema,
 })
-export type ExportResponse = z.infer<typeof exportResponseSchema>
+export type DecodeRequest = z.infer<typeof decodeRequestSchema>
+
+/** Export one document of a workspace record as a document of its own. */
+export const exportProjectionRequestSchema = z.strictObject({
+  handle: handleSchema,
+  mode: z.literal('projection'),
+  documentId: z.string(),
+})
+export type ExportProjectionRequest = z.infer<typeof exportProjectionRequestSchema>
 
 /** Export everything an open document holds. */
 export const exportSnapshotRequestSchema = z.strictObject({
@@ -165,25 +225,37 @@ export const exportSnapshotRequestSchema = z.strictObject({
 })
 export type ExportSnapshotRequest = z.infer<typeof exportSnapshotRequestSchema>
 
+/** Export the node at a path of a workspace record, with all under it, as a record. */
+export const exportSubtreeRequestSchema = z.strictObject({
+  handle: handleSchema,
+  mode: z.literal('subtree'),
+  path: z.string(),
+})
+export type ExportSubtreeRequest = z.infer<typeof exportSubtreeRequestSchema>
+
 /** Merge exported bytes into an open document. */
 export const importRequestSchema = z.strictObject({
   handle: handleSchema,
   bytes: bytesSchema,
+  judge: importJudgeSchema.optional(),
 })
 export type ImportRequest = z.infer<typeof importRequestSchema>
 
-/** A call that took effect: the documents it changed, none when it was a no-op. */
-export const mutationAppliedSchema = z.strictObject({
-  outcome: z.literal('applied'),
-  changed: z.array(documentIdSchema),
-  localUpdate: bytesSchema.optional(),
+/** Place an exported document and all under it into a workspace record. */
+export const importSubtreeRequestSchema = z.strictObject({
+  handle: handleSchema,
+  bytes: bytesSchema,
+  parentPath: z.string().optional(),
+  judge: writeJudgeSchema.optional(),
 })
-export type MutationApplied = z.infer<typeof mutationAppliedSchema>
+export type ImportSubtreeRequest = z.infer<typeof importSubtreeRequestSchema>
 
-/** Open a document: from bytes an engine exported, or empty. */
+/** Open a document: from exported bytes and updates after them, or empty. */
 export const openRequestSchema = z.strictObject({
   peer: peerIdSchema,
   bytes: bytesSchema.optional(),
+  updates: z.array(bytesSchema).optional(),
+  undoMergeIntervalMs: z.number().int().min(0).meta({ maximum: undefined }).optional(),
 })
 export type OpenRequest = z.infer<typeof openRequestSchema>
 
@@ -192,6 +264,13 @@ export const openResponseSchema = z.strictObject({
   handle: handleSchema,
 })
 export type OpenResponse = z.infer<typeof openResponseSchema>
+
+/** The document an import-subtree call placed at the top of the bytes, and where. */
+export const placedRootSchema = z.strictObject({
+  documentId: documentIdSchema,
+  path: z.string(),
+})
+export type PlacedRoot = z.infer<typeof placedRootSchema>
 
 /** One read: the reader and its arguments, any-value on purpose. */
 export const querySchema = z.strictObject({
@@ -203,25 +282,54 @@ export type Query = z.infer<typeof querySchema>
 /** Redo the last undone local change of an open document. */
 export const redoRequestSchema = z.strictObject({
   handle: handleSchema,
+  judge: writeJudgeSchema.optional(),
 })
 export type RedoRequest = z.infer<typeof redoRequestSchema>
 
-/** Replace a run of a text container, in UTF-16 code units. */
+/** A document the operations after a version removed, as a trash keeps it. */
+export const removedDocumentSchema = z.strictObject({
+  documentId: documentIdSchema,
+  path: z.string(),
+  name: z.string().optional(),
+  folderNames: z.array(folderNameSchema).optional(),
+  bytes: bytesSchema,
+})
+export type RemovedDocument = z.infer<typeof removedDocumentSchema>
+
+/** Replace runs of a text container, in UTF-16 code units. */
 export const textSpliceRequestSchema = z.strictObject({
   handle: handleSchema,
   documentId: documentIdSchema.optional(),
   text: z.string(),
-  index: z.number().int().min(0).meta({ maximum: undefined }),
-  remove: z.number().int().min(0).meta({ maximum: undefined }),
-  insert: z.string(),
+  runs: z.array(textRunSchema),
+  judge: writeJudgeSchema.optional(),
 })
 export type TextSpliceRequest = z.infer<typeof textSpliceRequestSchema>
+
+/** Free what an idle open document holds only to judge its next write. */
+export const trimRequestSchema = z.strictObject({
+  handle: handleSchema,
+})
+export type TrimRequest = z.infer<typeof trimRequestSchema>
+
+/** Forget the undo and redo history of an open document. */
+export const undoClearRequestSchema = z.strictObject({
+  handle: handleSchema,
+})
+export type UndoClearRequest = z.infer<typeof undoClearRequestSchema>
 
 /** Undo the last local change of an open document. */
 export const undoRequestSchema = z.strictObject({
   handle: handleSchema,
+  judge: writeJudgeSchema.optional(),
 })
 export type UndoRequest = z.infer<typeof undoRequestSchema>
+
+/** Ask whether an open document can undo or redo. */
+export const undoStateRequestSchema = z.strictObject({
+  handle: handleSchema,
+})
+export type UndoStateRequest = z.infer<typeof undoStateRequestSchema>
 
 /** One peer in a version or a frontier: the peer and a counter. */
 export const versionEntrySchema = z.strictObject({
@@ -236,6 +344,42 @@ export const writeSchema = z.strictObject({
   args: z.unknown(),
 })
 export type Write = z.infer<typeof writeSchema>
+
+/** Move a view made by a fork at frontiers to the state at other frontiers. */
+export const checkoutRequestSchema = z.strictObject({
+  handle: handleSchema,
+  at: z.array(versionEntrySchema),
+})
+export type CheckoutRequest = z.infer<typeof checkoutRequestSchema>
+
+/** What encoded version bytes held. */
+export const decodeResponseSchema = z.strictObject({
+  entries: z.array(versionEntrySchema),
+})
+export type DecodeResponse = z.infer<typeof decodeResponseSchema>
+
+/** Export the documents the operations after a version removed, as a trash keeps them. */
+export const exportRemovedSinceRequestSchema = z.strictObject({
+  handle: handleSchema,
+  mode: z.literal('removed-since'),
+  since: z.array(versionEntrySchema),
+})
+export type ExportRemovedSinceRequest = z.infer<typeof exportRemovedSinceRequestSchema>
+
+/** What an export produced. */
+export const exportResponseSchema = z.strictObject({
+  bytes: bytesSchema.optional(),
+  removed: z.array(removedDocumentSchema).optional(),
+})
+export type ExportResponse = z.infer<typeof exportResponseSchema>
+
+/** Export the current state, keeping history only from a version on. */
+export const exportShallowAtVersionRequestSchema = z.strictObject({
+  handle: handleSchema,
+  mode: z.literal('shallow-snapshot-at-version'),
+  version: z.array(versionEntrySchema),
+})
+export type ExportShallowAtVersionRequest = z.infer<typeof exportShallowAtVersionRequestSchema>
 
 /** Export the current state, keeping history only from a frontier on. */
 export const exportShallowSnapshotRequestSchema = z.strictObject({
@@ -253,6 +397,24 @@ export const exportUpdateRequestSchema = z.strictObject({
 })
 export type ExportUpdateRequest = z.infer<typeof exportUpdateRequestSchema>
 
+/** Copy an open document under a new peer, optionally viewed as it was at a frontier. */
+export const forkRequestSchema = z.strictObject({
+  handle: handleSchema,
+  peer: peerIdSchema,
+  at: z.array(versionEntrySchema).optional(),
+})
+export type ForkRequest = z.infer<typeof forkRequestSchema>
+
+/** A call that took effect: the documents it changed, none when it was a no-op. */
+export const mutationAppliedSchema = z.strictObject({
+  outcome: z.literal('applied'),
+  changed: z.array(documentIdSchema),
+  localUpdate: bytesSchema.optional(),
+  pending: z.boolean().optional(),
+  root: placedRootSchema.optional(),
+})
+export type MutationApplied = z.infer<typeof mutationAppliedSchema>
+
 /** A call refused for breaking a limit: nothing changed and there is no update. */
 export const mutationRefusedSchema = z.strictObject({
   outcome: z.literal('refused'),
@@ -267,10 +429,28 @@ export const readRequestSchema = z.strictObject({
 })
 export type ReadRequest = z.infer<typeof readRequestSchema>
 
+/** Ask an open document which operations it holds, or held at a past point. */
+export const versionRequestSchema = z.strictObject({
+  handle: handleSchema,
+  at: z.array(versionEntrySchema).optional(),
+})
+export type VersionRequest = z.infer<typeof versionRequestSchema>
+
+/** The operations an open document holds, as the engine encodes them. */
+export const versionResponseSchema = z.strictObject({
+  version: z.array(versionEntrySchema),
+  frontiers: z.array(versionEntrySchema),
+  encodedVersion: bytesSchema,
+  encodedFrontiers: bytesSchema,
+  shallowRoot: z.array(versionEntrySchema),
+})
+export type VersionResponse = z.infer<typeof versionResponseSchema>
+
 /** Apply writes to an open document as one batch. */
 export const writeRequestSchema = z.strictObject({
   handle: handleSchema,
   batch: z.array(writeSchema),
+  judge: writeJudgeSchema.optional(),
 })
 export type WriteRequest = z.infer<typeof writeRequestSchema>
 
@@ -279,6 +459,10 @@ export const exportRequestSchema = z.discriminatedUnion('mode', [
   exportSnapshotRequestSchema,
   exportUpdateRequestSchema,
   exportShallowSnapshotRequestSchema,
+  exportShallowAtVersionRequestSchema,
+  exportSubtreeRequestSchema,
+  exportProjectionRequestSchema,
+  exportRemovedSinceRequestSchema,
 ])
 export type ExportRequest = z.infer<typeof exportRequestSchema>
 

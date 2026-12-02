@@ -47,13 +47,17 @@ describe('workspace-document routes and the deps they were handed', () => {
     const real = deps.workspaceDocuments
     deps.workspaceDocuments = {
       ...real,
-      get: async (workspaceId) => {
-        recorded.push(`get ${workspaceId}`)
-        return real.get(workspaceId)
-      },
-      save: async (workspaceId, doc) => {
-        recorded.push(`save ${workspaceId}`)
-        return real.save(workspaceId, doc)
+      withRecord: async (workspaceId, fn) => {
+        recorded.push(`open ${workspaceId}`)
+        return real.withRecord(workspaceId, (session) =>
+          fn({
+            ...session,
+            save: async () => {
+              recorded.push(`save ${workspaceId}`)
+              await session.save()
+            },
+          }),
+        )
       },
     }
 
@@ -73,6 +77,6 @@ describe('workspace-document routes and the deps they were handed', () => {
     // The recorder on the injected deps is the discriminator: a route that
     // went around the seam to module-level stores persists the same bytes
     // and leaves this empty.
-    expect(recorded).toEqual([`get ${WS}`, `save ${WS}`])
+    expect(recorded).toEqual([`open ${WS}`, `save ${WS}`])
   })
 })

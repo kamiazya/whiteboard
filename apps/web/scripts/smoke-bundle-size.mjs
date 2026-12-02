@@ -49,7 +49,9 @@ const BUDGETS = [
 // set ~10% above the measured size rather than at the aspirational floor: a
 // budget with no headroom is a tripwire on whoever commits next, not a
 // regression stop, so a raise restores that headroom instead of adding one byte.
-// Measured at 132.8 KB in 9 files (local build, 2026-10-14). The critical path
+// Measured at 132.8 KB in 9 files (local build, 2026-10-14), and at 150.3 KB in
+// 10 files on CI after the react-router 7.18.x security bumps (2026-12-01),
+// when the budget was raised from 150 to 165 to restore that headroom. The critical path
 // is not thin by choice — react-router, zod, the workspace-address parser and
 // the identity resolver have to be on it, because boot decides which page to
 // lazy-load and which workspace it means before first paint.
@@ -70,7 +72,7 @@ const BUDGETS = [
 //   the critical path" — fine, deterministic. LCP answers "is first paint
 //   still good" — coarse, absolute, and the only one of the two that can go
 //   red for a change that reorders work without adding any.
-const CRITICAL_PATH_BUDGET_KB = 150
+const CRITICAL_PATH_BUDGET_KB = 165
 
 // The same path counted in FILES, because first paint on CI tracked the
 // number of modulepreload requests far more closely than their bytes — see

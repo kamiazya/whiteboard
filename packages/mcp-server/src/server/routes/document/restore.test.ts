@@ -7,7 +7,7 @@ import { textNode } from '@kamiazya/whiteboard-model/test-utils'
 import { apiErrorReason, type ServerDeps } from '@kamiazya/whiteboard-server-core'
 import { Hono } from 'hono'
 import { LoroDoc } from 'loro-crdt'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   createTestDocument,
   documentIdAt,
@@ -43,8 +43,7 @@ beforeEach(async () => {
 })
 
 const { createRestoreRouter } = await import('./restore.js')
-const { clearDocCacheForTests, peekDoc } = await import('../../store/doc-cache.js')
-const { getDoc, saveDocument, getDocumentKind, loadDocument, onWorkspaceDocUpdated } = await import(
+const { saveDocument, getDocumentKind, loadDocument, onWorkspaceDocUpdated } = await import(
   '../../store/document-store.js'
 )
 const { countSpatialNodes } = await import('@kamiazya/whiteboard-loro-adapter')
@@ -59,9 +58,6 @@ const createRouter = () =>
 // restore-race.test.ts's documented cycle workaround for document.ts's
 // dynamic import.
 await import('../../sync-audience.js')
-
-beforeEach(clearDocCacheForTests)
-afterEach(clearDocCacheForTests)
 
 describe('restore router', () => {
   it('returns a Hono instance', () => {
@@ -272,7 +268,7 @@ describe('POST /api/workspaces/:workspaceId/documents/:documentId/versions/:id/r
     expect(resRestore.status).toBe(200)
   })
 
-  it('evicts the cached doc when saveDocument fails during in-place restore, so a subsequent read does not serve the un-persisted reconcile', async () => {
+  it('serves the stored content after the save fails during in-place restore, not the un-persisted reconcile', async () => {
     const app = createRouter()
 
     // Step 1: seed with keep-me.
@@ -299,14 +295,12 @@ describe('POST /api/workspaces/:workspaceId/documents/:documentId/versions/:id/r
     initial.commit()
     await seed('canvas-a', initial.export({ mode: 'update', from: vv1 }) as Uint8Array<ArrayBuffer>)
 
-    expect(peekDoc(SESSION1, 'canvas-a')).toBeDefined()
-
     // Fail the workspace-record save itself — the persistence step at the
-    // end of saveDocument — after reconcile+commit have already mutated the
-    // cached projection AND the live workspace doc.
-    const { DocumentStoreWorkspaceDocs } = await import('@kamiazya/whiteboard-workspace-index')
+    // end of the restore — after reconcile+commit have already mutated the
+    // live workspace doc.
+    const { RecordStoreWorkspaceDocs } = await import('@kamiazya/whiteboard-workspace-index')
     const saveSpy = vi
-      .spyOn(DocumentStoreWorkspaceDocs.prototype, 'save')
+      .spyOn(RecordStoreWorkspaceDocs.prototype, 'save')
       .mockRejectedValueOnce(new Error('simulated snapshot failure'))
 
     const restoreRes = await app.request(
@@ -316,16 +310,14 @@ describe('POST /api/workspaces/:workspaceId/documents/:documentId/versions/:id/r
     saveSpy.mockRestore()
 
     expect(restoreRes.status).toBe(500)
-    // The cache must be evicted: without eviction, the reconciled-but-never-
-    // saved tombstone state would keep serving from memory.
-    expect(peekDoc(SESSION1, 'canvas-a')).toBeUndefined()
-
-    const reloaded = await getDoc(SESSION1, 'canvas-a')
+    // The record is dropped: kept, the reconciled-but-never-saved tombstone
+    // state would keep serving from memory.
+    const reloaded = await loadDocument(SESSION1, 'canvas-a')
     const ids = Object.keys(reloaded.getMap('nodes').toJSON()).sort()
     expect(ids).toEqual(['added-after-v1', 'keep-me'])
   })
 
-  it('evicts the cached doc when reconcile/commit itself fails during in-place restore, not only when saveDocument fails', async () => {
+  it('drops the record unsaved when the write at the document node itself fails during in-place restore, not only when the save fails', async () => {
     const app = createRouter()
 
     const initial = new LoroDoc()
@@ -348,28 +340,29 @@ describe('POST /api/workspaces/:workspaceId/documents/:documentId/versions/:id/r
     initial.commit()
     await seed('canvas-a', initial.export({ mode: 'update', from: vv1 }) as Uint8Array<ArrayBuffer>)
 
-    expect(peekDoc(SESSION1, 'canvas-a')).toBeDefined()
-
-    // The reconcile has already mutated the live cached doc by the time its
-    // commit() runs, so a throw here must still evict the cache -- not only
-    // the saveDocument failure path further down. Spied on the cached
-    // INSTANCE, not the prototype: version machinery commits its own clones
-    // and projections first, and those must pass through.
-    const cachedLive = peekDoc(SESSION1, 'canvas-a')!
-    const commitSpy = vi.spyOn(cachedLive, 'commit').mockImplementationOnce(() => {
-      throw new Error('simulated commit failure')
-    })
+    // The write at the document's node has already mutated the cached record
+    // by the time its commit() runs, so a throw here must still drop the
+    // record unsaved — not only the save failure path above. Spied on the
+    // cached INSTANCE, not the prototype: version machinery commits its own
+    // clones and projections first, and those must pass through.
+    const { failWritesToWorkspaceRecord } = await import('../../store/_test-workspace-record.js')
+    const { _heldWorkspaceRecordForTests } = await import('../../store/workspace-doc-cache.js')
+    const { held: cachedRecord, restore: restoreWrites } = await failWritesToWorkspaceRecord(
+      SESSION1,
+      new Error('simulated commit failure'),
+      { once: true },
+    )
 
     const restoreRes = await app.request(
       `/api/workspaces/${SESSION1}/documents/${await documentIdAt(serverDeps, SESSION1, 'canvas-a')}/versions/${saveBody.version.id}/restore`,
       { method: 'POST' },
     )
-    commitSpy.mockRestore()
+    restoreWrites()
 
     expect(restoreRes.status).toBe(500)
-    expect(peekDoc(SESSION1, 'canvas-a')).toBeUndefined()
+    expect(_heldWorkspaceRecordForTests(SESSION1)).not.toBe(cachedRecord)
 
-    const reloaded = await getDoc(SESSION1, 'canvas-a')
+    const reloaded = await loadDocument(SESSION1, 'canvas-a')
     const ids = Object.keys(reloaded.getMap('nodes').toJSON()).sort()
     expect(ids).toEqual(['added-after-v1', 'keep-me'])
   })
@@ -398,11 +391,11 @@ describe('POST /api/workspaces/:workspaceId/documents/:documentId/versions/:id/r
   })
 })
 
-// targetPath + overwrite must reconcile onto the target's LIVE cached doc
+// targetPath + overwrite must reconcile onto the target's LIVE record
 // instead of replacing persistence, so connected clients stay on the same
 // CRDT lineage and converge through the normal update broadcast.
 describe('overwrite restore reconciles instead of replacing', () => {
-  it('targetPath === path with overwrite:true reconciles the live doc in place and broadcasts an update', async () => {
+  it('targetPath === path with overwrite:true writes the past at the document node and broadcasts an update', async () => {
     const app = createRouter()
 
     // v1: one element.
@@ -427,9 +420,6 @@ describe('overwrite restore reconciles instead of replacing', () => {
     initial.commit()
     await seed('canvas-a', initial.export({ mode: 'update', from: vv1 }) as Uint8Array<ArrayBuffer>)
 
-    const docBefore = peekDoc(SESSION1, 'canvas-a')
-    expect(docBefore).toBeDefined()
-
     // The restore persists through the workspace record; its funnel — the
     // only fan-out left — carries the persisted bytes to subscribers.
     const funnelUpdates: Array<{ workspaceId: string; byteLength: number }> = []
@@ -451,10 +441,6 @@ describe('overwrite restore reconciles instead of replacing', () => {
       stopFunnel()
     }
     expect(restoreRes.status).toBe(200)
-
-    // Same object identity: the cached doc was mutated in place, not
-    // replaced by a differently-lineaged document loaded from `past`.
-    expect(peekDoc(SESSION1, 'canvas-a')).toBe(docBefore)
 
     expect(funnelUpdates).toHaveLength(1)
     expect(funnelUpdates[0]?.workspaceId).toBe(SESSION1)

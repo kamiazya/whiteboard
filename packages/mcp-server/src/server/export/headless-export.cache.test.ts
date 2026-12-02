@@ -1,16 +1,9 @@
-// The export path reads documents through a `(workspaceId, path)`-keyed LRU
-// of live LoroDoc instances. The MCP tool surface writes them by documentId,
-// with a fresh LoroDoc per call, and nothing on that path touches the cache —
-// so an export can serve bytes from before an agent's edit.
-//
-// It fails in the worst available shape: both loaders answer "nothing found"
-// with an EMPTY document rather than an error, so a stale or missed read is
-// indistinguishable from a canvas that really is empty. The route returns 200
-// and a file path for a picture of nothing.
-//
-// Deliberately not mocking the store. The existing `headless-export.test.ts`
-// calls `clearDocCacheForTests()` in beforeEach AND afterEach, which designs this defect
-// out of every case in the file; this one exists to keep the cache in play.
+// The MCP tool surface writes documents by documentId with a fresh LoroDoc per
+// call, and the export reads them by path from the workspace record. Both
+// loaders answer "nothing found" with an EMPTY document rather than an error,
+// so a missed read is indistinguishable from a canvas that really is empty: the
+// route returns 200 and a file path for a picture of nothing. The store is not
+// mocked, so the export meets the record exactly as a tool's save leaves it.
 
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -34,8 +27,7 @@ vi.mock('../config.js', () => ({
 }))
 
 const { exportCanvasHeadlessSvg } = await import('./headless-export.js')
-const { saveDocument, getDoc } = await import('../store/document-store.js')
-const { clearDocCacheForTests } = await import('../store/doc-cache.js')
+const { saveDocument, loadDocument } = await import('../store/document-store.js')
 const { getDb } = await import('../store/db/index.js')
 const { LibsqlDocumentStore } = await import('../store/libsql/libsql-document-store.js')
 const { resolveDocumentIdAtPath } = await import('../store/document-store.js')
@@ -45,11 +37,9 @@ const PATH = 'design'
 
 beforeEach(async () => {
   tempDir = await mkdtemp(join(tmpdir(), 'whiteboard-export-cache-test-'))
-  clearDocCacheForTests()
 })
 
 afterEach(async () => {
-  clearDocCacheForTests()
   await rm(tempDir, { recursive: true, force: true })
 })
 
@@ -64,12 +54,15 @@ function textDoc(text: string): LoroDoc {
  * The MCP tool surface's write, reproduced exactly: resolve the documentId,
  * build a FRESH LoroDoc, and save it against `document:<id>` through the
  * store the composition root actually injects — WorkspaceRoutedDocumentStore,
- * which merges the write into the live cached projection and the workspace
- * record. That freshness is the whole point — a caller mutating the cached
- * instance in place leaves the cache correct by identity, and every tool
- * call does the opposite.
+ * which writes it into the workspace record. That freshness is the whole
+ * point — a caller mutating the cached instance in place leaves the cache
+ * correct by identity, and every tool call does the opposite. `basedOn` is
+ * the stamp the tool's load answered, when it loaded before another writer.
  */
-async function writeThroughToolPath(text: string): Promise<void> {
+async function writeThroughToolPath(
+  text: string,
+  basedOn?: Uint8Array<ArrayBuffer>,
+): Promise<void> {
   const db = await getDb(tempDir)
   const documentId = await resolveDocumentIdAtPath(WORKSPACE, PATH)
   if (documentId === undefined || documentId === null) throw new Error('no documentId for path')
@@ -83,17 +76,24 @@ async function writeThroughToolPath(text: string): Promise<void> {
     // The tools' own value (`document-io.ts`). It is what tells a reader the
     // stored bytes are ahead of anything it is holding.
     frontier: doc.oplogVersion().encode() as Uint8Array<ArrayBuffer>,
+    ...(basedOn === undefined ? {} : { basedOn }),
   })
 }
 
-describe('an export after an agent edit', () => {
-  it('renders what the tool wrote, not what was cached before it', async () => {
-    await saveDocument(WORKSPACE, PATH, new LoroDoc())
+async function stampOfStored(): Promise<Uint8Array<ArrayBuffer>> {
+  const documentId = await resolveDocumentIdAtPath(WORKSPACE, PATH)
+  if (documentId === undefined || documentId === null) throw new Error('no documentId for path')
+  const { WorkspaceRoutedDocumentStore } = await import('../store/workspace-plane.js')
+  const loaded = await new WorkspaceRoutedDocumentStore(
+    new LibsqlDocumentStore(await getDb(tempDir)),
+  ).loadSnapshot({ docRef: { kind: 'document', workspaceId: WORKSPACE, documentId } })
+  if (loaded === null) throw new Error('nothing stored')
+  return loaded.frontier
+}
 
-    // Stands in for anything that opens the document BY PATH between the
-    // create and the edit — a browser tab's WS connect, a snapshot GET, a
-    // version read. Each populates this cache; none is unusual.
-    await getDoc(WORKSPACE, PATH)
+describe('an export after an agent edit', () => {
+  it('renders what the tool wrote, not what the document held before it', async () => {
+    await saveDocument(WORKSPACE, PATH, new LoroDoc())
 
     await writeThroughToolPath('日本語のテキスト')
 
@@ -107,15 +107,15 @@ describe('an export after an agent edit', () => {
     expect(svg).toContain('日本語のテキスト')
   })
 
-  // Two writers, neither a prefix of the other: an open editor holding the
-  // cached document while an agent writes the same one. The frontier
-  // comparison answers `undefined` here rather than "behind", and treating
-  // that as up-to-date would drop the agent's node while looking correct —
-  // the editor's own edit is still there, so the export is not obviously
-  // wrong.
+  // Two writers, neither a prefix of the other: an editor saves through the
+  // route while an agent that loaded before it saves its own copy. Treating
+  // the agent's copy as the whole document would drop the editor's node while
+  // looking correct — the agent's own edit is still there, so the export is
+  // not obviously wrong.
   it('merges a diverged history instead of preferring the copy it holds', async () => {
     await saveDocument(WORKSPACE, PATH, new LoroDoc())
-    const cached = await getDoc(WORKSPACE, PATH)
+    const loadedAt = await stampOfStored()
+    const cached = await loadDocument(WORKSPACE, PATH)
     cached
       .getMap('nodes')
       .set(
@@ -123,8 +123,9 @@ describe('an export after an agent edit', () => {
         textNode({ id: 'editor', x: 0, y: 200, width: 300, height: 80, text: 'from the editor' }),
       )
     cached.commit()
+    await saveDocument(WORKSPACE, PATH, cached, { overwrite: true })
 
-    await writeThroughToolPath('from the agent')
+    await writeThroughToolPath('from the agent', loadedAt)
 
     const { svg } = await exportCanvasHeadlessSvg({
       layoutCore: async () => testLayoutCore(),
@@ -139,7 +140,6 @@ describe('an export after an agent edit', () => {
 
   it('is not merely a smaller picture — the empty case is a valid-looking export', async () => {
     await saveDocument(WORKSPACE, PATH, new LoroDoc())
-    await getDoc(WORKSPACE, PATH)
     await writeThroughToolPath('hello')
 
     const { svg } = await exportCanvasHeadlessSvg({

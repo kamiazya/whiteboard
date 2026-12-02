@@ -203,6 +203,18 @@ const PUBLISHED_WITHOUT_CONSUMER: readonly string[] = [
 
 /** Kept on purpose, each with why. */
 const INTENTIONAL: Readonly<Record<string, string>> = {
+  'packages/plugin-visual/src/emoji/searchable.ts#emojiSearchTerms':
+    "every catalog character's search terms, which emoji-search-table.test.ts writes out as the table the Rust core reads (`emoji-search-terms.tsv`); the shipped reader is `emojiSearchText` beside it",
+  'packages/mcp-server/src/server/store/document-store.ts#saveDocument':
+    'a document handed to the store as a LoroDoc, which the store and route tests build their fixtures with; its shipped caller is `saveDocumentBytes` beside it, which opens the bytes it is given as a document first',
+  'packages/loro-adapter/src/workspace-tree.ts#resolveWorkspaceDocument':
+    "the document a path names, read from a LoroDoc workspace record, which the store tests inspect the cached instance through; shipped reads resolve a path through a record session's `workspaceDocumentEntry` query, which both record kinds answer",
+  'packages/mcp-server/src/server/store/workspace-doc-cache.ts#workspaceDocCacheMaxEntries':
+    "how many records the cache keeps resident, which the cache's tests fill past to watch the bound drop one; nothing shipped asks, since the cache applies it itself",
+  'packages/mcp-server/src/server/store/workspace-doc-cache.ts#releaseWorkspaceDocLoan':
+    'gives back the loan a cache-backed `WorkspaceDocs` made of a record, which the store tests do for a record they opened through it; shipped holders release it through the index kind `cacheBackedRecordKind` builds',
+  'packages/mcp-server/src/server/store/workspace-record-kind.ts#LEASE_IDLE_MS':
+    "how long an unused lease is kept, which the idle-release test advances time past; the lease kind's own `idleMs` is the one shipped reader",
   'packages/canvas-render/src/edge-arrows.ts#edgeArrowEnds':
     "which ends of an edge carry an arrowhead, the TypeScript statement of the rule the core's routing is checked against: its shipped consumers left with the TypeScript SVG backend (ADR-0054 A3.6), and edge-touching-boxes.rust.test.ts asks it, independently of the core, whether the router's touching-box path ends in a head",
   'packages/scene/src/scene-graph.ts#ShapeSceneNode':
@@ -255,6 +267,14 @@ const INTENTIONAL: Readonly<Record<string, string>> = {
     "production reaches it through contentDigestOf, which hashes its output; exported so a property can hold its stack form to the recursive form it replaced, which a digest's equality cannot show",
   'packages/loro-adapter/src/engine/journal.ts#journaledEngine':
     'the host-side journal over any CRDT engine, which rebuilds a handle the wasm core lost; the web host that wraps its engine in it is a later migration, so only the conformance suite reaches it',
+  'packages/loro-adapter/src/engine/lease.ts#WriteRefusedError':
+    "the typed refusal the kit's write throws for a refused batch; the first host to write through a lease catches it, and only lease.test.ts reaches it until then",
+  'packages/loro-adapter/src/document-edit.ts#applyDocumentEdit':
+    "a planned edit applied to a LoroDoc; both keepers apply the same edit as the engine's writes now (`documentEditWrites`), whose test holds the two to each other and which the reference-graph plan tests read the planners' output through",
+  'packages/loro-adapter/src/direct-target.ts#directTarget':
+    'a plain LoroDoc as a WriteTarget; the editing session writes through the engine now, and the command-writes tests drive the same plans over a LoroDoc to hold the two to each other',
+  'packages/loro-adapter/src/name-from-title.ts#readWorkspaceDocumentName':
+    'the Loro read of a document name on a workspace record; the editing session reads it from the engine entry now, and the browser keeper tests read a name back through it from the record they hold',
   'packages/loro-adapter/src/engine/readers.ts#READERS':
     "the engine's reader table, which the engine reads through readQuery; exported so the recorded read oracle's recorder and replay ask the same table the engine answers from",
   'packages/loro-adapter/src/engine/readers.ts#CONTENT_QUERIES':
@@ -381,6 +401,8 @@ const INTENTIONAL: Readonly<Record<string, string>> = {
     'the published type of nodeEmbedSchema on the package export-star surface, generated beside its schema so a hand-written drift cannot arise',
   'packages/model/src/generated/spatial.zod.ts#canvasCommentSchema':
     'the render-time view of a comment on the package export-star surface, generated from the contract; spatial.contract.test.ts pins its refusals',
+  'packages/model/src/generated/refusal-codes.ts#REFUSAL_CODES':
+    'the generated aggregate of every code, kept off the runtime path so a bundle imports only the codes it uses; refusals.test.ts holds it equal to the contract',
   'packages/model/src/trust.ts#trustTier':
     'the OKF §5.3 tier rule, kept ahead of its first surface; ADR-0039 and package-model.md name it as a model contract its tests spec',
   'packages/server-core/src/search/search-corpus.ts#CORPUS_DOCUMENTS':

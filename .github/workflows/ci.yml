@@ -671,8 +671,14 @@ jobs:
   widget-smoke:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    env:
-      WHITEBOARD_CHROME_PATH: /usr/bin/google-chrome-stable
+    # No WHITEBOARD_CHROME_PATH here, unlike the other browser jobs: the
+    # runner's full Chrome 158 (image 20261122) aborts with
+    # "site_instance_impl.cc Check failed: has_site_" as soon as a page adds a
+    # sandbox="allow-scripts" srcdoc iframe — reproduced with a minimal page
+    # carrying nothing of ours — while Playwright's headless shell of the same
+    # build does not. Until a runner image ships a full Chrome without the
+    # crash, the smoke runs on the headless shell installed below; put the
+    # env back then, since the full browser is what a user's host runs.
     steps:
       # Two commits, so the merge commit's first parent (the base tip) is
       # there to diff against.
@@ -706,6 +712,10 @@ jobs:
       - name: Build canvas-viewer widget
         if: steps.scope.outputs.run == 'true'
         run: pnpm --filter @kamiazya/whiteboard-canvas-viewer build:widget
+
+      - name: Install Playwright headless shell
+        if: steps.scope.outputs.run == 'true'
+        run: pnpm --filter @kamiazya/whiteboard-canvas-viewer exec playwright install --only-shell chromium
 
       - name: Widget smoke
         if: steps.scope.outputs.run == 'true'
@@ -1075,7 +1085,8 @@ jobs:
 
   # The Cargo workspace (crates/, ADR-0054): every merge gate `pnpm
   # rust:check` runs, the wasm release build, and the Linux leg of the release
-  # gates. Scoped by PATH (affected.mjs's PATH_JOBS): a change to no Cargo
+  # gates. The wasm32 cross-target tests are `rust-cross-target`, beside it.
+  # Scoped by PATH (affected.mjs's PATH_JOBS): a change to no Cargo
   # file or crate skips it, and a crates-only change runs it and not the
   # vitest matrix.
   #
@@ -1195,6 +1206,76 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         run: pnpm rust:release:check
 
+  # QR-21 layer 3: every core, ports, ops and adapters crate's tests on
+  # wasm32 under Node beside native, the two counts compared (`cargo xtask
+  # cross-target`, `pnpm rust:cross-target` locally). Its own job because it
+  # is the slowest Rust gate and grows with every crate: inside `rust` it took
+  # 24m38s of a 37m40s `rust:check` and pushed that job past its timeout.
+  # Same scope as `rust`. RUSTFLAGS is left unset for the reason given there.
+  rust-cross-target:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: '0'
+    steps:
+      # Two commits, so the merge commit's first parent (the base tip) is
+      # there to diff against.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      # This job's share of the change scope, computed here rather than read
+      # from the `scope` job: see that job's comment for why there is no hop.
+      - name: Detect change scope
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+        run: node tools/checks/src/affected-cli.mjs job rust-cross-target --event "$EVENT"
+
+      - name: Not affected by this change
+        if: steps.scope.outputs.run != 'true'
+        env:
+          REASON: ${{ steps.scope.outputs.reason }}
+        # An annotation, so the skip and its reason show on the run summary.
+        run: echo "::notice title=Not affected by this change::$REASON"
+
+      # wasm-bindgen-test-runner runs the wasm32 tests under Node: the Node
+      # .node-version names, as in the `rust` job. No pnpm: the xtask is Cargo.
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        if: steps.scope.outputs.run == 'true'
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      # rust-toolchain.toml pins the channel, its components and the wasm32
+      # target; a bare `toolchain install` reads it.
+      - name: Rust toolchain (rust-toolchain.toml)
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          rustup toolchain install
+          rustup show
+
+      # wasm-bindgen-test-runner, the wasm32 runner .cargo/config.toml names,
+      # at the version Cargo.toml pins; `fallback: none` as in `rust`.
+      - uses: taiki-e/install-action@c509219cf42fba86913069efd0ade2458c59337b # v2.90.1
+        if: steps.scope.outputs.run == 'true'
+        with:
+          tool: wasm-bindgen@0.2.130
+          fallback: none
+
+      # Saved from main only, as in `rust`.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.scope.outputs.run == 'true'
+        with:
+          workspaces: . -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Cross-target tests (cargo xtask cross-target)
+        if: steps.scope.outputs.run == 'true'
+        run: cargo xtask cross-target
+
   # The fuzz targets a change can reach, about 30 s each without a sanitizer
   # (`pnpm rust:fuzz:pr`); rust-fuzz-nightly.yml runs every target for
   # minutes under ASan. Same scope as `rust`. A pull request selects targets
@@ -1284,12 +1365,14 @@ jobs:
             crates/fuzz/regressions
           retention-days: 14
 
-  # The legs rust-mutants fans out to. A pull request is planned from the
-  # mutants its diff lists (cargo-mutants parses, it builds nothing), grouped
-  # by the tests that can observe them (the mutated package and the workspace
-  # members that depend on it) and sharded by group: none, or a scope that does
-  # not reach the job, runs no leg; any other event runs eight over the whole
-  # workspace. A list or workspace graph that cannot be read plans those eight.
+  # The legs rust-mutants fans out to. A pull request or a push to main is
+  # planned from the mutants its diff lists (cargo-mutants parses, it builds
+  # nothing), grouped by the tests that can observe them (the mutated package
+  # and the workspace members that depend on it) and sharded by group: none, or
+  # a scope that does not reach the job, runs no leg; a merge queue runs eight
+  # over the whole workspace. A list or workspace graph that cannot be read
+  # plans those eight, so the steps below install cargo-mutants on exactly the
+  # events the planner narrows (IN_DIFF_EVENTS).
   # The decision is `shardPlan` in tools/checks/src/rust-mutants-ledger.mjs.
   rust-mutants-plan:
     runs-on: ubuntu-24.04
@@ -1312,11 +1395,11 @@ jobs:
         run: node tools/checks/src/affected-cli.mjs job rust-mutants --event "$EVENT"
 
       - name: Rust toolchain (rust-toolchain.toml)
-        if: github.event_name == 'pull_request' && steps.scope.outputs.run != 'false'
+        if: (github.event_name == 'pull_request' || github.event_name == 'push') && steps.scope.outputs.run != 'false'
         run: rustup toolchain install
 
       - name: Restore cargo-mutants
-        if: github.event_name == 'pull_request' && steps.scope.outputs.run != 'false'
+        if: (github.event_name == 'pull_request' || github.event_name == 'push') && steps.scope.outputs.run != 'false'
         id: mutants-bin
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -1324,7 +1407,7 @@ jobs:
           key: cargo-mutants-27.1.0
 
       - name: cargo-mutants
-        if: github.event_name == 'pull_request' && steps.scope.outputs.run != 'false' && steps.mutants-bin.outputs.cache-hit != 'true'
+        if: (github.event_name == 'pull_request' || github.event_name == 'push') && steps.scope.outputs.run != 'false' && steps.mutants-bin.outputs.cache-hit != 'true'
         run: cargo install --locked cargo-mutants --version 27.1.0
 
       - name: Plan the legs
@@ -1418,9 +1501,10 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         run: node tools/checks/src/rust-mutants.mjs baseline
 
-      # A push to main judges the merged change the same way, against HEAD^1:
-      # the whole workspace still holds survivors nobody has classified, so a
-      # full run here would fail every merge on mutants it did not add.
+      # A push to main judges the merged change the same way, against HEAD^1
+      # and by the same per-crate test sets: the whole workspace still holds
+      # survivors nobody has classified, so a full run here would fail every
+      # merge on mutants it did not add.
       - name: Mutants in this change (${{ matrix.leg }})
         if: steps.scope.outputs.run == 'true'
         env:
@@ -1565,6 +1649,7 @@ jobs:
       - verify
       - dry-run-docker
       - rust
+      - rust-cross-target
       - rust-fuzz-pr
       - rust-mutants-plan
       - rust-mutants

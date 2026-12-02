@@ -13,16 +13,17 @@
  * Both dirs are seeded, so a worker that follows the global works on a real
  * directory and answers with the wrong contents rather than failing loudly.
  */
+
 import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { readWorkspaceDocuments } from '@kamiazya/whiteboard-loro-adapter'
 import { type ServerDeps, wbDocumentCreate } from '@kamiazya/whiteboard-server-core'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { bootSelfHostDeps } from '../di/boot-self-host-deps.js'
 import { resetDataDirForTests, setDataDirForTests } from '../shared/data-dir-secure.js'
 import type { BackgroundWork } from './background-work.js'
 import { captureLogsForTests } from './log.js'
+import { documentOf } from './routes/_test-helpers.js'
 import {
   createSharedWorkers,
   type SharedWorkerFactories,
@@ -31,9 +32,12 @@ import {
 import { disposeAutoCompact, uninstallAutoCompact } from './store/auto-compact.js'
 import { type BackupSchedulerOptions, createBackupScheduler } from './store/backup-scheduler.js'
 import { clearDbCacheForTests, closeDb, getDb } from './store/db/index.js'
-import { clearDocCacheForTests } from './store/doc-cache.js'
 import { createFileGcSweeper, type FileGcSweeper } from './store/file-gc-sweeper.js'
-import { _clearWorkspaceDocCacheForTests } from './store/workspace-doc-cache.js'
+import { globalStoreScope } from './store/store-scope.js'
+import {
+  _clearWorkspaceDocCacheForTests,
+  withStoredWorkspaceRecord,
+} from './store/workspace-doc-cache.js'
 
 const WS = '01ZVM89A4A1V9FS03Z9J64KEK1'
 const SERVED_ONLY = 'only-in-served'
@@ -52,7 +56,6 @@ afterEach(async () => {
   vi.useRealTimers()
   uninstallAutoCompact()
   await disposeAutoCompact()
-  clearDocCacheForTests()
   _clearWorkspaceDocCacheForTests()
   await closeDb(served)
   await closeDb(ambient)
@@ -133,10 +136,10 @@ describe('the shared workers over a dir the process global does not name', () =>
 
   it('folds the served workspace record once a save has been quiet', async () => {
     const { boot } = await bootBoth()
-    const doc = await boot.serverDeps.liveDocuments.get(WS, 'note')
+    const doc = await documentOf(boot.serverDeps, WS, 'note')
     // A version is what makes the record worth folding. The ambient dir holds
     // none, so a fold of THAT record declines `no-versions`.
-    await boot.serverDeps.versions.save(WS, 'note', doc, { auto: false })
+    await boot.serverDeps.versions.save(WS, 'note', { auto: false })
     const logs = captureLogsForTests('info')
     try {
       const work = declared(
@@ -148,7 +151,9 @@ describe('the shared workers over a dir the process global does not name', () =>
       )
       work.worker?.start()
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-      await boot.serverDeps.liveDocuments.save(WS, 'note', doc, { overwrite: true })
+      await boot.serverDeps.liveDocuments.create(WS, 'note', doc.export({ mode: 'snapshot' }), {
+        overwrite: true,
+      })
       await vi.advanceTimersByTimeAsync(31_000)
       vi.useRealTimers()
       await work.worker?.stop()
@@ -174,14 +179,27 @@ describe('the shared workers over a dir the process global does not name', () =>
       },
     })
 
-    const live = await docs?.liveDoc(WS)
-    expect(live ? readWorkspaceDocuments(live).map((entry) => entry.path) : []).toContain(
-      SERVED_ONLY,
-    )
-    // Present in one record only, so a tail over the other cannot open it.
-    await boot.serverDeps.documentIndex.createWorkspace({
-      workspaceId: '0167ZVW5JTK6PNPG242QD3F8DE',
-    })
-    expect(await docs?.docs.open('0167ZVW5JTK6PNPG242QD3F8DE')).not.toBeNull()
+    // Follows the record of the served directory.
+    const followed = await docs?.follow(WS, undefined)
+    expect(followed?.cursor).toBeDefined()
+    expect(
+      await withStoredWorkspaceRecord(WS, boot.scope, async (record) =>
+        record === null
+          ? []
+          : (
+              await record.read(
+                { query: 'documents' },
+                { parse: (value) => value as { path: string }[] },
+              )
+            ).map((entry) => entry.path),
+      ),
+    ).toContain(SERVED_ONLY)
+    // Present in one record only, so a tail over the other cannot follow it without minting.
+    const SERVED_ONLY_WORKSPACE_ID = '0167ZVW5JTK6PNPG242QD3F8DE'
+    await boot.serverDeps.documentIndex.createWorkspace({ workspaceId: SERVED_ONLY_WORKSPACE_ID })
+    expect(await docs?.follow(SERVED_ONLY_WORKSPACE_ID, undefined)).toBeDefined()
+    expect(
+      await withStoredWorkspaceRecord(SERVED_ONLY_WORKSPACE_ID, globalStoreScope, async (r) => r),
+    ).toBeNull()
   })
 })

@@ -295,6 +295,12 @@ several instances of one deployment can each take the last place, leaving the
 namespace a few past it. The local daemon serves one person and applies no
 limit.
 
+## Workspace records held in memory
+
+The daemon keeps the stored record of a workspace in the CRDT engine while it serves it. It keeps at most four at once, giving the least recently used one back when a fifth is opened, and gives one back after five minutes unused. These are fixed, not configurable.
+
+The engine's memory is not returned to the operating system when a record is given back; the next record reuses it. What the bound and the idle time limit is therefore the growth of the daemon's resident size, which is set by the most records open at the same time. Measured with workspaces of 360 documents of prose (8.7 MB each as a snapshot): one held workspace takes about 64 MB over a fresh process, four take about 124 MB, and 80 MB stay resident after all four are given back.
+
 ## Version history limits
 
 The daemon keeps a bounded history per document, on the local daemon and in

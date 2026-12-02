@@ -3,7 +3,7 @@
  * WHOLE workspace document, instead of one per document path.
  *
  * Two properties carry the design:
- * - every mutation path funnels through `saveWorkspaceDoc`, so a single
+ * - every mutation path funnels through `saveRecord`, so a single
  *   subscription sees per-document edits too, and
  * - a workspace-granularity import invalidates every cached per-document
  *   projection — without that, the next per-document save would diff STALE
@@ -18,6 +18,7 @@ import {
   readSpatialCanvas,
   resolveWorkspaceDocument,
   writeSpatialCanvas,
+  writeSpatialNode,
 } from '@kamiazya/whiteboard-loro-adapter'
 import { textNode } from '@kamiazya/whiteboard-model/test-utils'
 import type { ServerDeps } from '@kamiazya/whiteboard-server-core'
@@ -48,14 +49,12 @@ vi.mock('../../config.js', () => ({
 const { createDocumentRouter } = await import('../document.js')
 const { listDocuments, loadDocument, onWorkspaceDocUpdated, _clearWorkspaceDocCacheForTests } =
   await import('../../store/document-store.js')
-const { clearDocCacheForTests } = await import('../../store/doc-cache.js')
 const { createIsolatedDb } = await import('../../store/db/test-helpers.js')
 
 let handle: Awaited<ReturnType<typeof createIsolatedDb>>
 beforeEach(async () => {
   tempDir = await mkdtemp(join(tmpdir(), 'ws-doc-route-'))
   handle = await createIsolatedDb({ dataDir: tempDir })
-  clearDocCacheForTests()
   _clearWorkspaceDocCacheForTests()
   // The workspace exists because this fixture says so, not because the first
   // POST created it: that route passes `createWorkspace: true`, which is
@@ -135,8 +134,8 @@ it('POST workspace-document/update lands on the tree and refreshes per-document 
   )
   await createDoc('c')
   await pushDoc(app, new LoroDoc(), ['n-a'])
-  // Warm the per-document projection cache so the test proves invalidation,
-  // not just a cold read.
+  // Read it once before the sync update, so the test proves the update is
+  // seen, not just a cold read.
   expect(
     readSpatialCanvas(await loadDocument('01M8BBN7JS60N0ZAR13NP8SXBF', 'c')).nodes.map((n) => n.id),
   ).toEqual(['n-a'])
@@ -193,7 +192,20 @@ it('a PER-DOCUMENT update reaches a workspace-document subscriber', async () => 
         ).arrayBuffer(),
       ),
     )
-    await pushDoc(app, client, ['n-a', 'n-b'])
+    // A copy cut before the edit carries operations of its own, so what is sent
+    // is the document as it now reads, not an update the live document lacks the base of.
+    for (const id of ['n-b']) {
+      writeSpatialNode(client, textNode({ id, text: id, x: 0, y: 0, width: 10, height: 10 }))
+    }
+    client.commit()
+    await serverDeps.liveDocuments.create(
+      '01M8BBN7JS60N0ZAR13NP8SXBF',
+      'c',
+      client.export({ mode: 'snapshot' }),
+      {
+        overwrite: true,
+      },
+    )
   } finally {
     unsubscribe()
   }

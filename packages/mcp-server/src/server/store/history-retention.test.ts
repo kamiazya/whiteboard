@@ -46,7 +46,6 @@ vi.mock('../config.js', () => ({
 }))
 
 const { saveDocument, compactWorkspace } = await import('./document-store.js')
-const { clearDocCacheForTests } = await import('./doc-cache.js')
 const { purgeDanglingFiles } = await import('./file-gc.js')
 const { FileVersionStore } = await import('./version-store.js')
 const { createIsolatedDb } = await import('./db/test-helpers.js')
@@ -59,7 +58,6 @@ let handle: Awaited<ReturnType<typeof createIsolatedDb>>
 beforeEach(async () => {
   tempDir = await mkdtemp(join(tmpdir(), 'branch-pin-price-'))
   handle = await createIsolatedDb({ dataDir: tempDir })
-  clearDocCacheForTests()
 })
 afterEach(async () => {
   await handle.dispose()
@@ -95,7 +93,7 @@ it('compaction folds to the earliest version alone, with nothing holding it back
     })
   }
   const versionStore = new FileVersionStore()
-  await versionStore.save(WS, 'doc', canvasDoc('later content'), { auto: false, label: 'only' })
+  await versionStore.save(WS, 'doc', { auto: false, label: 'only' })
 
   const result = await compactWorkspace(WS, versionStore)
   expect(result.reason).toBe('ok')

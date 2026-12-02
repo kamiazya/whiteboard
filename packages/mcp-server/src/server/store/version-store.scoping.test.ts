@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { documentFromSnapshot } from '@kamiazya/whiteboard-loro-adapter'
 import type { SpatialCanvas } from '@kamiazya/whiteboard-model'
 import { textNode } from '@kamiazya/whiteboard-model/test-utils'
 import { LoroDoc } from 'loro-crdt'
@@ -10,6 +11,16 @@ import { makeSpatialDoc } from '../../shared/test-utils/spatial-doc.js'
 // What a version lookup may answer for a DIFFERENT workspace, and which end of
 // a document's history each judgement reads. Two workspaces hold a document at
 // the same path, so every id and every row has a plausible wrong owner.
+
+/** A version's past document as a LoroDoc, rebuilt from the bytes the store answers. */
+async function loadPast(
+  versions: { load(workspaceId: string, id: string): Promise<Uint8Array | null> },
+  workspaceId: string,
+  id: string,
+) {
+  const bytes = await versions.load(workspaceId, id)
+  return bytes === null ? null : documentFromSnapshot(bytes)
+}
 
 let tempDir: string
 
@@ -23,8 +34,10 @@ vi.mock('../config.js', () => ({
 }))
 
 const { FileVersionStore } = await import('./version-store.js')
-const { saveDocument, compactWorkspace, getWorkspaceDoc, _clearWorkspaceDocCacheForTests } =
-  await import('./document-store.js')
+const { saveDocument, compactWorkspace, _clearWorkspaceDocCacheForTests } = await import(
+  './document-store.js'
+)
+const { workspaceRecordCopy } = await import('./_test-workspace-record.js')
 const { frontiersToBase64 } = await import('@kamiazya/whiteboard-history')
 const { encodeFrontiers } = await import('loro-crdt')
 
@@ -71,8 +84,7 @@ describe('FileVersionStore workspace scoping and ordering', () => {
     // exists, so a lookup that forgot the workspace filter finds a real row.
     async function foreignVersionId(): Promise<string> {
       await edit('01ECWTM29HBA5A9MXS76EM7JHR', 'b')
-      return (await store.save('01ECWTM29HBA5A9MXS76EM7JHR', 'doc', new LoroDoc(), { auto: false }))
-        .id
+      return (await store.save('01ECWTM29HBA5A9MXS76EM7JHR', 'doc', { auto: false })).id
     }
 
     it('is not answered as adopted into this workspace', async () => {
@@ -85,7 +97,7 @@ describe('FileVersionStore workspace scoping and ordering', () => {
           documentId: 'doc-a',
           createdAt: 1,
           auto: false,
-          frontiers: [],
+          frontiers: new Uint8Array(),
           elementCount: 0,
           contentDigest: 'x',
         },
@@ -110,7 +122,7 @@ describe('FileVersionStore workspace scoping and ordering', () => {
 
     it("is not in this workspace's history under the same document id", async () => {
       await edit('01PAW75F73PVC402Y3V151KT6R', 'a')
-      const saved = await store.save('01PAW75F73PVC402Y3V151KT6R', 'doc', new LoroDoc(), {
+      const saved = await store.save('01PAW75F73PVC402Y3V151KT6R', 'doc', {
         auto: false,
       })
       const own = await handle.db
@@ -157,9 +169,7 @@ describe('FileVersionStore workspace scoping and ordering', () => {
 
     it("counts only this workspace's autos, never a neighbour's under the same document id", async () => {
       await edit('01PAW75F73PVC402Y3V151KT6R', 'one')
-      await at(1_000, () =>
-        store.save('01PAW75F73PVC402Y3V151KT6R', 'doc', new LoroDoc(), { auto: true }),
-      )
+      await at(1_000, () => store.save('01PAW75F73PVC402Y3V151KT6R', 'doc', { auto: true }))
       const own = await handle.db
         .selectFrom('versions')
         .selectAll()
@@ -179,9 +189,7 @@ describe('FileVersionStore workspace scoping and ordering', () => {
         )
         .execute()
       await edit('01PAW75F73PVC402Y3V151KT6R', 'two')
-      await at(100_000, () =>
-        store.save('01PAW75F73PVC402Y3V151KT6R', 'doc', new LoroDoc(), { auto: true }),
-      )
+      await at(100_000, () => store.save('01PAW75F73PVC402Y3V151KT6R', 'doc', { auto: true }))
       expect(await autoRowCount('01PAW75F73PVC402Y3V151KT6R')).toBe(2)
       expect(await autoRowCount('01ECWTM29HBA5A9MXS76EM7JHR')).toBe(50)
     })
@@ -192,7 +200,7 @@ describe('FileVersionStore workspace scoping and ordering', () => {
         documentId: 'doc-a',
         createdAt: 1 + i,
         auto: true,
-        frontiers: [],
+        frontiers: new Uint8Array(),
         elementCount: 0,
         contentDigest: 'x',
       }))
@@ -207,7 +215,7 @@ describe('FileVersionStore workspace scoping and ordering', () => {
         genuine.push(
           (
             await at(1_000 + i, () =>
-              store.save('01PAW75F73PVC402Y3V151KT6R', 'doc', new LoroDoc(), { auto: true }),
+              store.save('01PAW75F73PVC402Y3V151KT6R', 'doc', { auto: true }),
             )
           ).id,
         )
@@ -223,7 +231,7 @@ describe('FileVersionStore workspace scoping and ordering', () => {
         documentId,
         createdAt: now + i,
         auto: true,
-        frontiers: [],
+        frontiers: new Uint8Array(),
         elementCount: 0,
         contentDigest: 'x',
       }))
@@ -250,7 +258,7 @@ describe('FileVersionStore workspace scoping and ordering', () => {
   describe('pruneSandwichedAutoVersions', () => {
     async function saveAt(workspaceId: string, text: string, tMs: number, auto: boolean) {
       await edit(workspaceId, text)
-      return at(tMs, () => store.save(workspaceId, 'doc', new LoroDoc(), { auto }))
+      return at(tMs, () => store.save(workspaceId, 'doc', { auto }))
     }
     const idsOf = async (workspaceId: string): Promise<string[]> =>
       (
@@ -326,7 +334,7 @@ describe('FileVersionStore workspace scoping and ordering', () => {
           documentId: 'doc-a',
           createdAt: 1,
           auto: false,
-          frontiers: [],
+          frontiers: new Uint8Array(),
           elementCount: 2,
           contentDigest: 'x',
         },
@@ -344,7 +352,7 @@ describe('FileVersionStore workspace scoping and ordering', () => {
   describe('isUnchangedSinceLastVersion', () => {
     async function checkpoint(workspaceId: string, text: string, tMs: number): Promise<void> {
       await edit(workspaceId, text)
-      await at(tMs, () => store.save(workspaceId, 'doc', new LoroDoc(), { auto: true }))
+      await at(tMs, () => store.save(workspaceId, 'doc', { auto: true }))
     }
 
     it('judges the document against its NEWEST version', async () => {
@@ -401,16 +409,14 @@ describe('FileVersionStore workspace scoping and ordering', () => {
 
     it("is every version's point in this workspace, however old another workspace's are", async () => {
       await edit('01ECWTM29HBA5A9MXS76EM7JHR', 'b')
-      await at(500, () =>
-        store.save('01ECWTM29HBA5A9MXS76EM7JHR', 'doc', new LoroDoc(), { auto: false }),
-      )
+      await at(500, () => store.save('01ECWTM29HBA5A9MXS76EM7JHR', 'doc', { auto: false }))
       await edit('01PAW75F73PVC402Y3V151KT6R', 'one')
       const first = await at(1_000, () =>
-        store.save('01PAW75F73PVC402Y3V151KT6R', 'doc', new LoroDoc(), { auto: false }),
+        store.save('01PAW75F73PVC402Y3V151KT6R', 'doc', { auto: false }),
       )
       await edit('01PAW75F73PVC402Y3V151KT6R', 'two')
       const second = await at(2_000, () =>
-        store.save('01PAW75F73PVC402Y3V151KT6R', 'doc', new LoroDoc(), { auto: false }),
+        store.save('01PAW75F73PVC402Y3V151KT6R', 'doc', { auto: false }),
       )
 
       const points = (await store.workspaceVersionFrontiers('01PAW75F73PVC402Y3V151KT6R')).map(
@@ -426,10 +432,10 @@ describe('FileVersionStore workspace scoping and ordering', () => {
       // compaction below has something to gain and really runs.
       for (let i = 0; i < 40; i++) await edit('01PAW75F73PVC402Y3V151KT6R', `churn-${i}`)
       const first = await at(1_000, () =>
-        store.save('01PAW75F73PVC402Y3V151KT6R', 'doc', new LoroDoc(), { auto: false }),
+        store.save('01PAW75F73PVC402Y3V151KT6R', 'doc', { auto: false }),
       )
       await edit('01PAW75F73PVC402Y3V151KT6R', 'after')
-      const asSaved = (await store.load('01PAW75F73PVC402Y3V151KT6R', first.id))?.toJSON()
+      const asSaved = (await loadPast(store, '01PAW75F73PVC402Y3V151KT6R', first.id))?.toJSON()
       const { documentId } = await handle.db
         .selectFrom('versions')
         .select('documentId')
@@ -437,7 +443,9 @@ describe('FileVersionStore workspace scoping and ordering', () => {
         .executeTakeFirstOrThrow()
       // Dated before every other row while standing at the HEAD: oldest by
       // time, newest in the history.
-      const head = (await getWorkspaceDoc('01PAW75F73PVC402Y3V151KT6R')).frontiers()
+      const head = encodeFrontiers(
+        (await workspaceRecordCopy('01PAW75F73PVC402Y3V151KT6R')).frontiers(),
+      )
       const carried = { id: 'carried-at-head', documentId, createdAt: 0, auto: false }
       await store.adopt('01PAW75F73PVC402Y3V151KT6R', [
         { ...carried, frontiers: head, elementCount: 1, contentDigest: 'x' },
@@ -446,7 +454,9 @@ describe('FileVersionStore workspace scoping and ordering', () => {
       expect((await compactWorkspace('01PAW75F73PVC402Y3V151KT6R', store)).compacted).toBe(true)
       _clearWorkspaceDocCacheForTests()
       expect(asSaved).toBeDefined()
-      expect((await store.load('01PAW75F73PVC402Y3V151KT6R', first.id))?.toJSON()).toEqual(asSaved)
+      expect((await loadPast(store, '01PAW75F73PVC402Y3V151KT6R', first.id))?.toJSON()).toEqual(
+        asSaved,
+      )
     })
 
     it('is empty for a workspace with no versions', async () => {

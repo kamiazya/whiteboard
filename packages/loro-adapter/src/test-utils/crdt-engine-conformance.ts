@@ -15,16 +15,66 @@
  * it says about it.
  */
 import { readFileSync } from 'node:fs'
-import {
-  base64ToBytes,
-  MARKDOWN_MAX_CHARS,
-  documentEngine as wire,
-} from '@kamiazya/whiteboard-model'
-import { decodeImportBlobMeta, LoroDoc } from 'loro-crdt'
+import { MARKDOWN_MAX_CHARS, documentEngine as wire } from '@kamiazya/whiteboard-model'
+import { decodeImportBlobMeta, type LoroDoc } from 'loro-crdt'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { frontierPairs, type VersionPairs, versionPairs } from '../engine/answers.js'
+import { exportedBytes, frontierPairs, type VersionPairs, versionPairs } from '../engine/answers.js'
 import { journaledEngine } from '../engine/journal.js'
 import type { CrdtEngine } from '../engine/types.js'
+import { describeEngineAnswers } from './crdt-engine-conformance-answers.js'
+import {
+  describeDocumentContentWithTags,
+  describeDocumentKindFallback,
+  describeFork,
+  describeImportJudging,
+  describeImportPending,
+  describeRetiredCommentRows,
+  describeSpliceRuns,
+  describeSpliceRunsRefused,
+  describeSubtreeImport,
+  describeSubtreeRoot,
+  describeUndoHistory,
+  describeVersion,
+  describeVersionDecoding,
+  describeViewMove,
+} from './crdt-engine-conformance-calls.js'
+import { describeEntryByPath } from './crdt-engine-conformance-entry-path.js'
+import {
+  applied,
+  ask,
+  bodyOf,
+  bytesOf,
+  FIRST,
+  held,
+  jsonOf,
+  mutation,
+  openWith,
+  SECOND,
+  splice,
+  WORKSPACE_DOCUMENT,
+  write,
+} from './crdt-engine-conformance-kit.js'
+import {
+  describeOpenWithUpdates,
+  describeReadNow,
+  describeTrim,
+} from './crdt-engine-conformance-lifecycle.js'
+import { describeProjectionExport } from './crdt-engine-conformance-projection.js'
+import { describeRemovedSinceExport } from './crdt-engine-conformance-removed.js'
+import { describeThreadMessageCounts } from './crdt-engine-conformance-threads.js'
+import { describeWorkspaceSyncJudging } from './crdt-engine-conformance-workspace-sync.js'
+import {
+  describeIndexWrites,
+  describeJudgeVocabulary,
+  describeSpliceJudging,
+  describeSpliceWriter,
+  describeSpliceWriterHosted,
+  describeSpliceWriterHostedDocument,
+  describeSubtreeExport,
+  describeUndoJudging,
+  describeWriteJudging,
+  describeWriteJudgingThrow,
+} from './crdt-engine-conformance-writes.js'
 import { fc, withDefaults } from './fast-check.js'
 
 const recorded = (name: string) =>
@@ -63,93 +113,6 @@ interface WriteRow {
   vv: VersionPairs
   frontiers: Array<[string, number]>
   update: string
-}
-
-const bytesOf = (b64: string): Uint8Array => {
-  const bytes = base64ToBytes(b64)
-  if (bytes === null) throw new TypeError('not base64')
-  return bytes
-}
-const decode = (b64: string): LoroDoc => {
-  const doc = new LoroDoc()
-  doc.import(bytesOf(b64))
-  return doc
-}
-// A JSON round trip rather than structuredClone: it drops `undefined` members
-// the way the wire does, which structuredClone keeps.
-const jsonOf = (value: unknown): unknown => JSON.parse(JSON.stringify(value))
-
-/**
- * The document an engine's handle holds, as the bytes it exports and npm
- * loro-crdt reads them. An update carries operations only, so a root container
- * a reader merely opened is not in it; a snapshot carries those too.
- */
-function held(engine: CrdtEngine, handle: number, mode: 'snapshot' | 'update' = 'update'): LoroDoc {
-  return decode(engine.export({ handle, mode }).bytes)
-}
-
-async function ask(
-  engine: CrdtEngine,
-  handle: number,
-  query: string,
-  args?: Record<string, unknown>,
-): Promise<unknown> {
-  const request = wire.readRequestSchema.parse({
-    handle,
-    query: args === undefined ? { query } : { query, args },
-  })
-  return jsonOf(wire.readResponseSchema.parse(await engine.read(request)).value)
-}
-
-async function bodyOf(engine: CrdtEngine, handle: number, documentId?: string): Promise<string> {
-  const answer = (await ask(
-    engine,
-    handle,
-    'markdownBody',
-    documentId === undefined ? undefined : { documentId },
-  )) as { ok: string }
-  return answer.ok
-}
-
-/** A journaled engine adds the `seq` it journalled the update under; the wire's own fields are judged. */
-const mutation = (result: object) => {
-  const { seq: _journalled, ...wireFields } = result as { seq?: number }
-  return wire.mutationResultSchema.parse(wireFields)
-}
-
-/** A mutation the test expects the engine to have applied. */
-function applied(result: object): wire.MutationApplied {
-  const parsed = mutation(result)
-  if (parsed.outcome !== 'applied') {
-    throw new Error(`the engine refused the call as ${parsed.breach.shape}`)
-  }
-  return parsed
-}
-
-function write(engine: CrdtEngine, handle: number, op: string, args: unknown) {
-  return applied(engine.write(wire.writeRequestSchema.parse({ handle, batch: [{ op, args }] })))
-}
-
-function splice(
-  engine: CrdtEngine,
-  handle: number,
-  index: number,
-  remove: number,
-  insert: string,
-  documentId?: string,
-) {
-  return applied(
-    engine.textSplice(
-      wire.textSpliceRequestSchema.parse({
-        handle,
-        ...(documentId === undefined ? {} : { documentId }),
-        text: 'body',
-        index,
-        remove,
-        insert,
-      }),
-    ),
-  )
 }
 
 const versionEntries = (doc: LoroDoc) =>
@@ -283,16 +246,6 @@ function describeWriteReplay(makeEngine: () => CrdtEngine) {
   })
 }
 
-const FIRST = '01J00000000000000000000001'
-const SECOND = '01J00000000000000000000002'
-const WORKSPACE_DOCUMENT = { documentId: FIRST, segment: 'note', kind: 'markdown' }
-
-const openWith = (engine: CrdtEngine, body: string, peer = '1') => {
-  const { handle } = engine.open({ peer })
-  write(engine, handle, 'writeMarkdownBody', { body })
-  return handle
-}
-
 function describeExportAndImport(makeEngine: () => CrdtEngine) {
   describe('export and import', () => {
     it('opens a snapshot as the document it was exported from', async () => {
@@ -312,7 +265,7 @@ function describeExportAndImport(makeEngine: () => CrdtEngine) {
       const opened = b.open({ peer: '2', bytes: a.export({ handle, mode: 'snapshot' }).bytes })
       const from = versionEntries(held(a, handle))
       write(a, handle, 'writeMarkdownBody', { body: 'one two' })
-      const { bytes } = a.export({ handle, mode: 'update', from })
+      const bytes = exportedBytes(a.export({ handle, mode: 'update', from }))
       expect(mutation(b.import({ handle: opened.handle, bytes })).outcome).toBe('applied')
       expect(await bodyOf(b, opened.handle)).toBe('one two')
     })
@@ -475,7 +428,7 @@ function describeChanged(makeEngine: () => CrdtEngine) {
       const edit = splice(a, handle, 0, 0, 'x', FIRST)
       expect(
         mutation(b.import({ handle: there.handle, bytes: edit.localUpdate as string })),
-      ).toEqual({ outcome: 'applied', changed: [FIRST] })
+      ).toEqual({ outcome: 'applied', changed: [FIRST], pending: false })
     })
   })
 }
@@ -525,8 +478,7 @@ function describeRefusal(makeEngine: () => CrdtEngine) {
       expect(await bodyOf(engine, handle)).toBe('kept')
       write(engine, handle, 'writeMarkdownBody', { body: 'still works' })
       expect(await bodyOf(engine, handle)).toBe('still works')
-      // Restoring the version before the refused write replays history.
-    }, 30_000)
+    })
 
     it('refuses an incoming update past a sync limit and keeps the document', async () => {
       const engine = makeEngine()
@@ -575,9 +527,7 @@ function describeJournal(makeEngine: () => CrdtEngine) {
         wire.textSpliceRequestSchema.parse({
           handle,
           text: 'body',
-          index: 5,
-          remove: 0,
-          insert: ' second',
+          runs: [{ index: 5, remove: 0, insert: ' second' }],
         }),
       )
       expect(first.seq).toBe(1)
@@ -610,6 +560,74 @@ function describeJournal(makeEngine: () => CrdtEngine) {
       peerEngine.import({ handle: there.handle, bytes: mine.localUpdate as string })
       expect(await bodyOf(peerEngine, there.handle)).toBe('>base theirs')
     })
+  })
+}
+
+/** The body a fresh engine holds once it has rebuilt a document from its journal. */
+async function rebuiltBody(
+  makeEngine: () => CrdtEngine,
+  journal: Parameters<ReturnType<typeof journaledEngine>['rehydrate']>[0],
+): Promise<string> {
+  const afresh = journaledEngine(makeEngine())
+  return bodyOf(afresh, afresh.rehydrate(journal).handle)
+}
+
+function describeJournalOfParkedUpdates(makeEngine: () => CrdtEngine) {
+  describe('a journal keeps an update opened before the one it builds on', () => {
+    // B is authored on top of A; a keeper's log can hand B over first.
+    const authored = () => {
+      const author = makeEngine()
+      const { handle } = author.open({ peer: '7' })
+      const a = write(author, handle, 'writeMarkdownBody', { body: 'a' }).localUpdate as string
+      const b = splice(author, handle, 1, 0, 'b').localUpdate as string
+      return { a, b }
+    }
+
+    it('rebuilds the body once the missing update arrives', async () => {
+      const { a, b } = authored()
+      const journaled = journaledEngine(makeEngine())
+      const { handle } = journaled.open({ peer: '1', updates: [b] })
+      journaled.import({ handle, bytes: a })
+      expect(await bodyOf(journaled, handle)).toBe('ab')
+      expect(await rebuiltBody(makeEngine, journaled.journal(handle))).toBe('ab')
+    })
+
+    it('does not fold a still-parked update away when the keeper acknowledges', async () => {
+      const { a, b } = authored()
+      const journaled = journaledEngine(makeEngine())
+      const { handle } = journaled.open({ peer: '1', updates: [b] })
+      const mine = write(journaled, handle, 'writeMarkdownBody', { body: 'mine' })
+      journaled.acknowledge(handle, (mine as { seq?: number }).seq ?? 1)
+      journaled.import({ handle, bytes: a })
+      const live = await bodyOf(journaled, handle)
+
+      const afresh = journaledEngine(makeEngine())
+      const again = afresh.rehydrate(journaled.journal(handle))
+      expect(await bodyOf(afresh, again.handle)).toBe(live)
+      expect(afresh.journal(again.handle).pending.length).toBeGreaterThan(0)
+    })
+
+    it('rebuilds a fork that carried a parked update', async () => {
+      const { a, b } = authored()
+      const journaled = journaledEngine(makeEngine())
+      const source = journaled.open({ peer: '1', updates: [b] })
+      const fork = journaled.fork({ handle: source.handle, peer: '2' })
+      journaled.import({ handle: fork.handle, bytes: a })
+      expect(await bodyOf(journaled, fork.handle)).toBe('ab')
+      expect(await rebuiltBody(makeEngine, journaled.journal(fork.handle))).toBe('ab')
+    })
+  })
+}
+
+function describeJournalOfViewCopy(makeEngine: () => CrdtEngine) {
+  it('journals a copy of a view, which has no record of its own', async () => {
+    const journaled = journaledEngine(makeEngine())
+    const { handle } = journaled.open({ peer: '1' })
+    write(journaled, handle, 'writeMarkdownBody', { body: 'then' })
+    const at = journaled.version({ handle }).frontiers
+    const view = journaled.fork({ handle, peer: '2', at })
+    const copy = journaled.fork({ handle: view.handle, peer: '3' })
+    expect(await rebuiltBody(makeEngine, journaled.journal(copy.handle))).toBe('then')
   })
 }
 
@@ -735,7 +753,42 @@ export function describeCrdtEngineConformance(makeEngine: () => CrdtEngine) {
     describeTextSpliceUtf16(makeEngine)
     describeChanged(makeEngine)
     describeRefusal(makeEngine)
+    describeVersion(makeEngine)
+    describeVersionDecoding(makeEngine)
+    describeFork(makeEngine)
+    describeViewMove(makeEngine)
+    describeImportJudging(makeEngine)
+    describeImportPending(makeEngine)
+    describeWorkspaceSyncJudging(makeEngine)
+    describeUndoHistory(makeEngine)
+    describeSpliceRuns(makeEngine)
+    describeSpliceRunsRefused(makeEngine)
+    describeDocumentKindFallback(makeEngine)
+    describeDocumentContentWithTags(makeEngine)
+    describeRetiredCommentRows(makeEngine)
+    describeThreadMessageCounts(makeEngine)
+    describeEngineAnswers(makeEngine)
+    describeSubtreeImport(makeEngine)
+    describeSubtreeRoot(makeEngine)
+    describeReadNow(makeEngine)
+    describeOpenWithUpdates(makeEngine)
+    describeTrim(makeEngine)
+    describeWriteJudging(makeEngine)
+    describeUndoJudging(makeEngine)
+    describeSpliceJudging(makeEngine)
+    describeWriteJudgingThrow(makeEngine)
+    describeJudgeVocabulary()
+    describeSpliceWriter(makeEngine)
+    describeSpliceWriterHosted(makeEngine)
+    describeSpliceWriterHostedDocument(makeEngine)
+    describeIndexWrites(makeEngine)
+    describeSubtreeExport(makeEngine)
+    describeProjectionExport(makeEngine)
+    describeRemovedSinceExport(makeEngine)
+    describeEntryByPath(makeEngine)
     describeJournal(makeEngine)
+    describeJournalOfParkedUpdates(makeEngine)
+    describeJournalOfViewCopy(makeEngine)
     describeConvergence(makeEngine)
   })
 }

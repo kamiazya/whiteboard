@@ -3,6 +3,7 @@ import { documentEngine } from '@kamiazya/whiteboard-model'
 import { describe, expect, it } from 'vitest'
 import { SYNC_TEXT_BREACH_CODES } from '../sync-text-limits.js'
 import { ORACLE_WRITERS } from '../test-utils/crdt-write-oracle.js'
+import { SYNC_WORKSPACE_BREACH_CODES } from '../workspace-sync-limits.js'
 
 /**
  * `contracts/crdt/document-engine.schema.json` is the wire the TypeScript and
@@ -53,6 +54,23 @@ const NOT_ENGINE_WRITERS: Record<string, string> = {
     'pure helper, not a document write; F2 records it for the TS→Rust parity of the helper itself',
 }
 
+/**
+ * Readers the contract names that no row records, because each answers what
+ * recorded readers already answer, together. The conformance suite holds each
+ * to that; recording one would rewrite every row for an answer they imply.
+ */
+const DERIVED_READERS: Record<string, string> = {
+  documentContentWithTags: 'the answers of documentContent and coreFacets, in one read',
+  threadMessageCounts:
+    'how many messages each thread stores, readable or not, which the commentThreads answer cannot say',
+  retiredCommentRows:
+    'how many rows the retired plane holds: the annotations read throws exactly when that is above zero',
+  containerPlace:
+    'which document a container belongs to, from the nodes read and the container itself: its path, and its length when it is text',
+  documentJudgement:
+    'the answers of stateSize, contentDigest, textLimitBreach, spatialNodeCount and documentKind for one document, from one projection',
+}
+
 const sorted = (values: Iterable<string>) => [...values].sort()
 
 describe('the CRDT document-engine contract', () => {
@@ -94,12 +112,17 @@ describe('the CRDT document-engine contract', () => {
     for (const query of readers) {
       expect(documentEngine.querySchema.safeParse({ query }).success, query).toBe(true)
     }
-    expect(sorted(documentEngine.queryNameSchema.options)).toEqual(sorted(readers))
+    for (const derived of Object.keys(DERIVED_READERS)) {
+      expect(readers.has(derived), `${derived} is derived but recorded`).toBe(false)
+    }
+    expect(sorted(documentEngine.queryNameSchema.options)).toEqual(
+      sorted([...readers, ...Object.keys(DERIVED_READERS)]),
+    )
   })
 
   it('names every breach shape the sync judges answer, and nothing else', () => {
     expect(sorted(documentEngine.breachShapeSchema.options)).toEqual(
-      sorted(Object.keys(SYNC_TEXT_BREACH_CODES)),
+      sorted([...Object.keys(SYNC_TEXT_BREACH_CODES), ...Object.keys(SYNC_WORKSPACE_BREACH_CODES)]),
     )
   })
 
@@ -116,6 +139,13 @@ describe('the CRDT document-engine contract', () => {
       { outcome: 'applied', changed: ['doc-1'], localUpdate: 'bG9ybw==' },
       { outcome: 'applied', changed: [] },
       { outcome: 'refused', breach: { shape: 'canvas-size', container: 'cid:root-nodes:Map' } },
+      {
+        outcome: 'refused',
+        breach: {
+          shape: 'too-many-documents',
+          detail: { shape: 'too-many-documents', count: 5001 },
+        },
+      },
     ]
     for (const result of results) {
       expect(documentEngine.mutationResultSchema.parse(result)).toEqual(result)
@@ -141,23 +171,54 @@ describe('the CRDT document-engine contract', () => {
     expect(documentEngine.closeRequestSchema.safeParse({}).success).toBe(false)
   })
 
-  it('refuses a splice that starts or removes below zero', () => {
-    const splice = { handle: 0, text: 'body', index: 0, remove: 0, insert: '' }
+  it('refuses a run that starts or removes below zero, or at a fraction', () => {
+    const splice = { handle: 0, text: 'body', runs: [{ index: 0, remove: 0, insert: '' }] }
     expect(documentEngine.textSpliceRequestSchema.safeParse(splice).success).toBe(true)
     for (const bad of [{ index: -1 }, { remove: -1 }, { index: 1.5 }]) {
-      expect(documentEngine.textSpliceRequestSchema.safeParse({ ...splice, ...bad }).success).toBe(
+      const runs = [{ index: 0, remove: 0, insert: '', ...bad }]
+      expect(documentEngine.textSpliceRequestSchema.safeParse({ ...splice, runs }).success).toBe(
         false,
       )
     }
+    expect(
+      documentEngine.textSpliceRequestSchema.safeParse({ handle: 0, text: 'body', index: 0 })
+        .success,
+    ).toBe(false)
   })
 
-  it('asks an export for what its mode needs: a shallow snapshot names its frontiers', () => {
+  it('names what an import is judged by, and refuses another judge', () => {
+    for (const judge of ['text', 'none']) {
+      expect(
+        documentEngine.importRequestSchema.safeParse({ handle: 0, bytes: 'AA==', judge }).success,
+      ).toBe(true)
+    }
+    expect(documentEngine.importRequestSchema.safeParse({ handle: 0, bytes: 'AA==' }).success).toBe(
+      true,
+    )
+    expect(
+      documentEngine.importRequestSchema.safeParse({ handle: 0, bytes: 'AA==', judge: 'any' })
+        .success,
+    ).toBe(false)
+  })
+
+  it('asks a fork for a peer, and a decode for what it holds', () => {
+    expect(documentEngine.forkRequestSchema.safeParse({ handle: 0 }).success).toBe(false)
+    expect(documentEngine.forkRequestSchema.safeParse({ handle: 0, peer: '2' }).success).toBe(true)
+    expect(documentEngine.decodeRequestSchema.safeParse({ bytes: 'AA==' }).success).toBe(false)
+    expect(
+      documentEngine.decodeRequestSchema.safeParse({ kind: 'other', bytes: 'AA==' }).success,
+    ).toBe(false)
+  })
+
+  it('asks an export for what its mode needs: a shallow snapshot names its frontiers, or the version it is cut at', () => {
     const frontiers = [{ peer: '1', counter: 4 }]
     const requests = [
       { handle: 0, mode: 'snapshot' },
       { handle: 0, mode: 'update' },
       { handle: 0, mode: 'update', from: frontiers },
       { handle: 0, mode: 'shallow-snapshot', frontiers },
+      { handle: 0, mode: 'shallow-snapshot-at-version', version: frontiers },
+      { handle: 0, mode: 'removed-since', since: frontiers },
     ]
     for (const request of requests) {
       expect(
@@ -167,6 +228,10 @@ describe('the CRDT document-engine contract', () => {
     }
     for (const bad of [
       { handle: 0, mode: 'shallow-snapshot' },
+      { handle: 0, mode: 'shallow-snapshot-at-version' },
+      { handle: 0, mode: 'shallow-snapshot-at-version', frontiers },
+      { handle: 0, mode: 'removed-since' },
+      { handle: 0, mode: 'removed-since', version: frontiers },
       { handle: 0, mode: 'snapshot', frontiers },
       { handle: 0, mode: 'snapshot', from: frontiers },
       { handle: 0, mode: 'update', frontiers },

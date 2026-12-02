@@ -2,6 +2,24 @@
   "$comment": "Every `#[expect(lint)]` in the Rust workspace, counted per crate per lint, held from both sides by tools/arch-lint's expect-ledger.test.ts: a new expectation fails until it is listed here with a reason, and an entry whose count no longer matches fails too, so the ledger only shrinks by deletion. A site with two lints counts once for each. The reason is why the lint is wrong FOR THAT CLASS of site; the site's own `reason = \"...\"` says why for the one expression. A lint the workspace should instead satisfy belongs in the code, not here.",
   "entries": [
     {
+      "crate": "crates/adapters/mcp",
+      "lint": "clippy::cast_possible_truncation",
+      "count": 1,
+      "reason": "a JSON-RPC id read as the integer JavaScript reads, checked whole and within 2^53 beside the cast"
+    },
+    {
+      "crate": "crates/ops/ops",
+      "lint": "clippy::cast_possible_truncation",
+      "count": 1,
+      "reason": "a count a text-limit breach carries, which the judge writes as the double of a u32: a whole number in range"
+    },
+    {
+      "crate": "crates/ops/ops",
+      "lint": "clippy::cast_sign_loss",
+      "count": 1,
+      "reason": "the same count as cast_possible_truncation: written from a u32, never negative"
+    },
+    {
       "crate": "crates/bindings/wasm",
       "lint": "clippy::cast_possible_truncation",
       "count": 2,
@@ -54,6 +72,36 @@
       "lint": "clippy::cast_sign_loss",
       "count": 1,
       "reason": "the same cell count read as cast_possible_truncation: clamped to zero or above before the one conversion"
+    },
+    {
+      "crate": "crates/core/crdt",
+      "lint": "clippy::cast_precision_loss",
+      "count": 4,
+      "reason": "a loro integer read as the f64 a JavaScript number holds: npm loro-crdt hands every i64 to JavaScript as a number, so one past +-2^53 rounds the same way there (tests/value_conversion.rs pins 2^53 + 1 and 2^62); the second compares two anchor offsets on the rounded value, which the schema's safe-integer check has already bounded; the third answers a document's state size as the double the TypeScript counts in, a size past 2^53 units being past what a document can hold; the fourth compares two stored numbers in a content restore as JavaScript reads them, rounded the same way"
+    },
+    {
+      "crate": "crates/core/crdt",
+      "lint": "dead_code",
+      "count": 2,
+      "reason": "tests/support is shared by the recordings' tests and each test binary uses some of it; the expectation sits on the module in each binary that leaves some of it unused (annotation_cases.rs, text_limit_cases.rs)"
+    },
+    {
+      "crate": "crates/core/crdt",
+      "lint": "clippy::disallowed_methods",
+      "count": 1,
+      "reason": "tests/rust_to_js.rs regenerates the committed Rust-written corpus when a developer sets WHITEBOARD_RECORD_RUST_CRDT_CORPUS: the one environment read and the one file write, in a test only, since core has no port for either"
+    },
+    {
+      "crate": "crates/core/workspace-index",
+      "lint": "clippy::cast_precision_loss",
+      "count": 1,
+      "reason": "a trash row's stored time, or a container's text length, answered as the double a JavaScript number holds; each is a safe integer, which a double holds exactly"
+    },
+    {
+      "crate": "crates/core/workspace-index",
+      "lint": "dead_code",
+      "count": 6,
+      "reason": "tests/hosted_cases.rs, tests/record_read_cases.rs and tests/workspace_write_cases.rs borrow whiteboard-crdt's shared recording helpers (tests/support) and tests/engine_oracle.rs, tests/hosted_write_cases.rs and tests/workspace_record_write_cases.rs its writer replay (tests/write_replay), and each uses some of them"
     },
     {
       "crate": "crates/core/edge-routing",
@@ -152,6 +200,12 @@
       "reason": "the upstream state machine and tree builder are long functions by design (`state::call` is one match arm per state, 400 lines); they are kept as they are so a later upstream fix can be compared against them, and arch-lint's function-size ledger records each one"
     },
     {
+      "crate": "crates/core/model",
+      "lint": "clippy::inline_always",
+      "count": 1,
+      "reason": "canvas_value's Fields::field, the generic glue instantiated once per field reader over the one non-generic key search: left to the inliner across the crate boundary, its copies measured 12 to 20 KB more of the shipped wasm artifact, past its size ceiling"
+    },
+    {
       "crate": "crates/core/search",
       "lint": "clippy::disallowed_methods",
       "count": 1,
@@ -162,6 +216,18 @@
       "lint": "clippy::struct_excessive_bools",
       "count": 1,
       "reason": "a text run's presence-only flags (emphasis, strong, code, deleted, truncated, overflows) mirror the vocabulary's fields one for one; a flags struct would be a second spelling of the same six words"
+    },
+    {
+      "crate": "crates/core/det",
+      "lint": "clippy::arithmetic_side_effects",
+      "count": 1,
+      "reason": "the proleptic Gregorian date of a day count, bounded by the ECMAScript time range (about 1e8 days), so every intermediate sits orders of magnitude inside i64"
+    },
+    {
+      "crate": "crates/core/det",
+      "lint": "clippy::cast_possible_truncation",
+      "count": 1,
+      "reason": "a millisecond time value truncated toward zero after the range check on the line before, which i64 holds"
     },
     {
       "crate": "crates/fuzz",

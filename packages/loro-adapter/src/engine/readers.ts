@@ -6,14 +6,15 @@
  * tree node. Typed by the contract's `QueryName`, so a reader added to the
  * contract owes an entry here and one removed here fails to compile.
  */
-import type { documentEngine } from '@kamiazya/whiteboard-model'
-import type { LoroDoc } from 'loro-crdt'
+import { type documentEngine, documentKindSchema } from '@kamiazya/whiteboard-model'
+import type { ContainerID, LoroDoc } from 'loro-crdt'
 import { z } from 'zod'
-import { readAnnotations } from '../annotations.js'
-import { readCommentThreads } from '../comment-threads.js'
+import { readAnnotations, retiredCommentRows } from '../annotations.js'
+import { readCommentThreads, threadMessageCounts } from '../comment-threads.js'
+import { containerPlace } from '../container-place.js'
 import type { DocumentContainers } from '../containers.js'
 import { contentDigestOfDocument } from '../content-digest.js'
-import { readDocumentContent } from '../document-content.js'
+import { readContentWithTags, readDocumentContent } from '../document-content.js'
 import {
   readCoreFacets,
   readDocumentKind,
@@ -33,6 +34,11 @@ import { judgeStateWithinTextLimits } from '../sync-text-limits.js'
 import { readThreadMarks } from '../thread-marks.js'
 import { documentsTouchedSince, organisationChangedSince } from '../touched-documents.js'
 import { readWorkspaceFolderNames } from '../workspace-folder-name.js'
+import {
+  nodeByDocumentId,
+  resolveIndexedWorkspaceDocument,
+  resolveIndexedWorkspaceDocumentAtPath,
+} from '../workspace-node-index.js'
 import { readTrashEntries } from '../workspace-trash.js'
 import {
   documentContainers,
@@ -41,19 +47,25 @@ import {
   readWorkspaceDocuments,
   readWorkspaceMeta,
   readWorkspaceNodes,
-  resolveWorkspaceDocumentById,
   unreadableWorkspaceNodes,
 } from '../workspace-tree.js'
-import { type Answer, answerLater, attempt, versionOfPairs } from './answers.js'
+import { type Answer, answer, answerLater, attempt, versionOfPairs } from './answers.js'
 
 /**
  * The arguments a read takes. The contract leaves them any-value, so the
- * engine holds them to the two it knows: the hosting node of a document inside
- * a workspace record, and the version a since-reader compares against.
+ * engine holds them to the three it knows: the hosting node of a document inside
+ * a workspace record, the kind its index row records, and the version a
+ * since-reader compares against.
  */
 const readArgsSchema = z
   .object({
     documentId: z.string().optional(),
+    /** A `workspaceDocumentEntry` read's other way to name a document: the one that owns this path. */
+    path: z.string().optional(),
+    /** The container a `containerPlace` read asks about. */
+    container: z.string().optional(),
+    /** The kind the document's index row records, for a document that records none itself. */
+    kind: documentKindSchema.optional(),
     since: z.array(z.tuple([z.string(), z.number().int()])).optional(),
   })
   .strict()
@@ -62,7 +74,9 @@ type ReadArgs = z.infer<typeof readArgsSchema>
 type Reader = (doc: LoroDoc, args: ReadArgs) => unknown
 
 function hostOf(doc: LoroDoc, args: ReadArgs): DocumentContainers {
-  return args.documentId === undefined ? doc : documentContainers(doc, args.documentId)
+  return args.documentId === undefined
+    ? doc
+    : documentContainers(doc, args.documentId, nodeByDocumentId)
 }
 
 const content =
@@ -75,11 +89,68 @@ function requiredId(args: ReadArgs): string {
   return args.documentId
 }
 
+function requiredContainer(args: ReadArgs): ContainerID {
+  if (args.container === undefined) throw new TypeError('this read names a container')
+  return args.container as ContainerID
+}
+
+/**
+ * A reader of a whole document's state: the record's own when it names no
+ * document, else the document `documentId` names, read as a document of its
+ * own. The projection is what a standalone copy of the document would be, so
+ * the answer is the one the document gives wherever it is kept.
+ */
+const wholeDocument =
+  (read: (doc: LoroDoc) => unknown): Reader =>
+  (doc, args) => {
+    if (args.documentId === undefined) return read(doc)
+    const projected = projectWorkspaceDocument(doc, args.documentId, undefined, nodeByDocumentId)
+    if (projected === null)
+      throw new RangeError(`No document "${args.documentId}" in this workspace`)
+    try {
+      return read(projected)
+    } finally {
+      projected.free()
+    }
+  }
+
+/**
+ * What judging one document asks of its state, from ONE projection (or, with no
+ * `documentId`, of the document the handle itself holds, as the sibling reads
+ * answer for it): the
+ * size, digest and text-limit breach are each a read of the whole document,
+ * so asking for them one by one projects it three times. The answer equals
+ * the separate reads; `statedKind` is what its envelope says (`null` for
+ * none), for a caller that compares it with the kind the record has.
+ */
+function documentJudgement(doc: LoroDoc, documentId: string | undefined) {
+  if (documentId === undefined) return judgementOf(doc)
+  const projected = projectWorkspaceDocument(doc, documentId, undefined, nodeByDocumentId)
+  if (projected === null) throw new RangeError(`No document "${documentId}" in this workspace`)
+  try {
+    return judgementOf(projected)
+  } finally {
+    projected.free()
+  }
+}
+
+function judgementOf(content: LoroDoc) {
+  return {
+    stateSize: stateSize(content),
+    contentDigest: contentDigestOfDocument(content),
+    textLimitBreach: judgeStateWithinTextLimits(content),
+    spatialNodeCount: countSpatialNodes(content),
+    statedKind: readDocumentKind(content) ?? null,
+  }
+}
+
 const since = (args: ReadArgs) => versionOfPairs(args.since ?? [])
 
 export const READERS: Record<documentEngine.QueryName, Reader> = {
   documentKind: content(readDocumentKind),
-  documentContent: content(readDocumentContent),
+  documentContent: (doc, args) => readDocumentContent(hostOf(doc, args), args.kind),
+  // Content and tags in one read, so one lookup of the hosting node answers both.
+  documentContentWithTags: (doc, args) => readContentWithTags(hostOf(doc, args), args.kind),
   spatialCanvas: content(readSpatialCanvasWithSkipped),
   nodeLocks: content((host) => [...readNodeLocks(host)].sort()),
   edgeLocks: content((host) => [...readEdgeLocks(host)].sort()),
@@ -91,13 +162,15 @@ export const READERS: Record<documentEngine.QueryName, Reader> = {
   facets: content(readFacets),
   annotations: content(readAnnotations),
   commentThreads: content(readCommentThreads),
+  threadMessageCounts: content(threadMessageCounts),
   threadMarks: content(readThreadMarks),
   proposals: content(readProposals),
   imageRefIds: content((host) => [...collectImageRefIds(host)].sort()),
   retiredStoredShape: content(retiredStoredShapeIn),
-  stateSize: (doc) => stateSize(doc),
-  contentDigest: (doc) => contentDigestOfDocument(doc),
-  textLimitBreach: (doc) => judgeStateWithinTextLimits(doc),
+  retiredCommentRows: content(retiredCommentRows),
+  stateSize: wholeDocument(stateSize),
+  contentDigest: wholeDocument(contentDigestOfDocument),
+  textLimitBreach: wholeDocument(judgeStateWithinTextLimits),
   documents: (doc) => readWorkspaceDocuments(doc),
   nodes: (doc) => readWorkspaceNodes(doc),
   meta: (doc) => readWorkspaceMeta(doc),
@@ -114,9 +187,18 @@ export const READERS: Record<documentEngine.QueryName, Reader> = {
     const scan = await scanFileReferences(doc, { trashBytes: async () => null })
     return { referenced: [...scan.referenced].sort(), unjudged: scan.unjudged }
   },
-  workspaceDocumentEntry: (doc, args) => resolveWorkspaceDocumentById(doc, requiredId(args)),
+  containerPlace: (doc, args) => containerPlace(doc, requiredContainer(args)),
+  documentJudgement: (doc, args) => documentJudgement(doc, args.documentId),
+  workspaceDocumentEntry: (doc, args) => {
+    if ((args.documentId === undefined) === (args.path === undefined)) {
+      throw new TypeError('this read names a document by its id or by its path, one of them')
+    }
+    return args.path === undefined
+      ? resolveIndexedWorkspaceDocument(doc, requiredId(args))
+      : resolveIndexedWorkspaceDocumentAtPath(doc, args.path)
+  },
   workspaceDocumentProjection: (doc, args) => {
-    const projected = projectWorkspaceDocument(doc, requiredId(args))
+    const projected = projectWorkspaceDocument(doc, requiredId(args), undefined, nodeByDocumentId)
     return projected === null
       ? null
       : {
@@ -155,4 +237,18 @@ export function readQuery(doc: LoroDoc, query: documentEngine.Query): Promise<An
     const args = readArgsSchema.parse(query.args ?? {})
     return await READERS[query.query](doc, args)
   })
+}
+
+/**
+ * The same read answered without waiting. Every reader but the file scan
+ * answers from the document alone; that one asks the keeper for trash bytes, so
+ * a caller that needs it awaits `readQuery`.
+ */
+export function readQueryNow(doc: LoroDoc, query: documentEngine.Query): Answer {
+  if (query.query === 'fileReferences') {
+    throw new TypeError(
+      'fileReferences asks the keeper, so it answers through read and not readNow',
+    )
+  }
+  return answer(() => READERS[query.query](doc, readArgsSchema.parse(query.args ?? {})))
 }
