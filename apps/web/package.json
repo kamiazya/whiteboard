@@ -84,7 +84,7 @@
     "@types/react-dom": "^19",
     "@vitejs/plugin-react": "^6.1.1",
     "@vitest/browser-playwright": "catalog:",
-    "@vitest/web-worker": "^5.0.0",
+    "@vitest/web-worker": "^5.1.1",
     "fake-indexeddb": "^6.2.5",
     "jsdom": "^30.0.1",
     "msw": "^2.15.0",
