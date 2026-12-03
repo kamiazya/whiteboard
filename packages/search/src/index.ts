@@ -1,10 +1,22 @@
 export {
-  type AlsoIndex,
-  type DocumentTerms,
-  documentTerms,
-  excerpterFor,
+  createIndex,
+  excerpts,
+  findFolded,
+  folderNamesOf,
+  foldForSearch,
   fullTextSearch,
+  installSearchCore,
+  isSearchRefusal,
+  isSearchUnavailable,
+  type LinkLabelSet,
+  linkLabels,
+  markdownPlainText,
   type SearchableDocument,
-} from './full-text.js'
-export { searchableTexts } from './searchable-texts.js'
-export { snippetAround } from './snippet.js'
+  type SearchCore,
+  type SearchHit,
+  type SearchIndex,
+  searchableTexts,
+  searchCoreInstalled,
+  searchIndexCapacity,
+  snippetAround,
+} from './core.js'

@@ -54,6 +54,8 @@ const OWN_HOST: Readonly<Record<string, string>> = {
     'mounts the display-settings inspector, not the editor — there is no SpatialEditor in it',
   'components/spatial-editor/edge-routing-menu.browser.test.tsx':
     'a sibling display-settings panel shares the one canvas state with the editor inside the same frame',
+  'components/spatial-editor/display-selection.browser.test.tsx':
+    'a sibling display panel shares the one canvas state with the editor and follows the editor handle',
   'components/spatial-editor/dialog-target-vanishes.browser.test.tsx':
     'removes a node from outside the editor and bumps externalVersion, which the shared host does not expose',
   'components/spatial-editor/clipboard.browser.test.tsx':
@@ -64,6 +66,8 @@ const OWN_HOST: Readonly<Record<string, string>> = {
     'rerenders the one mounted Host with a new height to resize the frame while the canvas state lives on; the shared host fixes its frame when it is made',
   'components/spatial-editor/worker-scene-responsiveness.browser.test.tsx':
     'a button beside the editor replaces the canvas from outside, so the canvas state is shared with something other than the editor',
+  'components/spatial-editor/theme-switch-keeps-scene.browser.test.tsx':
+    'replaces the canvas from outside, as a sync or a facet panel does, and watches the paper across the swap',
   'components/document-editor/canvas-verb-bar.browser.test.tsx':
     'the frame also holds a sibling CanvasVerbBar, positioned against the same box as the editor',
 }

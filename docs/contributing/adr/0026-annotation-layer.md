@@ -451,6 +451,46 @@ embed or a wikiLink into another document. It parses as markdown, so it
 already can syntactically; nothing resolves references for a comment body,
 and nothing should until someone asks for it.
 
+## Addendum (2026-10-23): pictures leave the conversation out unless asked
+
+Decision 1b left open whether a picture of a document (PNG, SVG, `wb_scene_render`)
+carries the annotation layer. It had been drawing it by accident of the layout's
+defaults: a lead exporting a board for a meeting got the review chatter and the
+pins baked in, with no choice.
+
+Decided: a picture **excludes the layer by default** — no pins, cards, leaders, region
+outlines or passage highlights — and includes it only when asked. The web app's
+Export… menu offers both ("Export as PNG" / "Export as PNG (with comments)", likewise
+SVG), and `wb_scene_render` takes `comments` (default `false`). The layout's
+`commentLayer` option defaults to drawn, so every editing surface is unchanged; only
+the export entries switch it off. This is about pictures only: the document files
+(`.md`, `.canvas`) still carry content and not the conversation, per decision 1b.
+
+## Addendum (2026-11-06): decisions 1b, 6 and 7.1 implemented as written
+
+The decisions above are unchanged; this records that the code now does
+what they say, and where it had not.
+
+- **Decision 6.** `wb_canvas_edit` carries no comment verbs. `comment.add`
+  and `comment.resolve` are retired, a guessed `comment.*` op is refused
+  with a message naming `wb_thread_edit`, and `wb_thread_edit` is the one
+  MCP writer of the layer on every document kind. The MCP Apps widget's
+  comment box opens a thread through it. `wb_canvas_snapshot` no longer
+  returns the flat `comments` projection; `wb_document_get` reads threads
+  whole.
+- **Decision 1 / 1b.** The internal `SpatialCanvas` no longer has a
+  `comments` field, and no canvas write reaches the threads plane. The flat
+  comment survives only as a render-time view (`canvasCommentsOf`), drawn
+  by `layoutSpatialCanvas` from the threads handed beside the canvas. The
+  extended JSON Canvas export and the OCIF projection do not carry the
+  conversation; a file an older export wrote it into is refused on import,
+  naming the key, rather than read with its comments gone.
+- **Decision 7.1.** The one-pass migration is replaced by deletion (owner
+  decision, 2026-11-06: old stored shapes are discarded). Nothing reads or
+  migrates the flat `comments` plane; a record still holding rows there is
+  refused (`RetiredCommentPlaneError`; `retired_comment_plane` on the
+  routes, a read failure in the web app) rather than read as having none.
+
 ## Alternatives considered
 
 - **A facet on the document** — rejected in decision 1: wholesale writes lose

@@ -1,19 +1,60 @@
 import type { StateCommand } from '@codemirror/state'
-import { type MouseEvent as ReactMouseEvent, useEffect, useState } from 'react'
+import { type MouseEvent as ReactMouseEvent, type ReactNode, useEffect, useState } from 'react'
+import { isMacPlatform } from '../../lib/platform.js'
 import { cn } from '../../lib/utils.js'
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip.js'
 import {
   cycleHeadingLevel,
   inVerbTableOrder,
   type MarkdownVerbId,
+  offeredVerbs,
   selfContainedCommand,
   VERB_BAR_ORDER,
   verb,
 } from './editor-verbs.js'
+import { useRovingStop } from './use-roving-stop.js'
 import { DESKTOP_BAR_METRICS, layoutVerbBar } from './verb-bar-layout.js'
 import { VERB_ICONS } from './verb-icons.js'
 
-const BAR_ITEMS = VERB_BAR_ORDER.map((id) => ({ id, band: verb(id).band }))
+/** A CodeMirror key ("Mod-Enter") as the toolbar's other tooltips spell one ("⌘/Ctrl+Enter"). */
+function keyLabel(key: string): string {
+  return key
+    .split('-')
+    .map((part) => (part === 'Mod' ? '⌘/Ctrl' : part.length === 1 ? part.toUpperCase() : part))
+    .join('+')
+}
+
+/** The same key as `aria-keyshortcuts` spells it, for the platform CodeMirror binds `Mod` on. */
+function ariaKeys(key: string): string {
+  const mod = isMacPlatform() ? 'Meta' : 'Control'
+  return key
+    .split('-')
+    .map((part) => (part === 'Mod' ? mod : part.length === 1 ? part.toUpperCase() : part))
+    .join('+')
+}
+
+/** A verb's tooltip: its name, and its key when the host binds it. */
+function VerbTooltip({
+  label,
+  keyName,
+  children,
+}: {
+  readonly label: string
+  readonly keyName: string | undefined
+  readonly children: ReactNode
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>{children}</TooltipTrigger>
+      <TooltipContent>
+        {keyName === undefined ? label : `${label} (${keyLabel(keyName)})`}
+      </TooltipContent>
+    </Tooltip>
+  )
+}
+
+const barItems = (canAttach: boolean) =>
+  offeredVerbs(VERB_BAR_ORDER, canAttach).map((id) => ({ id, band: verb(id).band }))
 
 /**
  * The bar's own width, which as a `flex-1` item IS the room left for it.
@@ -45,6 +86,26 @@ function useMeasuredWidth(): [(node: HTMLDivElement | null) => void, number] {
   return [setNode, width]
 }
 
+function pressVerb(
+  id: MarkdownVerbId,
+  run: (command: StateCommand) => void,
+  openLinkPicker: (() => boolean) | undefined,
+  pickImage: (() => void) | undefined,
+): void {
+  const spec = verb(id)
+  if (spec.action.kind === 'levels') {
+    run(cycleHeadingLevel)
+    return
+  }
+  if (spec.action.kind === 'attach') {
+    pickImage?.()
+    return
+  }
+  if (spec.action.kind === 'interactive' && openLinkPicker?.() === true) return
+  const command = selfContainedCommand(spec)
+  if (command !== null) run(command)
+}
+
 export interface MarkdownVerbBarProps {
   /** Runs a verb against whichever editor this bar belongs to. */
   readonly run: (command: StateCommand) => void
@@ -53,7 +114,15 @@ export interface MarkdownVerbBarProps {
    * to pick from, so the verb falls back to its plain bracket wrap.
    */
   readonly openLinkPicker?: () => boolean
+  /** Opens the host's image picker; absent, the bar offers no Image slot. */
+  readonly pickImage?: () => void
   readonly className?: string
+  /**
+   * Names each verb's key in its tooltip and `aria-keyshortcuts`. Off where
+   * the host binds a verb's key to something else — the canvas node editor's
+   * Mod-Enter saves rather than ticking a task.
+   */
+  readonly shortcuts?: boolean
 }
 
 /**
@@ -74,27 +143,26 @@ export interface MarkdownVerbBarProps {
  * slot that CYCLES rather than a band of four, so every verb is one slot
  * wide and `layoutVerbBar` has a uniform run to fit.
  */
-export function MarkdownVerbBar({ run, openLinkPicker, className }: MarkdownVerbBarProps) {
+export function MarkdownVerbBar({
+  run,
+  openLinkPicker,
+  pickImage,
+  className,
+  shortcuts = false,
+}: MarkdownVerbBarProps) {
   const [ref, width] = useMeasuredWidth()
   // Before the first measurement, showing nothing beats showing a bar that
   // reflows on the next frame.
-  const layout = layoutVerbBar(width, BAR_ITEMS, DESKTOP_BAR_METRICS)
+  const layout = layoutVerbBar(width, barItems(pickImage !== undefined), DESKTOP_BAR_METRICS)
   const visible = width === 0 ? [] : inVerbTableOrder(layout.visible)
 
   // Keep the caret where it is: the verbs resolve their scope from the
   // editor's selection, and a focused button would take it away first.
   const keepCaret = (event: ReactMouseEvent) => event.preventDefault()
 
-  const press = (id: MarkdownVerbId) => {
-    const spec = verb(id)
-    if (spec.action.kind === 'levels') {
-      run(cycleHeadingLevel)
-      return
-    }
-    if (spec.action.kind === 'interactive' && openLinkPicker?.() === true) return
-    const command = selfContainedCommand(spec)
-    if (command !== null) run(command)
-  }
+  // One Tab stop for the whole row: sixteen buttons would otherwise be
+  // sixteen Tabs between the title and the editor.
+  const { stop, onFocusItem, onKeyDown } = useRovingStop(visible)
 
   return (
     <div
@@ -103,31 +171,33 @@ export function MarkdownVerbBar({ run, openLinkPicker, className }: MarkdownVerb
       role="toolbar"
       aria-label="Formatting"
       className={cn('flex min-w-0 flex-1 items-center gap-0.5 overflow-hidden', className)}
+      onKeyDown={onKeyDown}
     >
       {visible.map((id, index) => {
         const spec = verb(id)
         const previous = index > 0 ? verb(visible[index - 1]) : undefined
+        const key = shortcuts ? spec.key : undefined
         return (
           <div key={id} className="flex items-center">
             {previous !== undefined && previous.band !== spec.band && (
               <span aria-hidden="true" className="bg-border mx-[3px] h-4 w-px" />
             )}
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button
-                  type="button"
-                  aria-label={spec.label}
-                  onMouseDown={keepCaret}
-                  onClick={() => press(id)}
-                  className="text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-ring inline-flex size-7 items-center justify-center rounded-md transition-colors duration-(--motion-duration-fast) focus-visible:ring-2 focus-visible:outline-none"
-                >
-                  <span aria-hidden="true" className="[&>svg]:size-4">
-                    {VERB_ICONS[id]}
-                  </span>
-                </button>
-              </TooltipTrigger>
-              <TooltipContent>{spec.label}</TooltipContent>
-            </Tooltip>
+            <VerbTooltip label={spec.label} keyName={key}>
+              <button
+                type="button"
+                aria-label={spec.label}
+                aria-keyshortcuts={key === undefined ? undefined : ariaKeys(key)}
+                tabIndex={id === stop ? 0 : -1}
+                onFocus={() => onFocusItem(id)}
+                onMouseDown={keepCaret}
+                onClick={() => pressVerb(id, run, openLinkPicker, pickImage)}
+                className="text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-ring inline-flex size-7 items-center justify-center rounded-md transition-colors duration-(--motion-duration-fast) focus-visible:ring-2 focus-visible:outline-none"
+              >
+                <span aria-hidden="true" className="[&>svg]:size-4">
+                  {VERB_ICONS[id]}
+                </span>
+              </button>
+            </VerbTooltip>
           </div>
         )
       })}

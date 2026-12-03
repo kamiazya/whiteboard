@@ -21,7 +21,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { LoroDoc } from 'loro-crdt'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
-import { BrowserWorkspaceDocs } from '../lib/browser-workspace-docs.js'
+import { BrowserWorkspaceRecords } from '../lib/browser-workspace-records.js'
 import { carriedClipboardFiles, clearClipboardFragmentForTests } from '../lib/clipboard-store.js'
 import { createDaemonFileAdapter } from '../lib/daemon-file-adapter.js'
 import { IdbBlobStore } from '../lib/idb-blob-store.js'
@@ -60,8 +60,11 @@ function boardNaming(...fileIds: string[]): LoroDoc {
   const doc = new LoroDoc()
   createWorkspaceDocumentAtPath(doc, { path: 'photo', documentId: BOARD, kind: 'spatial' })
   writeSpatialCanvas(documentContainers(doc, BOARD), {
+    // Wide enough for the unavailable label to be drawn whole in the
+    // fallback face: this page never loads the vendored one, and a label
+    // measured in the face it is drawn in is cut where it does not fit.
     nodes: fileIds.map((id, i) =>
-      fileNode({ id: `n-${id}`, file: newImageRef(id), x: i * 220, y: 0, width: 200, height: 200 }),
+      fileNode({ id: `n-${id}`, file: newImageRef(id), x: i * 340, y: 0, width: 320, height: 200 }),
     ),
     edges: [],
   })
@@ -75,7 +78,7 @@ function daemon(record: LoroDoc, serves: readonly string[]): typeof globalThis.f
     if (url.endsWith(`/api/w/${DAEMON_WS}/workspace-document/snapshot`)) {
       return new Response(record.export({ mode: 'snapshot' }) as BodyInit, { status: 200 })
     }
-    const file = /\/document\/photo\/file\/([\w-]+)$/.exec(url)?.[1]
+    const file = new RegExp(`/documents/${BOARD}/files/([\\w-]+)$`).exec(url)?.[1]
     if (file !== undefined && serves.includes(file)) {
       return new Response(PNG as BodyInit, { headers: { 'Content-Type': 'image/png' } })
     }
@@ -91,7 +94,7 @@ async function pullThenGoOffline(record: LoroDoc, serves: readonly string[]): Pr
     fetch,
     daemonBaseUrl: DAEMON,
     workspaceId: DAEMON_WS,
-    workspaceDocs: new BrowserWorkspaceDocs(),
+    workspaceDocs: new BrowserWorkspaceRecords(),
   })
   if (pulled.kind !== 'ok') throw new Error(`pull failed: ${pulled.kind}`)
   await rememberReplicaKey({
@@ -200,7 +203,7 @@ const DAEMON_SCOPE = createDaemonFileAdapter({
   daemonFetch: globalThis.fetch,
   daemonBaseUrl: DAEMON,
   workspaceId: DAEMON_WS,
-  path: '',
+  documentId: undefined,
 }).fileScope
 
 describe('ReplicaReadPage pictures across copy and paste', () => {

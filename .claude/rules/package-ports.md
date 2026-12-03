@@ -47,10 +47,12 @@ paths:
 - `DocumentStore` and `BlobStore` are not workspace-scoped per-instance —
   a document's scope travels inside its `DocRef`, and blobs are
   deliberately global/content-addressed.
-- `workspaceIdSchema` (in `model`) is a path-safe id
-  (`/^[a-zA-Z0-9_-]+$/`, non-empty) — NOT a ULID. `model`'s
-  `WORKSPACE_ID_PATTERN` is the one definition; mcp-server's `validators.ts`
-  imports it. Do not conflate it with a document id.
+- A workspace id in every port contract is `workspaceCanonicalIdSchema` (a ULID, the same
+  shape as a document id under a distinct schema — do not conflate them).
+  `storedWorkspaceEntrySchema` refuses a row keyed otherwise, by its `workspaceId` field, and
+  `workspaceIdOfStoredDocKey` throws `stored_workspace_key_refused` for a `workspace-tree:`
+  key whose id is not one. A bare handle resolves as a segment only, so every address form is
+  one lookup.
 - `reassembleSnapshot` is order-independent (chunks are sorted by `index`
   before validation) — an out-of-order but otherwise well-formed chunk set
   is a success, never a `SnapshotReassemblyError`.
@@ -85,7 +87,11 @@ inside the serialised write; a folder on the copy path counts as taken) with
 a REQUIRED content seam, since placement alone would pass an empty copy.
 `DuplicatingInMemoryDocumentIndex` is the row-backed double's form of it,
 given a synchronous content-copy seam, and answers the same suite. `KeyedSerializer` is the one per-key, submission-ordered,
-non-poisoning async queue (the index's writes and apps/web's `LoroStore`).
+non-poisoning async queue (the index's writes).
+`StoredDocumentUnreadableCode` carries `'retired-envelope'`: intact data in an envelope the
+keeper no longer reads, never lifted or deleted — the opposite of `'malformed'`. `docRefKey`'s
+`document:` form stays because the daemon still mints `kind: 'document'` for `deleteDoc`; the
+browser refuses a stored key of that shape by name (`RetiredDocumentKeyError`).
 
 They must run unchanged in a browser like the rest of the package — the blob
 suite computes its expected digest with `globalThis.crypto.subtle`, never

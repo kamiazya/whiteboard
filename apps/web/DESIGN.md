@@ -100,6 +100,15 @@ write), a filled cap on a broken stroke is the daemon's "not keeping"
     What is shown is a CONDITION — an edit unsaved past `STUCK_AFTER_MS`, or
     a write the store refused — and "is it saved" is answered on asking, in
     the mark's popover, with the time the last write landed.
+
+    A quiet **save status** now sits in the document row beside the title
+    (`SaveStatus`, fed by `saveIndicatorOf`): muted text — never a colour —
+    for "Saved"/"Saving…", amber only for a condition ("Not saved — storage
+    problem", "Offline — changes kept here"), an icon alone below `sm`. It
+    avoids what the removed chip got wrong: "Saving…" is shown only after a
+    write has stayed pending past `SAVING_SHOWN_AFTER_MS`, so typing does not
+    flicker the row, and its polite live region speaks only when a problem
+    arrives.
   - **version dot** — not a header signal. "Are there edits no named version
     holds yet?" is answered in the History panel, where a named version is
     taken and seen.
@@ -390,10 +399,10 @@ write), a filled cap on a broken stroke is the daemon's "not keeping"
   was broken — neither says anything about REACHABILITY, and the consequence
   narrated from them ("visiting the document list undoes a rename") turned out
   to be false. An A/B of the built bundle before and after refuted it: the
-  segment survived on both, because `FoldingBrowserIndex` then sent
+  segment survived on both, because `BrowserDocumentIndex` then sent
   `createWorkspace` to the tree index alone and no caller reached the
   overwrite. That has since changed, which is what makes the rule
-  load-bearing rather than debt: `FoldingBrowserIndex.createWorkspace` now
+  load-bearing rather than debt: `BrowserDocumentIndex.createWorkspace` now
   writes a workspace's registry half through `IdbDocumentIndex.createWorkspace`,
   and `ensureBrowserWorkspace` calls it bare on every first-touch path — so
   an overwrite there would clear the identity `renameWorkspace` writes on that
@@ -898,6 +907,14 @@ and a button inside a button is invalid, so the row is now an `<li>`
 holding the dot-toggle and the subject toggle as siblings. The subject
 toggle stays the row's heading, so the focus contract above is unchanged.
 
+**Resolve is the exception that observation reversed.** The rule says
+labels return by observation, not by guess, and dogfooding supplied one: an
+unlabelled dot whose check showed on hover, twice on screen while a
+conversation was open, resolved the wrong conversation. The row's Resolve
+now prints its verb under the dot, an open conversation carries the only
+Resolve (the row's dot becomes a plain indicator), and a press offers
+"Resolved · Undo" for a few seconds. Edit and Save stay icon-only.
+
 Three carve-outs, each with a reason the rule itself gives:
 
 - **Submit is inert before it is pressed, not just guarded after.** The
@@ -1239,12 +1256,20 @@ grow (the 2026-08-08 phone overlap).
 
 The dock's button set is FIXED and small ([history | select/connect | +]):
 creation tools live in the "+" menu (the tldraw/FigJam shape, user
-decision 2026-08-08), so the dock stays a single row at any viewport and
-a new node type extends the menu, never the dock's width. Wrapping and
-overflow-scrolling are both rejected: wrapping stacks rows as tools grow,
-and scrolling clips popovers anchored inside the dock (version history,
-the + menu). Opening the + menu focuses its first entry (keyboard path:
-Enter, Enter).
+decision 2026-08-08), so a new node type extends the menu, never the
+dock's width. Where one row cannot hold every control whole — a phone, at
+the 44px touch size — the dock folds onto exactly TWO rows: the five tools
+along the bottom, nearest the thumb, and history, + and zoom above them.
+Whether it folds is measured (`useStackWhenCramped` tries the single row),
+never a breakpoint, since it depends on what the host docks and on the
+pointer. A free wrap stays rejected (it strands separators and stacks rows
+as tools grow), and so does scrolling the tools: a tool scrolled out of a
+strip gives no sign it is there, and the half-cut buttons at its edges read
+as stray glyphs. The folded dock is taller than `DOCK_OCCLUSION_PX`, so
+placement, reveal and fit read `bottomChromeOcclusionPx`, which measures the
+bottom chrome; the Draw options and the overview's toggle stand above
+whatever reaches under them (`useBottomChromeClearance`). Opening the +
+menu focuses its first entry (keyboard path: Enter, Enter).
 
 ## Keyboard shortcuts: one catalog
 
@@ -1269,6 +1294,14 @@ canvas or by the Help button in the editor's top-left corner (hidden on
 touch). Key labels (⌘⇧L / Ctrl+Shift+L) are derived from `display` in
 `src/components/spatial-editor/shortcut-labels.ts`, as are a dock tooltip's accelerator suffix and its
 `aria-keyshortcuts`; none is hand-written at a call site.
+
+The keyboard reaches the same menu a right-click does: `Menu` / `Shift+F10`
+opens the SELECTION's menu (node, set, edge or group; the canvas's when
+nothing is selected) anchored at the selection, with focus on its first row
+(every menu focuses its first row on open, `use-roving-menu`). While any context menu or sheet is open
+`handleKeyDown` handles nothing — one gate on the menu's open state, not a
+flag per key — so the arrows move through the rows instead of nudging the
+node behind it and the tool and note letters stay silent.
 
 Bindings today: `Cmd/Ctrl+A` select all, `Cmd/Ctrl+C/X/V` copy/cut/paste,
 `Cmd/Ctrl+D` duplicate, `]`/`[`/`Shift+]`/`Shift+[` z-order,

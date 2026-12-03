@@ -1,9 +1,18 @@
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
+import { readSpatialCanvas, writeSpatialCanvas } from '@kamiazya/whiteboard-loro-adapter'
+import { textNode } from '@kamiazya/whiteboard-model/test-utils'
 import type { ServerDeps } from '@kamiazya/whiteboard-server-core'
-import { LoroDoc, LoroMap } from 'loro-crdt'
+import { LoroDoc } from 'loro-crdt'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { resolveTestServerDeps, testStoreScope, withTempDataDir } from '../routes/_test-helpers.js'
+import {
+  createTestDocument,
+  postDocumentEdit,
+  resolveTestServerDeps,
+  testStoreScope,
+  withTempDataDir,
+} from '../routes/_test-helpers.js'
+import { subjectOf } from './_test-checkpoint-subject.js'
 import { versionStoreMock } from './test-utils/version-store-mock.js'
 
 const tmp = withTempDataDir('whiteboard-auto-version-test-')
@@ -13,7 +22,7 @@ const tmp = withTempDataDir('whiteboard-auto-version-test-')
 let serverDeps: ServerDeps
 beforeEach(async () => {
   serverDeps = await resolveTestServerDeps(tmp.dir)
-  await serverDeps.documentIndex.createWorkspace({ workspaceId: 'session1' })
+  await serverDeps.documentIndex.createWorkspace({ workspaceId: '01M8BBN7JS60N0ZAR13NP8SXBF' })
 })
 
 vi.mock('../config.js', () => ({
@@ -27,11 +36,12 @@ vi.mock('../config.js', () => ({
 
 const { createAutoVersionTrigger } = await import('./auto-version.js')
 const { corruptStoredData } = await import('./corrupt-stored-data.js')
-const { clearDocCacheForTests } = await import('./doc-cache.js')
 const { loadDocument } = await import('./document-store.js')
 const { createDocumentRouter } = await import('../routes/document.js')
 const wsModule = await import('../sync-audience.js')
 const { FileVersionStore } = await import('./version-store.js')
+
+const box = (id: string) => textNode({ id, text: id, x: 0, y: 0, width: 10, height: 10 })
 
 describe('auto-version', () => {
   it('createAutoVersionTrigger is a function', () => {
@@ -64,14 +74,19 @@ describe('createAutoVersionTrigger', () => {
     // A failed checkpoint must leave the key looking uncovered, or the next
     // edit would be skipped by the diff check and the failure would be
     // permanent for as long as nothing else changed.
-    trigger('session1', 'canvas-a', doc)
+    trigger('01M8BBN7JS60N0ZAR13NP8SXBF', 'canvas-a', subjectOf(doc))
     await trigger.flush()
     doc.getMap('m').set('k', 1)
     doc.commit()
-    trigger('session1', 'canvas-a', doc)
+    trigger('01M8BBN7JS60N0ZAR13NP8SXBF', 'canvas-a', subjectOf(doc))
     await trigger.flush()
     expect(save).toHaveBeenCalledTimes(2)
-    expect(save).toHaveBeenNthCalledWith(2, 'session1', 'canvas-a', doc, expect.anything())
+    expect(save).toHaveBeenNthCalledWith(
+      2,
+      '01M8BBN7JS60N0ZAR13NP8SXBF',
+      'canvas-a',
+      expect.anything(),
+    )
     trigger.stop()
   })
 
@@ -93,26 +108,28 @@ describe('createAutoVersionTrigger', () => {
     // A failed checkpoint must leave the key looking uncovered, or the next
     // edit would be skipped by the diff check and the failure would be
     // permanent for as long as nothing else changed.
-    trigger('session1', 'canvas-a', doc)
+    trigger('01M8BBN7JS60N0ZAR13NP8SXBF', 'canvas-a', subjectOf(doc))
     await trigger.flush()
     doc.getMap('m').set('k', 1)
     doc.commit()
-    trigger('session1', 'canvas-a', doc)
+    trigger('01M8BBN7JS60N0ZAR13NP8SXBF', 'canvas-a', subjectOf(doc))
     await trigger.flush()
     expect(save).toHaveBeenCalledTimes(2)
-    expect(save).toHaveBeenNthCalledWith(2, 'session1', 'canvas-a', doc, expect.anything())
+    expect(save).toHaveBeenNthCalledWith(
+      2,
+      '01M8BBN7JS60N0ZAR13NP8SXBF',
+      'canvas-a',
+      expect.anything(),
+    )
     trigger.stop()
   })
 })
 
 describe('auto-version corruption handling', () => {
   beforeEach(async () => {
-    await mkdir(join(tmp.dir, 'session1'), { recursive: true })
-    clearDocCacheForTests()
+    await mkdir(join(tmp.dir, '01M8BBN7JS60N0ZAR13NP8SXBF'), { recursive: true })
   })
-  afterEach(() => {
-    clearDocCacheForTests()
-  })
+  afterEach(() => {})
 
   it('returns 200 and skips version_created when auto-version save reports corruption', async () => {
     const sendVersionCreated = vi
@@ -124,14 +141,10 @@ describe('auto-version corruption handling', () => {
         .mockRejectedValue(corruptStoredData('/tmp/versions/v1.json', 'broken metadata')),
     })
 
-    const clientDoc = new LoroDoc()
-    const prevVV = clientDoc.version()
-    const list = clientDoc.getMovableList('elements')
-    const map = list.insertContainer(0, new LoroMap())
-    map.set('id', 'e1')
-    map.set('type', 'rectangle')
-    clientDoc.commit()
-    const update = clientDoc.export({ mode: 'update', from: prevVV }) as Uint8Array<ArrayBuffer>
+    await createTestDocument(serverDeps, {
+      workspaceId: '01M8BBN7JS60N0ZAR13NP8SXBF',
+      path: 'canvas-a',
+    })
 
     // Quiet immediately: the checkpoint fires on the next tick rather than
     // five minutes out, so the route's own behaviour is what this observes.
@@ -142,21 +155,20 @@ describe('auto-version corruption handling', () => {
       autoVersionQuietMs: 0,
       versionStore,
     })
-    const res = await app.request('/api/w/session1/document/canvas-a/update', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: update,
-    })
+    const res = await postDocumentEdit(
+      app,
+      '01M8BBN7JS60N0ZAR13NP8SXBF',
+      'canvas-a',
+      (containers) => writeSpatialCanvas(containers, { nodes: [box('e1')], edges: [] }),
+    )
 
     expect(res.status).toBe(200)
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(versionStore.save).toHaveBeenCalledTimes(1)
     expect(sendVersionCreated).not.toHaveBeenCalled()
 
-    clearDocCacheForTests()
-    const serverDoc = await loadDocument('session1', 'canvas-a')
-    const elements = serverDoc.getMovableList('elements').toJSON() as Array<{ id: string }>
-    expect(elements.map((entry) => entry.id)).toEqual(['e1'])
+    const serverDoc = await loadDocument('01M8BBN7JS60N0ZAR13NP8SXBF', 'canvas-a')
+    expect(readSpatialCanvas(serverDoc).nodes.map((node) => node.id)).toEqual(['e1'])
   })
 })
 
@@ -169,16 +181,13 @@ describe('auto-version corruption handling', () => {
  * way that memory can be empty or stale while the ROWS say otherwise gives a
  * checkpoint over a document nothing changed in, and a reconnect is the
  * cheapest of them: a client re-sending ops the server already has is a CRDT
- * no-op, and the update route signals the trigger on every POST regardless.
+ * no-op, and the update route signals the trigger for every document it edits.
  */
 describe('an unchanged document', () => {
   beforeEach(async () => {
-    await mkdir(join(tmp.dir, 'session1'), { recursive: true })
-    clearDocCacheForTests()
+    await mkdir(join(tmp.dir, '01M8BBN7JS60N0ZAR13NP8SXBF'), { recursive: true })
   })
-  afterEach(() => {
-    clearDocCacheForTests()
-  })
+  afterEach(() => {})
 
   it('takes no second checkpoint when the newest version already holds this state', async () => {
     const store = new FileVersionStore()
@@ -193,20 +202,10 @@ describe('an unchanged document', () => {
       asked += 1
       return askedInner(workspaceId, path)
     }
-    const clientDoc = new LoroDoc()
-    const prevVV = clientDoc.version()
-    const map = clientDoc.getMovableList('elements').insertContainer(0, new LoroMap())
-    map.set('id', 'e1')
-    map.set('type', 'rectangle')
-    clientDoc.commit()
-    const update = clientDoc.export({ mode: 'update', from: prevVV }) as Uint8Array<ArrayBuffer>
-
-    const post = (app: ReturnType<typeof createDocumentRouter>) =>
-      app.request('/api/w/session1/document/canvas-a/update', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/octet-stream' },
-        body: update,
-      })
+    await createTestDocument(serverDeps, {
+      workspaceId: '01M8BBN7JS60N0ZAR13NP8SXBF',
+      path: 'canvas-a',
+    })
 
     const first = createDocumentRouter({
       scope: testStoreScope(),
@@ -215,27 +214,48 @@ describe('an unchanged document', () => {
       autoVersionQuietMs: 0,
       versionStore: store,
     })
-    expect((await post(first)).status).toBe(200)
+    const edited = await postDocumentEdit(
+      first,
+      '01M8BBN7JS60N0ZAR13NP8SXBF',
+      'canvas-a',
+      (containers) => writeSpatialCanvas(containers, { nodes: [box('e1')], edges: [] }),
+    )
+    expect(edited.status).toBe(200)
     await vi.waitFor(async () => {
-      expect(await store.list('session1', 'canvas-a')).toHaveLength(1)
+      expect(await store.list('01M8BBN7JS60N0ZAR13NP8SXBF', 'canvas-a')).toHaveLength(1)
     })
 
     // A FRESH router, so a fresh trigger with an empty diff check — which is
-    // what a daemon restart leaves behind. The same bytes again: a
-    // reconnecting client replaying ops the record already carries.
+    // what a daemon restart leaves behind — signalled for the state the
+    // newest version already holds.
     const askedBefore = asked
-    const second = createDocumentRouter({
+    let restarted:
+      | ((workspaceId: string, path: string, frontier: () => Promise<Uint8Array>) => void)
+      | undefined
+    createDocumentRouter({
       scope: testStoreScope(),
       serverDeps,
       mayPlaceDocuments: () => true,
       autoVersionQuietMs: 0,
       versionStore: store,
+      onAutoVersionTrigger: (trigger) => {
+        restarted = trigger
+      },
     })
-    expect((await post(second)).status).toBe(200)
+    restarted?.(
+      '01M8BBN7JS60N0ZAR13NP8SXBF',
+      'canvas-a',
+      async () =>
+        (
+          await serverDeps.documentStore.readFrontier({
+            docRef: { kind: 'workspace-tree', workspaceId: '01M8BBN7JS60N0ZAR13NP8SXBF' },
+          })
+        )?.frontier ?? new Uint8Array(),
+    )
     await vi.waitFor(() => {
       expect(asked).toBeGreaterThan(askedBefore)
     })
 
-    expect(await store.list('session1', 'canvas-a')).toHaveLength(1)
+    expect(await store.list('01M8BBN7JS60N0ZAR13NP8SXBF', 'canvas-a')).toHaveLength(1)
   })
 })

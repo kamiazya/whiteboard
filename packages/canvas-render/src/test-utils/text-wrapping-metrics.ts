@@ -31,7 +31,7 @@ type WalkNode = SceneNode | ListItemNode | TableRowSceneNode | TableCellSceneNod
  * the only renderers that emit an SVG `transform`, each translating its
  * subtree by its own `bbox.x`, so their descendants are stored
  * wrapper-RELATIVE. Walking without re-applying that offset under-reports
- * exactly the nested content most likely to overflow. `translate-scene.ts`
+ * exactly the nested content most likely to overflow. The TypeScript scene translation
  * owns the tripwire test that fails if this set ever changes; a third
  * translating renderer has to be added here too.
  */
@@ -100,8 +100,8 @@ function collect(
  * infix-separator classes, in both the CJK and the ASCII forms this corpus
  * uses.
  *
- * Written out rather than asked of `css-line-break`, which is what the
- * WRAPPER uses: an oracle sharing its subject's machinery agrees with its
+ * Written out rather than asked of the line-break table the core's WRAPPER
+ * walks: an oracle sharing its subject's machinery agrees with its
  * mistakes by construction, the failure `routing-metrics.ts` and
  * `polyline-geometry.independence.test.ts` are each shaped to avoid.
  */

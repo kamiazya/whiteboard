@@ -9,7 +9,11 @@
 import { answerUnhandled } from '@kamiazya/whiteboard-server-core'
 import { Hono } from 'hono'
 import { describe, expect, it, vi } from 'vitest'
-import { testDocumentRouterOptions, withTempDataDir } from '../_test-helpers.js'
+import {
+  testDocumentRouterOptions,
+  UNKNOWN_DOCUMENT_ID,
+  withTempDataDir,
+} from '../_test-helpers.js'
 
 const tmp = withTempDataDir('whiteboard-database-busy-test-')
 
@@ -31,14 +35,20 @@ const { getDb } = await import('../../store/db/index.js')
 /** The shape libsql raises: recognised by its code, as `isDatabaseBusy` reads it. */
 const busy = (): Error => Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' })
 
-const BUSY_METHODS = new Set(['resolveDocument', 'listTrash', 'restoreDocument', 'purgeTrashEntry'])
+const BUSY_METHODS = new Set([
+  'resolveDocument',
+  'resolveDocumentById',
+  'listTrash',
+  'restoreDocument',
+  'purgeTrashEntry',
+])
 
 async function appOverABusyIndex() {
   await prepareDataDir(tmp.dir)
   const deps = resolveServerDeps(
     createContainer(createSelfHostStoreLocalModule(await getDb(tmp.dir), tmp.dir)),
   )
-  await deps.documentIndex.createWorkspace({ workspaceId: 'ws-busy' })
+  await deps.documentIndex.createWorkspace({ workspaceId: '016WCJMZ760J092YN9AJMX142M' })
   const documentIndex = new Proxy(deps.documentIndex, {
     get(target, key, receiver) {
       if (typeof key === 'string' && BUSY_METHODS.has(key))
@@ -57,24 +67,29 @@ async function appOverABusyIndex() {
 
 describe('a busy database escapes the route catch-alls to the 503 answer', () => {
   it.each([
-    ['deleting a document', 'DELETE', '/api/workspaces/ws-busy/documents/a', undefined],
+    [
+      'deleting a document',
+      'DELETE',
+      `/api/workspaces/016WCJMZ760J092YN9AJMX142M/documents/${UNKNOWN_DOCUMENT_ID}`,
+      undefined,
+    ],
     [
       'renaming a document',
       'PUT',
-      '/api/workspaces/ws-busy/documents/a/path',
+      `/api/workspaces/016WCJMZ760J092YN9AJMX142M/documents/${UNKNOWN_DOCUMENT_ID}/path`,
       JSON.stringify({ path: 'b' }),
     ],
-    ['listing the trash', 'GET', '/api/workspaces/ws-busy/trash', undefined],
+    ['listing the trash', 'GET', '/api/workspaces/016WCJMZ760J092YN9AJMX142M/trash', undefined],
     [
       'restoring from the trash',
       'POST',
-      '/api/workspaces/ws-busy/trash/01H8XJZ9K5N4M3P2Q1R0S9T8V7/restore',
+      '/api/workspaces/016WCJMZ760J092YN9AJMX142M/trash/01H8XJZ9K5N4M3P2Q1R0S9T8V7/restore',
       undefined,
     ],
     [
       'purging from the trash',
       'DELETE',
-      '/api/workspaces/ws-busy/trash/01H8XJZ9K5N4M3P2Q1R0S9T8V7',
+      '/api/workspaces/016WCJMZ760J092YN9AJMX142M/trash/01H8XJZ9K5N4M3P2Q1R0S9T8V7',
       undefined,
     ],
   ] as const)('%s', async (_name, method, path, body) => {

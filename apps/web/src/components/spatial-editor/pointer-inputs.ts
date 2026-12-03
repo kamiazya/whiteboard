@@ -4,6 +4,7 @@
 // import the editor that mounts it — the editor's props stay the editor's.
 import type { SpatialCanvas, SpatialNode } from '@kamiazya/whiteboard-model'
 import type { Dispatch, RefObject, SetStateAction } from 'react'
+import type { PenStyle } from '../../lib/spatial/pen-style.js'
 import type { PreviousStroke } from '../../lib/spatial/stroke-group.js'
 import type { Point } from '../../lib/spatial/viewport.js'
 import type { PickInputs } from './element-pick.js'
@@ -13,6 +14,7 @@ import type { useCommentState } from './use-comment-state.js'
 import type { useEditSessionState } from './use-edit-session-state.js'
 import type { useInteractionState } from './use-interaction-state.js'
 import type { useLockPolicy } from './use-lock-policy.js'
+import type { useLockedPress } from './use-locked-press.js'
 import type { useNodeBoxes } from './use-node-boxes.js'
 import type { useToolState } from './use-tool-state.js'
 import type { useViewportControls } from './use-viewport-controls.js'
@@ -93,7 +95,10 @@ export interface EditorPointerInputs {
   readonly hitTestProposal: (point: Point) => string | undefined
   readonly isOverlayEvent: (e: React.SyntheticEvent) => boolean
   readonly lastStrokeRef: RefObject<PreviousStroke | null>
+  /** What the Draw tool lays its next stroke down with. */
+  readonly pen: PenStyle
   readonly menuPickInputs: PickInputs
+  readonly lockedPress: ReturnType<typeof useLockedPress>
   readonly openProposalId: string | null
   readonly pickInputs: PickInputs
   readonly pressedProposalRef: RefObject<{

@@ -26,6 +26,28 @@ import { renderPage } from '../test-utils/daemon-page-harness.js'
 /** Every conversation id the page asked the editor to show. */
 const revealed = vi.hoisted((): string[] => [])
 
+/** The mock editor's resolved-conversations view state, as the real editor's handle exposes it. */
+const resolvedView = vi.hoisted(() => {
+  const listeners = new Set<() => void>()
+  const view = {
+    shown: false,
+    set(show: boolean) {
+      view.shown = show
+      for (const listener of listeners) listener()
+    },
+    // One object for the editor's life, as the real handle's is: a fresh one
+    // per render would re-render the page that holds it, forever.
+    source: {
+      get: () => view.shown,
+      subscribe(listener: () => void) {
+        listeners.add(listener)
+        return () => listeners.delete(listener)
+      },
+    },
+  }
+  return view
+})
+
 vi.mock('../components/spatial-editor/index.js', async () => {
   const { forwardRef, useImperativeHandle } = await import('react')
   return {
@@ -34,6 +56,8 @@ vi.mock('../components/spatial-editor/index.js', async () => {
     // passed against the very layout it exists to reject.
     SpatialEditor: forwardRef((_props: { canvas: SpatialCanvas }, ref) => {
       useImperativeHandle(ref, () => ({
+        showResolved: resolvedView.source,
+        setShowResolved: (show: boolean) => resolvedView.set(show),
         setViewport() {},
         fitToContent() {},
         openProposal: () => false,
@@ -166,6 +190,33 @@ it('takes the canvas to a conversation when its row is pressed in the rail', asy
   await waitFor(() => expect(revealed).toContain('t-open'), { timeout: 15_000 })
 })
 
+it('lets the rail show resolved conversations on the canvas through the editor handle', async () => {
+  resolvedView.set(false)
+  const store = new BrowserStoreDouble()
+  await store.setDefaultDocumentId(snap.documentId)
+  await store.save(snap)
+
+  renderPage(
+    <BrowserDocumentPage store={store.index} pointer={store.pointer} clock={store.clock} />,
+  )
+  await screen.findByTestId('mock-spatial-editor', undefined, { timeout: 15_000 })
+  await userEvent.click(await screen.findByRole('button', { name: /comments/i }))
+  const toggle = await screen.findByRole('button', { name: 'Show resolved on canvas' })
+  expect(toggle).toHaveAttribute('aria-pressed', 'false')
+
+  await userEvent.click(toggle)
+
+  await waitFor(() => expect(resolvedView.shown).toBe(true), { timeout: 15_000 })
+  await waitFor(
+    () =>
+      expect(screen.getByRole('button', { name: 'Show resolved on canvas' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      ),
+    { timeout: 15_000 },
+  )
+})
+
 it('counts the OPEN conversations on the opener, so the rail need not be open to know', async () => {
   const store = new BrowserStoreDouble()
   await store.setDefaultDocumentId(snap.documentId)
@@ -263,12 +314,7 @@ it('lists a markdown document conversations, which no session is there to delive
   seededNotes.set(note.documentId, noteHoldingOneThread())
 
   renderPage(
-    <BrowserDocumentPage
-      store={store.index}
-      pointer={store.pointer}
-      clock={store.clock}
-      loro={store.loro}
-    />,
+    <BrowserDocumentPage store={store.index} pointer={store.pointer} clock={store.clock} />,
   )
 
   // The count too: it is read off the same list, so a rail that fills while
@@ -293,12 +339,7 @@ it('replies on a markdown document, where a reply has no session to travel throu
   seededNotes.set(note.documentId, noteHoldingOneThread())
 
   renderPage(
-    <BrowserDocumentPage
-      store={store.index}
-      pointer={store.pointer}
-      clock={store.clock}
-      loro={store.loro}
-    />,
+    <BrowserDocumentPage store={store.index} pointer={store.pointer} clock={store.clock} />,
   )
   await userEvent.click(await screen.findByRole('button', { name: /comments/i }))
   await userEvent.click(await screen.findByText('is this still true?'))
@@ -330,12 +371,7 @@ it('opens a conversation from the markdown body, end to end', async () => {
   seededNotes.set(note.documentId, noteHoldingABody())
 
   renderPage(
-    <BrowserDocumentPage
-      store={store.index}
-      pointer={store.pointer}
-      clock={store.clock}
-      loro={store.loro}
-    />,
+    <BrowserDocumentPage store={store.index} pointer={store.pointer} clock={store.clock} />,
   )
 
   // Through the resolver-taking helper rather than a held element: the
@@ -397,12 +433,7 @@ it('moves the reader into the conversation it opens, and Escape puts them back i
   seededNotes.set(note.documentId, noteHoldingABody())
 
   renderPage(
-    <BrowserDocumentPage
-      store={store.index}
-      pointer={store.pointer}
-      clock={store.clock}
-      loro={store.loro}
-    />,
+    <BrowserDocumentPage store={store.index} pointer={store.pointer} clock={store.clock} />,
   )
 
   await focusEditable(sourceEditable)
@@ -459,12 +490,7 @@ it('keeps the body highlight through an edit inside its own passage', async () =
   seededNotes.set(note.documentId, noteHoldingAMarkedPassage())
 
   renderPage(
-    <BrowserDocumentPage
-      store={store.index}
-      pointer={store.pointer}
-      clock={store.clock}
-      loro={store.loro}
-    />,
+    <BrowserDocumentPage store={store.index} pointer={store.pointer} clock={store.clock} />,
   )
 
   const highlight = () => document.querySelector('.cm-annotation[data-thread-id="t-note"]')
@@ -617,12 +643,7 @@ it('reaches a note thread from the body: its gutter marker opens the rail on tha
   seededNotes.set(note.documentId, noteHoldingAPlacedThread())
 
   renderPage(
-    <BrowserDocumentPage
-      store={store.index}
-      pointer={store.pointer}
-      clock={store.clock}
-      loro={store.loro}
-    />,
+    <BrowserDocumentPage store={store.index} pointer={store.pointer} clock={store.clock} />,
   )
 
   const marker = await waitFor(
@@ -659,12 +680,7 @@ it('starts a conversation about the whole document from the rail, on a note', as
   seededNotes.set(note.documentId, noteHoldingOneThread())
 
   renderPage(
-    <BrowserDocumentPage
-      store={store.index}
-      pointer={store.pointer}
-      clock={store.clock}
-      loro={store.loro}
-    />,
+    <BrowserDocumentPage store={store.index} pointer={store.pointer} clock={store.clock} />,
   )
   await userEvent.click(await screen.findByRole('button', { name: /comments/i }))
   await userEvent.click(await screen.findByTestId('comment-on-document'))

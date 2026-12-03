@@ -3,6 +3,7 @@ import type { MouseEvent as ReactMouseEvent, RefObject } from 'react'
 import { cn } from '../../lib/utils.js'
 import { DocumentHeader, type DocumentHeaderProps } from './DocumentHeader.js'
 import type { MarkdownViewMode } from './EditorToolbar.js'
+import { NotePrintView, usePrinting } from './note-print.js'
 import { PreviewPane } from './PreviewPane.js'
 import { previewColumnMaxWidth } from './preview-width.js'
 import { shownBody } from './read-title.js'
@@ -89,6 +90,7 @@ export function SourceColumn({
   extensions,
   reconcileExternalValue,
   onRequestLinkPicker,
+  onRequestImage,
 }: {
   value: string
   onChange: (next: string) => void
@@ -101,6 +103,7 @@ export function SourceColumn({
   extensions: Parameters<typeof SourcePane>[0]['extensions']
   reconcileExternalValue: boolean
   onRequestLinkPicker: () => boolean
+  onRequestImage: (() => void) | undefined
 }) {
   return (
     <div
@@ -119,6 +122,7 @@ export function SourceColumn({
         // Offered only where there is something to link TO: with no targets
         // the shortcut would open a picker with nothing in it.
         {...(linkTargets !== undefined && linkTargets.length > 0 ? { onRequestLinkPicker } : {})}
+        {...(onRequestImage === undefined ? {} : { onRequestImage })}
         apiRef={apiRef}
         placeholderText="Write in Markdown…"
         className="markdown-editor-source"
@@ -129,6 +133,17 @@ export function SourceColumn({
       />
     </div>
   )
+}
+
+/**
+ * What an empty preview says, by view: in Split the source is already open
+ * beside it, so "switch to Write" would send the reader looking for a control
+ * whose pane is on screen.
+ */
+function emptyPreviewCopy(mode: MarkdownViewMode): string {
+  return mode === 'split'
+    ? 'Nothing to preview yet. What you write appears here.'
+    : 'Nothing to preview yet. Switch to Write to start.'
 }
 
 /**
@@ -152,8 +167,7 @@ export function PreviewColumn({
   measure,
   theme,
   references,
-  renderMath,
-  renderDiagram,
+  fragments,
   tagLibrary,
   onToggleTask,
 }: {
@@ -173,23 +187,25 @@ export function PreviewColumn({
   measure: Parameters<typeof PreviewPane>[0]['measure']
   theme: Parameters<typeof PreviewPane>[0]['theme']
   references: Parameters<typeof PreviewPane>[0]['references']
-  renderMath: Parameters<typeof PreviewPane>[0]['renderMath']
-  renderDiagram: Parameters<typeof PreviewPane>[0]['renderDiagram']
+  fragments: Parameters<typeof PreviewPane>[0]['fragments']
   tagLibrary: Parameters<typeof PreviewPane>[0]['tagLibrary']
   onToggleTask: Parameters<typeof PreviewPane>[0]['onToggleTask']
 }) {
+  const drawnBody = shownBody(value, mode, meta !== undefined, title)
+  const printing = usePrinting()
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: delegation for the SVG's native <a> elements — a focused anchor's Enter already dispatches the click this handler receives, so the keyboard path lives on the anchor, not this container
     // biome-ignore lint/a11y/useKeyWithClickEvents: same rationale — the interactive element is the anchor inside, which is natively keyboard-activatable
     <div
       ref={scrollRef}
       data-testid="markdown-preview-scroll"
+      data-print-content=""
       className="min-w-0 flex-1 overflow-auto"
       onClick={onPreviewClick}
     >
       <div
         ref={innerRef}
-        className="relative mx-auto px-6 py-8"
+        className="note-print-screen relative mx-auto px-6 py-8"
         style={{ maxWidth: previewColumnMaxWidth(previewWidth) }}
       >
         {previewMarkers.map((marker) => (
@@ -201,16 +217,15 @@ export function PreviewColumn({
         ))}
         {mode === 'read' && meta !== undefined && <DocumentHeader title={title} meta={meta} />}
         {previewEmpty ? (
-          <p className="text-muted-foreground text-sm">Nothing to preview yet.</p>
+          <p className="text-muted-foreground text-sm">{emptyPreviewCopy(mode)}</p>
         ) : (
           <PreviewPane
-            value={shownBody(value, mode, meta !== undefined, title)}
+            value={drawnBody}
             maxWidth={previewWidth}
             measure={measure}
-            theme={theme}
+            theme={printing ? 'light' : theme}
             references={references}
-            renderMath={renderMath}
-            renderDiagram={renderDiagram}
+            fragments={fragments}
             tagLibrary={tagLibrary}
             anchorsRef={anchorsRef}
             blocksRef={blocksRef}
@@ -218,6 +233,7 @@ export function PreviewColumn({
           />
         )}
       </div>
+      <NotePrintView printing={printing} title={title} body={drawnBody} blocksRef={blocksRef} />
     </div>
   )
 }

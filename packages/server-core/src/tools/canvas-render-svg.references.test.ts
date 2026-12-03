@@ -1,13 +1,18 @@
 // `wb_scene_render`'s opt-in reference resolution: a file node pointing at a
 // markdown document in the same workspace renders that document's body.
 //
-// Opt-in, not default, because `composeCanvasScene` also backs
-// `wb_canvas_snapshot({ layout: true })`. Resolving by default would make a
+// Opt-in, not default, because the same layout options
+// (`compose-canvas-scene.ts`) also back `wb_canvas_snapshot({ layout: true })`. Resolving by default would make a
 // canvas's layout analysis move
 // whenever a DIFFERENT document was edited, which is the property that makes
 // that analysis usable as a change signal at all.
 
-import { writeDocumentKind, writeSpatialCanvas } from '@kamiazya/whiteboard-loro-adapter'
+import { fakeLayoutCore } from '@kamiazya/whiteboard-canvas-render/test-utils'
+import {
+  writeDocumentKind,
+  writeMarkdownBody,
+  writeSpatialCanvas,
+} from '@kamiazya/whiteboard-loro-adapter'
 import { fileNode, textNode } from '@kamiazya/whiteboard-model/test-utils'
 import { describe, expect, test } from 'vitest'
 import type { ServerDeps } from '../server-deps.js'
@@ -30,9 +35,8 @@ function makeDeps(documentStore: FakeDocumentStore): ServerDeps {
 
 /**
  * Seeds a workspace holding a canvas with one file node, plus the markdown
- * document it references. The markdown document is written the way
- * `wb_document_set` writes one — a single `okf-body` text node — because
- * that IS a markdown document's stored shape on this side.
+ * document it references, its body in the text container every writer
+ * writes.
  */
 async function seedWorkspace(
   store: FakeDocumentStore,
@@ -64,19 +68,7 @@ async function seedWorkspace(
   })
   await seedDoc(store, NOTE_ID, (doc) => {
     writeDocumentKind(doc, 'markdown')
-    writeSpatialCanvas(doc, {
-      nodes: [
-        textNode({
-          id: 'okf-body',
-          x: 0,
-          y: 0,
-          width: 600,
-          height: 400,
-          text: '# Weekly notes\n\nShipped the markdown file node.',
-        }),
-      ],
-      edges: [],
-    })
+    writeMarkdownBody(doc, '# Weekly notes\n\nShipped the markdown file node.')
   })
 }
 
@@ -90,6 +82,7 @@ describe('wb_scene_render reference resolution', () => {
       workspaceId: WORKSPACE_ID,
       documentId: DOCUMENT_ID,
       embedReferences: true,
+      comments: false,
       style: 'clean',
     })
 
@@ -106,6 +99,7 @@ describe('wb_scene_render reference resolution', () => {
       workspaceId: WORKSPACE_ID,
       documentId: DOCUMENT_ID,
       embedReferences: true,
+      comments: false,
       style: 'clean',
     })
 
@@ -127,6 +121,7 @@ describe('wb_scene_render reference resolution', () => {
       workspaceId: WORKSPACE_ID,
       documentId: DOCUMENT_ID,
       embedReferences: false,
+      comments: false,
       style: 'clean',
     })
 
@@ -159,6 +154,7 @@ describe('wb_scene_render reference resolution', () => {
       workspaceId: WORKSPACE_ID,
       documentId: DOCUMENT_ID,
       embedReferences: true,
+      comments: false,
       style: 'clean',
     })
 
@@ -175,6 +171,7 @@ describe('wb_scene_render reference resolution', () => {
         workspaceId: WORKSPACE_ID,
         documentId: DOCUMENT_ID,
         embedReferences: true,
+        comments: false,
         style: 'clean',
       }),
     ).resolves.toMatchObject({ svg: expect.stringContaining('<svg') })
@@ -198,6 +195,7 @@ describe('reference resolution edge cases', () => {
       workspaceId: WORKSPACE_ID,
       documentId: DOCUMENT_ID,
       embedReferences: true,
+      comments: false,
       style: 'clean',
     })
 
@@ -217,6 +215,7 @@ describe('reference resolution edge cases', () => {
       workspaceId: WORKSPACE_ID,
       documentId: DOCUMENT_ID,
       embedReferences: true,
+      comments: false,
       style: 'clean',
     })
 
@@ -237,6 +236,7 @@ describe('a referenced document with no display name', () => {
       workspaceId: WORKSPACE_ID,
       documentId: DOCUMENT_ID,
       embedReferences: true,
+      comments: false,
       style: 'clean',
     })
 
@@ -274,7 +274,7 @@ describe('wb_canvas_snapshot({ layout: true })', () => {
   // stronger than "nobody wired it".
   //
   // What it does guard is that chrome-only contract from the other side: if
-  // `sceneDigest` ever started reporting laid-out content, a canvas's
+  // the digest ever started reporting laid-out content, a canvas's
   // analysis would begin moving whenever a DIFFERENT document was edited,
   // and this goes red at that moment. The opt-in itself is guarded by
   // 'leaves the default render untouched' above, which IS mutation-checked.
@@ -292,19 +292,7 @@ describe('wb_canvas_snapshot({ layout: true })', () => {
     // Edit ONLY the referenced document.
     await seedDoc(store, NOTE_ID, (doc) => {
       writeDocumentKind(doc, 'markdown')
-      writeSpatialCanvas(doc, {
-        nodes: [
-          textNode({
-            id: 'okf-body',
-            x: 0,
-            y: 0,
-            width: 600,
-            height: 400,
-            text: '# Rewritten\n\nCompletely different content now.',
-          }),
-        ],
-        edges: [],
-      })
+      writeMarkdownBody(doc, '# Rewritten\n\nCompletely different content now.')
     })
 
     const after = await snapshot.execute({
@@ -313,5 +301,27 @@ describe('wb_canvas_snapshot({ layout: true })', () => {
       layout: true,
     })
     expect(after).toEqual(before)
+  })
+
+  test('lays the canvas out through the core ServerDeps hands it', async () => {
+    const store = new FakeDocumentStore()
+    await seedWorkspace(store, NOTE_ID)
+    // A core that throws: nothing answers in its place, so the throw reaching
+    // the caller is the proof the core was asked.
+    const asked = new Error('the core was asked')
+    const deps = {
+      ...makeDeps(store),
+      layoutCore: async () =>
+        fakeLayoutCore({
+          // The digest is read where the core lays the canvas out, through its query entry.
+          query: {
+            layoutQuery: () => {
+              throw asked
+            },
+          },
+        }),
+    }
+    const input = { workspaceId: WORKSPACE_ID, documentId: DOCUMENT_ID, layout: true }
+    await expect(createCanvasSnapshotTool(deps).execute(input)).rejects.toBe(asked)
   })
 })

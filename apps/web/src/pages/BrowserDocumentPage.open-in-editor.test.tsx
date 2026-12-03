@@ -5,13 +5,13 @@
 // jsdom + fake-indexeddb: this suite drives page wiring over IndexedDB
 // persistence with the spatial editor mocked — no browser layout or input
 // fidelity at stake. The real-IDB contract stays pinned by the four
-// browser-mode keeper suites (see loro-store.browser.test.tsx).
+// browser-mode keeper suites (see idb-document-store.browser.test.tsx).
 import 'fake-indexeddb/auto'
 import type { SpatialCanvas } from '@kamiazya/whiteboard-model'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { FoldingBrowserIndex } from '../lib/folding-browser-index.js'
+import { BrowserDocumentIndex } from '../lib/browser-document-index.js'
 import { clearWhiteboardDb } from '../test-utils/browser-document.js'
 import { claimIsolatedWhiteboardDb } from '../test-utils/isolated-whiteboard-db.js'
 import { seedIdbDocument } from '../test-utils/seed-idb-document.js'
@@ -50,7 +50,7 @@ describe('open in editor (page seam)', () => {
   })
 
   it("opens the page's editing surface on the node body the canvas hands over", async () => {
-    const store = new FoldingBrowserIndex()
+    const store = new BrowserDocumentIndex()
     await seedIdbDocument({
       path: 'board',
       name: 'Board',

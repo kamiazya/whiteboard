@@ -17,7 +17,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 // (they share a data dir with each other, not this lock — the stored
 // record's frontier is what keeps them coherent, workspace-doc-cache.ts).
 // Server mode may run several instances over one record
-// (docs/how-to/self-host-with-docker.md, "Running several instances"), and
+// (docs/how-to-guides/self-host-with-docker.md, "Running several instances"), and
 // there another instance's write never takes this lock. Per instance it
 // gives:
 //   - file-GC against a write: across instances that window is covered by

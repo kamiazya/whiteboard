@@ -3,7 +3,7 @@
  * into a workspace of the daemon on this machine, identity and history
  * intact. Settings > Connections' "This workspace" section
  * (`PromoteWorkspaceSection`) is the caller, and it loads this module lazily:
- * it reaches loro-crdt, which stays out of the entry closure
+ * it reaches the CRDT engine, which stays out of the entry closure
  * (entry-graph-loro-free.test.ts guards it).
  *
  * The destination is a parameter, `keeperBaseUrl`, named for the keeper axis
@@ -24,25 +24,22 @@
  * the person does NOT own goes through `accept-transferred-record.ts`, at
  * that keeper's own origin.
  *
- * The caller owns the fold: a legacy row-plane document that has not been
- * absorbed into the tree yet is not in the record this reads, so the promote
- * surface must run after the startup fold (any FoldingBrowserIndex read
- * performs it; the Settings section folds explicitly before counting, since
- * it can be a session's first surface) — the same ordering every other
- * record consumer relies on.
+ * A workspace whose documents predate the tree is not moved:
+ * `countBrowserWorkspaceDocuments`, which the section asks before it offers
+ * the move, refuses it by name.
  */
 
-import { documentFileApiUrl } from '@kamiazya/whiteboard-daemon-client/api-contracts/index'
+import { documentFileByIdApiUrl } from '@kamiazya/whiteboard-daemon-client/api-contracts/index'
 import {
-  collectImageRefIds,
-  documentContainers,
-  readTrashEntries,
-  readWorkspaceDocuments,
+  lease,
+  type RecordLease,
+  type WorkspaceDocumentEntry,
 } from '@kamiazya/whiteboard-loro-adapter'
 import { bytesToBase64Url, newImageRef } from '@kamiazya/whiteboard-model'
 import type { WorkspaceDocs } from '@kamiazya/whiteboard-workspace-index'
-import type { LoroDoc } from 'loro-crdt'
+import { z } from 'zod'
 import { getAppLogger } from './app-logger.js'
+import { BrowserStorageRefusedError } from './browser-storage-refusal.js'
 import { getBrowserWorkspaceId } from './browser-workspace-id.js'
 import {
   type CarriedPlanes,
@@ -54,6 +51,7 @@ import {
 import { countOf } from './count-wording.js'
 import { putDaemonImage } from './daemon-file-adapter.js'
 import { DocumentFileStore } from './document-file-store.js'
+import { IdbDocumentIndex } from './idb-document-index.js'
 import { imageRefusal } from './image-upload-policy.js'
 import { describeTransferFailure, errorName, type FailureCopy } from './keeper-transfer-failure.js'
 import {
@@ -70,8 +68,8 @@ export interface PromoteWorkspaceOptions {
   keeperBaseUrl: string
   /** The TARGET workspace at that keeper — promotion merges into an existing one. */
   workspaceId: string
-  /** The browser keeper's records (production: `new BrowserWorkspaceDocs()`). */
-  workspaceDocs: WorkspaceDocs
+  /** The browser keeper's records (production: `new BrowserWorkspaceRecords()`). */
+  workspaceDocs: WorkspaceDocs<RecordLease>
   /**
    * Called as each real phase starts — 'record' before the CRDT merge POST,
    * 'blobs' before the image uploads. The progress UI narrates from these
@@ -86,12 +84,32 @@ export interface PromoteWorkspaceOptions {
  * request leaves the browser. 0 both for an empty record and for no record.
  */
 export async function countBrowserWorkspaceDocuments(
-  workspaceDocs: WorkspaceDocs,
+  workspaceDocs: WorkspaceDocs<RecordLease>,
+  registry: Pick<
+    IdbDocumentIndex,
+    'holdsPreTreeRecords' | 'holdsPreTreeContentRecords'
+  > = new IdbDocumentIndex(),
 ): Promise<number> {
-  const record = await workspaceDocs.open(getBrowserWorkspaceId())
+  const workspaceId = getBrowserWorkspaceId()
+  // Documents older builds wrote outside the record are not in it, so a count
+  // of the record would offer "nothing to move" over a workspace full of them.
+  if (
+    (await registry.holdsPreTreeRecords(workspaceId)) ||
+    (await registry.holdsPreTreeContentRecords())
+  ) {
+    throw new BrowserStorageRefusedError('pre-tree-records', workspaceId)
+  }
+  const record = await workspaceDocs.open(workspaceId)
   if (record === null) return 0
-  return readWorkspaceDocuments(record).length
+  return lease.withLease(record, async (held) => (await documentsOf(held)).length)
 }
+
+// The reader is total over this shape; the parse asserts the type only.
+const documentsShape = z.custom<WorkspaceDocumentEntry[]>()
+const imageRefIdsShape = z.array(z.string())
+
+const documentsOf = (record: RecordLease) =>
+  lease.read(record, { query: 'documents' }, documentsShape)
 
 export type PromoteWorkspaceResult =
   | {
@@ -180,25 +198,31 @@ export async function promoteWorkspace(
 /**
  * Every image the workspace still needs — its live documents, its trash and
  * its saved versions, by `scanFileReferences`, the definition both keepers'
- * file collections judge by — each mapped to a document path for the
- * daemon's file route. Files there are kept per workspace and the path in the
- * address is only checked for its grammar, so an image no live document
- * names goes under the path of whatever named it first.
+ * file collections judge by — each mapped to a document id for the
+ * daemon's file route. Files there are kept per workspace but addressed through
+ * a LIVE document's id, so an image no live document names goes under the
+ * first live document's. With no live document at all there is nothing to
+ * address it through, and the image maps to `undefined` so the move reports it.
  */
-function imageAddresses(
-  record: LoroDoc,
-  entries: ReturnType<typeof readWorkspaceDocuments>,
+async function imageAddresses(
+  record: RecordLease,
+  entries: readonly WorkspaceDocumentEntry[],
   scan: CarriedPlanes['scan'],
-): Map<string, string> {
-  const refs = new Map<string, string>()
+): Promise<Map<string, string | undefined>> {
+  const refs = new Map<string, string | undefined>()
   for (const entry of entries) {
-    for (const fileId of collectImageRefIds(documentContainers(record, entry.documentId))) {
-      if (!refs.has(fileId)) refs.set(fileId, entry.path)
+    const ids = await lease.read(
+      record,
+      { query: 'imageRefIds', args: { documentId: entry.documentId } },
+      imageRefIdsShape,
+    )
+    for (const fileId of ids) {
+      if (!refs.has(fileId)) refs.set(fileId, entry.documentId)
     }
   }
-  const fallback = entries[0]?.path ?? readTrashEntries(record)[0]?.path
+  const fallback = entries[0]?.documentId
   for (const fileId of scan.referenced) {
-    if (!refs.has(fileId) && fallback !== undefined) refs.set(fileId, fallback)
+    if (!refs.has(fileId)) refs.set(fileId, fallback)
   }
   return refs
 }
@@ -224,6 +248,15 @@ async function readImage(
   const stored = await fileStore.read(newImageRef(fileId))
   if (stored.kind === 'blob') return stored.blob
   if (stored.kind === 'absent') return null
+  // Held back like an unreadable one, never `null`: `null` claims the image
+  // is gone, which lets the demote delete the bytes this build cannot read.
+  if (stored.kind === 'retired') {
+    log.warn('image is saved in a form this version no longer reads, so it was not moved', {
+      workspaceId,
+      fileId,
+    })
+    return undefined
+  }
   log.warn('image could not be read for the move', {
     workspaceId,
     fileId,
@@ -232,19 +265,22 @@ async function readImage(
   return undefined
 }
 
+const NO_LIVE_DOCUMENT_REASON =
+  'no live document to send that picture through; restore the document on the daemon and move again'
+
 /** Sends each referenced image through the daemon's file route, one outcome per file. */
 async function transferImages(
   fetch: typeof globalThis.fetch,
   keeperBaseUrl: string,
   workspaceId: string,
   fileStore: DocumentFileStore,
-  refs: ReadonlyArray<readonly [fileId: string, path: string]>,
+  refs: ReadonlyArray<readonly [fileId: string, documentId: string | undefined]>,
 ): Promise<PromotedBlobs> {
   const blobs: PromotedBlobs = { transferred: [], missing: [], failed: [] }
   // One image at a time, on purpose: each is read whole into memory before
   // its PUT, so a workspace of large pictures uploaded at once would hold
   // them all, and would race every upload against the daemon's file route.
-  for (const [fileId, path] of refs) {
+  for (const [fileId, documentId] of refs) {
     const blob = await readImage(fileStore, workspaceId, fileId)
     if (blob === undefined) {
       blobs.failed.push({ fileId, reason: 'This browser could not read that image.' })
@@ -262,7 +298,11 @@ async function transferImages(
       blobs.failed.push({ fileId, reason: refusal })
       continue
     }
-    const url = `${keeperBaseUrl}${documentFileApiUrl(workspaceId, path, fileId)}`
+    if (documentId === undefined) {
+      blobs.failed.push({ fileId, reason: NO_LIVE_DOCUMENT_REASON })
+      continue
+    }
+    const url = `${keeperBaseUrl}${documentFileByIdApiUrl(workspaceId, documentId, fileId)}`
     const put = await putDaemonImage(fetch, url, blob, contentType)
     if (put.ok) blobs.transferred.push(fileId)
     else blobs.failed.push({ fileId, reason: put.reason })
@@ -273,31 +313,45 @@ async function transferImages(
 async function promoteWorkspaceUnsafe(
   options: PromoteWorkspaceOptions,
 ): Promise<PromoteWorkspaceResult> {
-  const { fetch, keeperBaseUrl, workspaceId, workspaceDocs, onProgress } = options
-  // The keeper's own store, like BrowserWorkspaceDocs above: both address
-  // the same claimed database, so tests seed through the production path.
-  const fileStore = new DocumentFileStore()
-
   const sourceWorkspaceId = getBrowserWorkspaceId()
-  const record = await workspaceDocs.open(sourceWorkspaceId)
+  const record = await options.workspaceDocs.open(sourceWorkspaceId)
   if (record === null) {
     return { kind: 'failed', reason: 'This browser keeps no workspace record to promote.' }
   }
-  // Read from the record ITSELF, not echoed back from the daemon: identity
-  // preservation means these exact ids resolve on the other side, and the
-  // acceptance tests hold the route to that.
-  const entries = readWorkspaceDocuments(record)
-  const promotedDocumentIds = entries.map((entry) => entry.documentId)
-  // Its own failure, not the network one the outer catch reports: nothing
-  // has left the browser yet, and a retry would not be cured by a connection.
-  const planes = await readCarriedPlanes(record, sourceWorkspaceId).catch((err: unknown) => {
+  return lease.withLease(record, (held) => promoteRecord(options, held, sourceWorkspaceId))
+}
+
+/**
+ * The planes beside the record, or null when this browser could not read them.
+ * Its own failure, not the network one the outer catch reports: nothing has
+ * left the browser yet, and a retry would not be cured by a connection.
+ */
+function readPlanesOrNull(record: RecordLease, sourceWorkspaceId: string) {
+  return readCarriedPlanes(record, sourceWorkspaceId).catch((err: unknown) => {
     log.warn('carried planes could not be read', { sourceWorkspaceId, name: errorName(err) })
     return null
   })
+}
+
+async function promoteRecord(
+  options: PromoteWorkspaceOptions,
+  record: RecordLease,
+  sourceWorkspaceId: string,
+): Promise<PromoteWorkspaceResult> {
+  const { fetch, keeperBaseUrl, workspaceId, onProgress } = options
+  // The keeper's own store, like BrowserWorkspaceRecords: both address the
+  // same claimed database, so tests seed through the production path.
+  const fileStore = new DocumentFileStore()
+  // Read from the record ITSELF, not echoed back from the daemon: identity
+  // preservation means these exact ids resolve on the other side, and the
+  // acceptance tests hold the route to that.
+  const entries = await documentsOf(record)
+  const promotedDocumentIds = entries.map((entry) => entry.documentId)
+  const planes = await readPlanesOrNull(record, sourceWorkspaceId)
   if (planes === null) {
     return { kind: 'failed', reason: 'This browser could not read its workspace to move it.' }
   }
-  const snapshot = bytesToBase64Url(new Uint8Array(record.export({ mode: 'snapshot' })))
+  const snapshot = bytesToBase64Url(lease.exportSnapshot(record))
   const fitted = fitCarriedPlanes(snapshot, planes)
 
   onProgress?.('record')
@@ -315,9 +369,8 @@ async function promoteWorkspaceUnsafe(
   // upload lands in the report instead of failing the merge that already
   // happened.
   onProgress?.('blobs')
-  const blobs = await transferImages(fetch, keeperBaseUrl, workspaceId, fileStore, [
-    ...imageAddresses(record, entries, planes.scan),
-  ])
+  const addresses = await imageAddresses(record, entries, planes.scan)
+  const blobs = await transferImages(fetch, keeperBaseUrl, workspaceId, fileStore, [...addresses])
 
   return {
     kind: 'ok',
@@ -341,7 +394,7 @@ async function promoteWorkspaceUnsafe(
  * was fitted to its own number is not a refusal another fitting would cure.
  */
 async function promoteWithinBudget(
-  record: LoroDoc,
+  record: RecordLease,
   fitted: FittedPlanes,
   request: Omit<PromoteRequestOptions, 'planes'>,
 ): Promise<{ promoted: PromoteRequestResult; sent: FittedPlanes }> {

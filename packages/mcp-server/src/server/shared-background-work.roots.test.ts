@@ -4,9 +4,10 @@
  * scheduler `createApp` hands back. Both roots used to hand-copy each, and a
  * copy that dropped the cap or never captured the scheduler failed nothing.
  */
-import type { CheckpointScheduler } from '@kamiazya/whiteboard-history'
+
 import { LoroDoc } from 'loro-crdt'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { subjectOf } from './store/_test-checkpoint-subject.js'
 
 vi.mock('./config.js', () => ({
   get DATA_DIR() {
@@ -19,7 +20,11 @@ vi.mock('./config.js', () => ({
 
 import { FILE_GC_STOP_TIMEOUT_MS } from '../shared/stop-timeouts.js'
 import { createSharedWorkers, sharedBackgroundWork } from './shared-background-work.js'
-import { checkpointAfterWrite, uninstallAutoCheckpointForTests } from './store/auto-checkpoint.js'
+import {
+  checkpointAfterWrite,
+  type DocumentCheckpointScheduler,
+  uninstallAutoCheckpointForTests,
+} from './store/auto-checkpoint.js'
 import type { FileGcSweeper } from './store/file-gc-sweeper.js'
 import { globalStoreScope } from './store/store-scope.js'
 
@@ -35,7 +40,7 @@ function fakeSweeper() {
 function fakeScheduler() {
   const signalled: string[] = []
   const flush = vi.fn(async () => undefined)
-  const scheduler: CheckpointScheduler = Object.assign(
+  const scheduler: DocumentCheckpointScheduler = Object.assign(
     (workspaceId: string, path: string) => {
       signalled.push(`${workspaceId}/${path}`)
     },
@@ -97,7 +102,7 @@ describe('the checkpoint holder the shared set builds', () => {
     // createApp runs after the declarations are built, and before they start.
     shared.checkpoints.capture(scheduler)
     worker.start()
-    checkpointAfterWrite('ws-1', 'a-document', new LoroDoc())
+    checkpointAfterWrite('ws-1', 'a-document', subjectOf(new LoroDoc()))
     expect(signalled).toEqual(['ws-1/a-document'])
 
     await worker.stop()

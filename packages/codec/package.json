@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.0.0",
   "license": "Apache-2.0",
-  "description": "Single-document codec: OKF-Markdown + JSON Canvas serialize/parse and a remark-based markdown pipeline. Shared layer — no node:*, DOM, inversify, or loro-crdt.",
+  "description": "Single-document codec: OKF-Markdown and JSON Canvas parse/serialize through the Rust core, and the reference grammar's scanner, writer and rewrite. Shared layer — no node:*, DOM, inversify, or loro-crdt.",
   "type": "module",
   "main": "./src/index.ts",
   "types": "./src/index.ts",
@@ -19,22 +19,18 @@
     "./package.json": "./package.json"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.rust.json",
     "test": "vitest run"
   },
   "dependencies": {
     "@kamiazya/whiteboard-model": "workspace:*",
     "zod": "catalog:",
-    "unified": "catalog:",
-    "remark-parse": "catalog:",
-    "remark-stringify": "catalog:",
-    "remark-gfm": "catalog:",
-    "remark-math": "catalog:",
     "yaml": "catalog:"
   },
   "devDependencies": {
-    "micromark-util-types": "catalog:",
+    "@kamiazya/whiteboard-core-wasm": "workspace:*",
     "typescript": "catalog:",
+    "vite": "catalog:",
     "vitest": "catalog:"
   }
 }

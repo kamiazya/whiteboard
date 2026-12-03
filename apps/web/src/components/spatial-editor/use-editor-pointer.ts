@@ -11,7 +11,7 @@
 
 /**
  * A read-write editor for a `SpatialCanvas`, built on canvas-render's
- * `layoutSpatialCanvas` + `renderSceneToSvg` (the same scene builder
+ * `layoutSpatialCanvas` and the core's SVG of it (the same scene builder
  * canvas-viewer's read-only `CanvasViewer` uses — this is NOT a fourth
  * scene builder).
  *
@@ -70,14 +70,15 @@
  * diagram that needs a shape uses an image node.
  */
 
+import { useRef } from 'react'
 import { clientPointToRootLocal, type Point, screenToCanvas } from '../../lib/spatial/viewport.js'
-import { pickContentAt, pressProbes, shiftPress } from './element-pick.js'
+import { frameBandStart, pickContentAt, pressProbes, shiftPress } from './element-pick.js'
 import { snapGesturePoint } from './gesture-snap.js'
 import { describeTarget, gestureTrace } from './gesture-trace.js'
 import { type GestureState, reduceGesture } from './gestures.js'
 import { withGroupMates } from './ink-hit.js'
 import type { PointerKind } from './navigation.js'
-import { DOUBLE_PRESS_WINDOW_MS } from './navigation.js'
+import { DOUBLE_PRESS_WINDOW_MS, doublePressSlopPx } from './navigation.js'
 import {
   advanceCommentDrag,
   cancelCommentPress,
@@ -88,7 +89,14 @@ import {
   rememberCommentPress,
   startCommentPinDrag,
 } from './pointer-comment-claim.js'
-import { advanceDrawing, armInkDrag, beginDrawStroke, releaseInkDrag } from './pointer-ink-claim.js'
+import {
+  advanceInkTool,
+  armInkDrag,
+  beginDrawStroke,
+  beginErase,
+  releaseErase,
+  releaseInkDrag,
+} from './pointer-ink-claim.js'
 import type { EditorPointerInputs } from './pointer-inputs.js'
 import { handleContextMenu as handleMenu, openContextMenuAt } from './pointer-menu-claim.js'
 import {
@@ -97,7 +105,12 @@ import {
   dismissProposalCard,
   releaseProposalPress,
 } from './pointer-proposal-claim.js'
-import { commitRelease, releaseDrawing, releaseMarquee } from './pointer-release.js'
+import {
+  commitRelease,
+  releaseDrawing,
+  releaseHandDoublePress,
+  releaseMarquee,
+} from './pointer-release.js'
 
 /**
  * The navigation machine distinguishes touch from everything else; pen
@@ -141,7 +154,33 @@ function commitPendingText(
   return reduceGesture(state, canvas, { type: 'commit-text-edit', text: state.pendingText })
 }
 
+type PressEvent = React.PointerEvent<HTMLDivElement>
+
+/**
+ * Whether `e` is the second press of a double press. Detection is OURS, not
+ * the browser's `dblclick`: the first press selects the node, which
+ * re-renders the DOM under the pointer (selection overlay, gesture state), so
+ * the second click can land on a different element instance and Chromium
+ * then never synthesises a dblclick at all. Comparing node IDS within the
+ * OS-conventional window is stable against those re-renders. The distance
+ * matters too: every empty spot shares one key, so two clicks across the
+ * board would otherwise be a double-click on it.
+ */
+function isSecondPress(
+  last: { readonly key: string; readonly at: number; readonly point: Point } | null,
+  pressKey: string,
+  e: PressEvent,
+  screenPoint: Point,
+): boolean {
+  if (last === null || last.key !== pressKey) return false
+  if (e.timeStamp - last.at > DOUBLE_PRESS_WINDOW_MS) return false
+  const distance = Math.hypot(screenPoint.x - last.point.x, screenPoint.y - last.point.y)
+  return distance <= doublePressSlopPx(e.pointerType)
+}
+
 export function useEditorPointer(inputs: EditorPointerInputs) {
+  /** A hand-tool double press waiting for its release; see `armHandDoublePress`. */
+  const handDoublePressRef = useRef<{ key: string; point: Point; screen: Point } | null>(null)
   const {
     createNodeAt,
     pasteClipboard,
@@ -185,6 +224,7 @@ export function useEditorPointer(inputs: EditorPointerInputs) {
     extraIds,
     isOverlayEvent,
     lastStrokeRef,
+    lockedPress,
     pickInputs,
     rootRef,
     runNavigation,
@@ -249,22 +289,28 @@ export function useEditorPointer(inputs: EditorPointerInputs) {
     return false
   }
 
-  /**
-   * Double-press detection is OURS, not the browser's `dblclick`.
-   *
-   * The first press selects the node, which re-renders the DOM under the
-   * pointer (selection overlay, gesture state), so the second click can land
-   * on a different element instance and Chromium then never synthesises a
-   * dblclick at all. Comparing node IDS within the OS-conventional window is
-   * stable against those re-renders.
-   */
-  const recordDoublePress = (pressKey: string, at: number, screenPoint: Point, point: Point) => {
-    const isDoublePress =
-      lastPressRef.current !== null &&
-      lastPressRef.current.key === pressKey &&
-      at - lastPressRef.current.at <= DOUBLE_PRESS_WINDOW_MS
-    lastPressRef.current = isDoublePress ? null : { key: pressKey, at, point: screenPoint }
+  /** Records a press, arming `doublePressRef` when it completes a double press (`isSecondPress`). */
+  const recordDoublePress = (e: PressEvent, pressKey: string, screenPoint: Point, point: Point) => {
+    const isDoublePress = isSecondPress(lastPressRef.current, pressKey, e, screenPoint)
+    lastPressRef.current = isDoublePress
+      ? null
+      : { key: pressKey, at: e.timeStamp, point: screenPoint }
     doublePressRef.current = isDoublePress ? { key: pressKey, point } : null
+  }
+
+  /** The hand tool pans on every press: its double click is judged here, acted on at the release. */
+  const armHandDoublePress = (
+    e: React.PointerEvent<HTMLDivElement>,
+    pressKey: string,
+    screenPoint: Point,
+    point: Point,
+  ) => {
+    if (tool !== 'hand' || e.pointerType === 'touch' || e.button !== 0) return
+    if (spaceDownRef.current || commentHoldsPress(inputs)) return
+    recordDoublePress(e, pressKey, screenPoint, point)
+    const armed = doublePressRef.current
+    doublePressRef.current = null
+    handDoublePressRef.current = armed === null ? null : { ...armed, screen: screenPoint }
   }
 
   /**
@@ -410,16 +456,20 @@ export function useEditorPointer(inputs: EditorPointerInputs) {
     const pick = pickContentAt(pressProbes(pickInputs), point)
     const { hitId, hitPathId, pressKey } = describePress(pick)
 
-    if (chromeClaimsPress(e, root, point, screenPoint, hitId)) return
-    if (beginDrawStroke(inputs, e, root, point)) return
+    if (chromeClaimsPress(e, root, point, screenPoint, hitId)) {
+      armHandDoublePress(e, pressKey, screenPoint, point)
+      return
+    }
+    if (beginDrawStroke(inputs, e, root, point) || beginErase(inputs, e, root, point)) return
     // Deliberately NO pointer capture below. Capturing on the press retargets
     // the subsequent clicks to the capturing root, so a control the press
     // bubbled from never receives its click. Capture is taken on the first
     // real pointermove instead (`captureOnFirstMove`); overlay handle/connect
     // gestures are the exception and want it immediately.
     if (claimShiftPress(e, pick)) return
+    if (lockedPress.absorb(e, pick, point, screenPoint)) return
 
-    recordDoublePress(pressKey, e.timeStamp, screenPoint, point)
+    recordDoublePress(e, pressKey, screenPoint, point)
     if (hitId === undefined) {
       pressOnEmptyBoard(point, hitPathId)
       return
@@ -467,11 +517,28 @@ export function useEditorPointer(inputs: EditorPointerInputs) {
     return true
   }
 
+  /**
+   * A move gesture that began in a frame's interior becomes a band once the
+   * pointer travels past the tap slop: the press selected the frame (a tap
+   * still does), and the drag is the person sweeping an area, not carrying it.
+   */
+  const convertFrameInteriorDrag = (screenPoint: Point): boolean => {
+    if (gestureState.kind !== 'moving') return false
+    const here = screenToCanvas(screenPoint, viewport)
+    const { nodeId, startPoint } = gestureState
+    const start = frameBandStart(pickInputs, nodeId, startPoint, here, viewport.zoom)
+    if (start === null) return false
+    applyResult(reduceGesture(gestureState, canvas, { type: 'pointercancel' }))
+    setMarquee({ start, current: here })
+    return true
+  }
+
   /** Every other gesture: snap the point, show the guides, reduce. */
   const advanceSnappedGesture = (
     e: React.PointerEvent<HTMLDivElement>,
     screenPoint: Point,
   ): void => {
+    if (convertFrameInteriorDrag(screenPoint)) return
     const snapped = snapGesturePoint(
       screenToCanvas(screenPoint, viewport),
       e.metaKey || e.ctrlKey,
@@ -508,6 +575,7 @@ export function useEditorPointer(inputs: EditorPointerInputs) {
     if (root === null) return
     cancelLongPressPastSlop(e, root)
     const screenPoint = clientPointToRootLocal(e, root)
+    lockedPress.announceDrag(e, screenPoint)
     captureOnFirstMove(e, root)
     if (startCommentPinDrag(inputs, e, root, screenPoint)) return
     const navigation = runNavigation(
@@ -523,8 +591,8 @@ export function useEditorPointer(inputs: EditorPointerInputs) {
     if (!navigation.fallThrough) return
     if (advanceCommentDrag(inputs, screenPoint)) return
     if (advanceMarquee(screenPoint)) return
-    if (gestureState.kind === 'idle' && gestureStateRef.current.kind !== 'drawing') return
-    if (advanceDrawing(inputs, screenPoint)) return
+    if (advanceInkTool(inputs, screenPoint)) return
+    if (gestureState.kind === 'idle') return
     advanceSnappedGesture(e, screenPoint)
   }
 
@@ -587,6 +655,7 @@ export function useEditorPointer(inputs: EditorPointerInputs) {
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     const root = rootRef.current
     if (root === null) return
+    lockedPress.release()
     const navigation = runNavigation(
       root,
       {
@@ -596,11 +665,12 @@ export function useEditorPointer(inputs: EditorPointerInputs) {
       },
       e.timeStamp,
     )
+    releaseHandDoublePress(handDoublePressRef, clientPointToRootLocal(e, root), releaseContext)
     if (chromeClaimsRelease(e, root, navigation.fallThrough)) return
 
     const armed = doublePressRef.current
     doublePressRef.current = null
-    if (releaseInkDrag(inputs, e, root, armed)) return
+    if (releaseInkDrag(inputs, e, root, armed) || releaseErase(inputs)) return
     if (marquee !== null) {
       releaseMarquee(e, root, armed, marquee, releaseContext)
       return
@@ -618,6 +688,7 @@ export function useEditorPointer(inputs: EditorPointerInputs) {
   const handlePointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
     const root = rootRef.current
     if (root === null) return
+    lockedPress.release()
     // The machine's own cancel arm emits the long-press clear, the capture
     // release and the gesture cancel, in that order — the three things
     // a handler would otherwise do by hand across four refs.

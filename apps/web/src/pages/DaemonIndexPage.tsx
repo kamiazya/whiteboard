@@ -1,24 +1,27 @@
 import {
   DAEMON_DEFAULT_SEGMENT,
+  type DuplicateDocumentRequest,
   type WorkspaceSummary,
 } from '@kamiazya/whiteboard-daemon-client/api-contracts/index'
 import type { DocumentKind } from '@kamiazya/whiteboard-model'
 import { messageOf } from '@kamiazya/whiteboard-model'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { DeleteDocumentsDialog } from '../components/document-list/DeleteDocumentsDialog.js'
+import { PageHeading } from '../components/shell/PageHeading.js'
 import { daemonMemoryScope } from '../components/workspace-files/use-device-memory.js'
 import { DaemonApiContext } from '../contexts/DaemonApiContext.js'
+import { useListRoutePresence } from '../hooks/use-route-presence.js'
 import { useRoutedFolder } from '../hooks/useRoutedFolder.js'
 import {
   createDaemonFetch,
   createDocument,
   DaemonApiError,
-  duplicateDocument,
   listWorkspaces,
 } from '../lib/daemon-api-client.js'
 import { createDaemonFilesSource } from '../lib/daemon-files-source.js'
 import type { WorkspaceDocumentEntry } from '../lib/document-entry.js'
 import { documentLabel } from '../lib/document-label.js'
+import { duplicateLanded } from '../lib/duplicate-landed.js'
 import { WorkspaceMissingError } from '../lib/files-source.js'
 import { kindNoun } from '../lib/kind-noun.js'
 import { newDocumentPathIn } from '../lib/new-document-path.js'
@@ -27,7 +30,7 @@ import {
   workspaceHandle,
   workspaceLabel,
 } from '../lib/workspace-handle.js'
-import { type DocumentRow, deleteEach } from './daemon-index-actions.js'
+import { type DocumentRow, deleteRows, duplicateRow } from './daemon-index-actions.js'
 // What the list shows: a failed load with the recovery that is actually
 // available, the transient loading state, onboarding, or the panel. Split out
 // of the page body — each arm is a different screen, and the page is about
@@ -58,7 +61,7 @@ function workspaceOpenedByDefault<W extends { readonly segment?: string }>(
   return workspaces.find((w) => w.segment === DAEMON_DEFAULT_SEGMENT) ?? workspaces[0]
 }
 
-// daemon-api-client errors are already sanitized (Problem Details title or a
+// daemon-api-client errors are already sanitized (the daemon's message or a
 // generic status message), so one is safe to show — except a 404, which on a
 // create is the WORKSPACE, and whose reason is written for an MCP caller: it
 // names a tool parameter.
@@ -108,11 +111,30 @@ function selectionOf(
 // and these rows serve lookups (a name, a path, a kind) only.
 function listingRows(entries: readonly WorkspaceDocumentEntry[]): DocumentRow[] {
   return entries.map((entry) => ({
+    documentId: entry.documentId,
     path: entry.path,
     displayName: documentLabel(entry, 'path'),
     updatedAt: entry.updatedAt,
     ...(entry.kind === undefined ? {} : { kind: entry.kind }),
   }))
+}
+
+/**
+ * The failure a daemon duplicate still has to show once the list is re-read.
+ * A refusal does not prove the daemon wrote nothing (the copy can exist while
+ * its answer is lost), and a copy found in the re-read is the outcome, which
+ * the panel announces — saying it failed as well would invite a second
+ * press, and the second copy is real too.
+ */
+function failureAfterReread(
+  failure: string | null,
+  before: readonly DocumentRow[],
+  after: readonly string[] | null | undefined,
+  sourcePath: string,
+): string | null {
+  if (failure === null || after == null) return failure
+  const paths = new Set(before.map((row) => row.path))
+  return duplicateLanded(paths, after, sourcePath) ? null : failure
 }
 
 export function DaemonIndexPage({
@@ -396,7 +418,7 @@ export function DaemonIndexPage({
   )
 
   const loadWorkspace = useCallback(
-    async (workspaceId: string, isStale: () => boolean) => {
+    async (workspaceId: string, isStale: () => boolean): Promise<readonly string[] | undefined> => {
       setLoadError(null)
       try {
         // Through the SAME source the panel reads, and as a refresh: this runs
@@ -409,6 +431,7 @@ export function DaemonIndexPage({
         setRows(listingRows(entries))
         setTrashCount(trash?.length ?? 0)
         setLoaded(true)
+        return entries.map((entry) => entry.path)
       } catch (err) {
         if (isStale()) return
         setRows([])
@@ -466,7 +489,7 @@ export function DaemonIndexPage({
       // reset in the workspace effect below.
       const workspaceAtStart = selectedWorkspace
       if (!workspaceAtStart) throw new Error('No workspace is selected.')
-      return deleteEach(daemonFetch, daemonBaseUrl, workspaceAtStart, paths)
+      return deleteRows(daemonFetch, daemonBaseUrl, workspaceAtStart, rows, paths)
     },
     lookup: (path) => rows.find((row) => row.path === path),
     refresh: refreshAfterDelete,
@@ -494,6 +517,7 @@ export function DaemonIndexPage({
     // — a document nobody selected.
     resetDelete()
     setDuplicatingPath(null)
+    setDuplicateError(null)
     void loadWorkspace(selectedWorkspace, () => cancelled)
     return () => {
       cancelled = true
@@ -546,7 +570,7 @@ export function DaemonIndexPage({
   // One request: the daemon places the copy beside its source and names it,
   // the same operation the browser keeper runs on its own record.
   const handleDuplicate = useCallback(
-    async (sourcePath: string) => {
+    async (sourcePath: string, request?: DuplicateDocumentRequest) => {
       if (duplicatingPath !== null) return
       const workspaceAtStart = selectedWorkspace
       if (!workspaceAtStart) return
@@ -555,22 +579,23 @@ export function DaemonIndexPage({
       // The whole operation targets workspaceAtStart, not whatever the user
       // has switched the selector to by the time each await resolves — a
       // duplicate started in one workspace must finish in that SAME
-      // workspace even if the user has since switched away from it. Applying
-      // its completion (the rows refresh) to the page is gated separately,
-      // below, on whether that workspace is still the one being viewed.
+      // workspace. Applying its outcome to the page is gated on that
+      // workspace still being the one viewed.
+      const isStale = () => selectedWorkspaceRef.current !== workspaceAtStart
+      let failure: string | null = null
       try {
-        await duplicateDocument(daemonFetch, daemonBaseUrl, workspaceAtStart, sourcePath)
-        const isStale = () => selectedWorkspaceRef.current !== workspaceAtStart
-        if (isStale()) return
-        await loadWorkspace(workspaceAtStart, isStale)
+        await duplicateRow(daemonFetch, daemonBaseUrl, workspaceAtStart, rows, sourcePath, request)
       } catch (err) {
-        if (selectedWorkspaceRef.current !== workspaceAtStart) return
-        setDuplicateError(messageOf(err, 'Failed to duplicate document.'))
+        failure = messageOf(err, 'Failed to duplicate document.')
+      }
+      try {
+        const after = isStale() ? null : await loadWorkspace(workspaceAtStart, isStale)
+        if (!isStale()) setDuplicateError(failureAfterReread(failure, rows, after, sourcePath))
       } finally {
         setDuplicatingPath((current) => (current === sourcePath ? null : current))
       }
     },
-    [daemonFetch, daemonBaseUrl, selectedWorkspace, loadWorkspace, duplicatingPath],
+    [daemonFetch, daemonBaseUrl, selectedWorkspace, loadWorkspace, duplicatingPath, rows],
   )
 
   // What the page calls itself. `workspaceLabel` owns the precedence
@@ -593,10 +618,12 @@ export function DaemonIndexPage({
     workspace ??
     'Documents'
 
+  const headingRef = useListRoutePresence()
+
   return (
     <DaemonApiContext.Provider value={daemonFetch}>
-      <div className="flex h-full flex-col overflow-y-auto p-4">
-        <h1 className="mb-3 truncate text-lg font-semibold">{pageHeading}</h1>
+      <main className="flex h-full flex-col overflow-y-auto p-4">
+        <PageHeading headingRef={headingRef}>{pageHeading}</PageHeading>
         {createError && (
           <div role="alert" className="mb-2 text-sm text-destructive">
             {createError}
@@ -632,7 +659,7 @@ export function DaemonIndexPage({
           serverMode={serverMode}
         />
         <DeleteDocumentsDialog {...deleteDialog} />
-      </div>
+      </main>
     </DaemonApiContext.Provider>
   )
 }

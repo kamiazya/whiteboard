@@ -1,4 +1,6 @@
 // @vitest-environment node
+
+import { duplicateDocumentRequestSchema } from '@kamiazya/whiteboard-daemon-client/api-contracts/index'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { jsonResponse } from '../test-utils/json-response.js'
 import { expectLoggedFailure } from '../test-utils/logged-failures.js'
@@ -19,6 +21,7 @@ import {
 import { DAEMON_CONTRACT_COPY, DaemonContractError } from './daemon-contract-error.js'
 
 const DAEMON_BASE_URL = 'http://127.0.0.1:3099'
+const ID = '01ARZ3NDEKTSV4RRFFQ69G5FAV'
 
 describe('createDaemonFetch', () => {
   let fetchMock: ReturnType<typeof vi.fn>
@@ -155,8 +158,10 @@ describe('listWorkspaces', () => {
     await expectLoggedFailure('/api/workspaces failed its contract')
   })
 
-  it('rejects on a non-2xx response, surfacing problem+json detail', async () => {
-    const fetchFn = vi.fn().mockResolvedValue(jsonResponse({ title: 'Not found' }, 404))
+  it('rejects on a non-2xx response, surfacing the daemon reason', async () => {
+    const fetchFn = vi
+      .fn()
+      .mockResolvedValue(jsonResponse({ error: 'refused', message: 'Not found' }, 404))
     await expect(listWorkspaces(fetchFn, DAEMON_BASE_URL)).rejects.toThrow(/not found/i)
   })
 
@@ -248,15 +253,18 @@ describe('listDocuments', () => {
     await expectLoggedFailure('/api/workspaces/w1/documents failed its contract at documents.0')
   })
 
-  it('rejects on a non-2xx response, surfacing problem+json detail', async () => {
-    const fetchFn = vi.fn().mockResolvedValue(jsonResponse({ title: 'Server error' }, 500))
+  it('rejects on a non-2xx response, surfacing the daemon reason', async () => {
+    const fetchFn = vi
+      .fn()
+      .mockResolvedValue(jsonResponse({ error: 'refused', message: 'Server error' }, 500))
     await expect(listDocuments(fetchFn, DAEMON_BASE_URL, 'w1')).rejects.toThrow(/server error/i)
   })
 })
 
 describe('createDocument', () => {
+  // Requested by the address `w1`, answered by the workspace's canonical id.
   const created = {
-    workspaceId: 'w1',
+    workspaceId: '01J9ZC8XK4PQRS7TVWXY0ABCDF',
     documentId: '01J9ZC8XK4PQRS7TVWXY0ABCDE',
     path: 'new-canvas',
   }
@@ -285,8 +293,10 @@ describe('createDocument', () => {
     await expectLoggedFailure('/api/v1/workspaces/w1/documents failed its contract')
   })
 
-  it('rejects on a non-2xx response, surfacing problem+json detail', async () => {
-    const fetchFn = vi.fn().mockResolvedValue(jsonResponse({ title: 'Conflict' }, 409))
+  it('rejects on a non-2xx response, surfacing the daemon reason', async () => {
+    const fetchFn = vi
+      .fn()
+      .mockResolvedValue(jsonResponse({ error: 'refused', message: 'Conflict' }, 409))
     await expect(createDocument(fetchFn, DAEMON_BASE_URL, 'w1', 'x', 'spatial')).rejects.toThrow(
       /conflict/i,
     )
@@ -321,6 +331,37 @@ describe('createDocument', () => {
   })
 })
 
+describe('createDocument — with content', () => {
+  it('sends a markdown document its OKF text in the same create', async () => {
+    const fetchFn = vi.fn().mockResolvedValue(
+      jsonResponse(
+        {
+          workspaceId: '01J9ZC8XK4PQRS7TVWXY0ABCDF',
+          documentId: '01J9ZC8XK4PQRS7TVWXY0ABCDE',
+          path: 'x',
+        },
+        201,
+      ),
+    )
+    await createDocument(
+      fetchFn,
+      DAEMON_BASE_URL,
+      'w1',
+      'x',
+      'markdown',
+      'A name',
+      '---\ntype: note\n---\nhi',
+    )
+    const init = fetchFn.mock.calls[0]![1] as RequestInit
+    expect(JSON.parse(init.body as string)).toEqual({
+      path: 'x',
+      kind: 'markdown',
+      name: 'A name',
+      markdown: '---\ntype: note\n---\nhi',
+    })
+  })
+})
+
 describe('deleteDocument', () => {
   it('sends DELETE to the canvas URL and parses the ok body', async () => {
     const fetchFn = vi.fn().mockResolvedValue(jsonResponse({ ok: true }))
@@ -331,8 +372,10 @@ describe('deleteDocument', () => {
     expect((init as RequestInit).method).toBe('DELETE')
   })
 
-  it('rejects on a 404, surfacing the problem-details title', async () => {
-    const fetchFn = vi.fn().mockResolvedValue(jsonResponse({ title: 'Canvas not found' }, 404))
+  it('rejects on a 404, surfacing the daemon reason', async () => {
+    const fetchFn = vi
+      .fn()
+      .mockResolvedValue(jsonResponse({ error: 'refused', message: 'Canvas not found' }, 404))
     await expect(deleteDocument(fetchFn, DAEMON_BASE_URL, 'w1', 'gone')).rejects.toThrow(
       /canvas not found/i,
     )
@@ -348,14 +391,18 @@ describe('getDocumentSnapshot', () => {
         headers: { 'Content-Type': 'application/octet-stream' },
       }),
     )
-    const result = await getDocumentSnapshot(fetchFn, DAEMON_BASE_URL, 'w1', 'main')
+    const result = await getDocumentSnapshot(fetchFn, DAEMON_BASE_URL, 'w1', ID)
     expect(new Uint8Array(result)).toEqual(bytes)
-    expect(fetchFn).toHaveBeenCalledWith(`${DAEMON_BASE_URL}/api/w/w1/document/main/snapshot`)
+    expect(fetchFn).toHaveBeenCalledWith(
+      `${DAEMON_BASE_URL}/api/workspaces/w1/documents/${ID}/snapshot`,
+    )
   })
 
-  it('rejects on a non-2xx response, surfacing problem+json detail', async () => {
-    const fetchFn = vi.fn().mockResolvedValue(jsonResponse({ title: 'Not found' }, 404))
-    await expect(getDocumentSnapshot(fetchFn, DAEMON_BASE_URL, 'w1', 'main')).rejects.toThrow(
+  it('rejects on a non-2xx response, surfacing the daemon reason', async () => {
+    const fetchFn = vi
+      .fn()
+      .mockResolvedValue(jsonResponse({ error: 'refused', message: 'Not found' }, 404))
+    await expect(getDocumentSnapshot(fetchFn, DAEMON_BASE_URL, 'w1', ID)).rejects.toThrow(
       /not found/i,
     )
   })
@@ -370,9 +417,9 @@ describe('getDocumentSnapshot', () => {
     const rejected = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'))
     const cutOff = vi.fn().mockResolvedValue(new Response(cut, { status: 200 }))
     for (const fetchFn of [rejected, cutOff]) {
-      await expect(
-        getDocumentSnapshot(fetchFn, DAEMON_BASE_URL, 'w1', 'main'),
-      ).rejects.toMatchObject({ name: 'FetchFailedError' })
+      await expect(getDocumentSnapshot(fetchFn, DAEMON_BASE_URL, 'w1', ID)).rejects.toMatchObject({
+        name: 'FetchFailedError',
+      })
     }
   })
 })
@@ -387,21 +434,53 @@ describe('duplicateDocument', () => {
     }
     const fetchFn = vi.fn().mockResolvedValue(jsonResponse({ document: copy }))
 
-    await expect(
-      duplicateDocument(fetchFn, DAEMON_BASE_URL, 'w1', 'notes/roadmap'),
-    ).resolves.toEqual({ document: copy })
+    await expect(duplicateDocument(fetchFn, DAEMON_BASE_URL, 'w1', ID)).resolves.toEqual({
+      document: copy,
+    })
     expect(fetchFn).toHaveBeenCalledTimes(1)
     const [urlArg, initArg] = fetchFn.mock.calls[0]
-    expect(String(urlArg)).toBe(
-      `${DAEMON_BASE_URL}/api/workspaces/w1/documents/notes/roadmap/duplicate`,
-    )
+    expect(String(urlArg)).toBe(`${DAEMON_BASE_URL}/api/workspaces/w1/documents/${ID}/duplicate`)
     expect(initArg?.method).toBe('POST')
+    expect(duplicateDocumentRequestSchema.parse(JSON.parse(String(initArg?.body)))).toEqual({})
+  })
+
+  it('carries a request for a copy without comments in the body', async () => {
+    const fetchFn = vi.fn().mockResolvedValue(
+      jsonResponse({
+        document: { documentId: '01J9ZC8XK4PQRS7TVWXY0ABCDE', path: 'a-copy' },
+        withoutAnnotations: true,
+      }),
+    )
+
+    await duplicateDocument(fetchFn, DAEMON_BASE_URL, 'w1', 'a', { withoutAnnotations: true })
+
+    const [, initArg] = fetchFn.mock.calls[0]
+    expect(duplicateDocumentRequestSchema.parse(JSON.parse(String(initArg?.body)))).toEqual({
+      withoutAnnotations: true,
+    })
+  })
+
+  it('rejects a without-comments copy the daemon does not confirm, as too old', async () => {
+    // A daemon from before the option never read the body: it answers 200
+    // with a copy that kept the comments, and says nothing about them.
+    const fetchFn = vi
+      .fn()
+      .mockResolvedValue(
+        jsonResponse({ document: { documentId: '01J9ZC8XK4PQRS7TVWXY0ABCDE', path: 'a-copy' } }),
+      )
+    await expect(
+      duplicateDocument(fetchFn, DAEMON_BASE_URL, 'w1', 'a', { withoutAnnotations: true }),
+    ).rejects.toThrow(/too old to duplicate without comments — update it/)
+    // Nothing is undone: the one request is all that was sent.
+    expect(fetchFn).toHaveBeenCalledTimes(1)
   })
 
   it("rejects on a refusal, surfacing the daemon's reason", async () => {
     const fetchFn = vi
       .fn()
-      .mockResolvedValue(jsonResponse({ title: 'No document "gone" to duplicate' }, 404))
+      .mockResolvedValue(
+        jsonResponse({ error: 'refused', message: 'No document "gone" to duplicate' }, 404),
+      )
     await expect(duplicateDocument(fetchFn, DAEMON_BASE_URL, 'w1', 'gone')).rejects.toThrow(
       /to duplicate/,
     )
@@ -413,39 +492,35 @@ describe('setDocumentDisplayName', () => {
     const fetchFn = vi
       .fn()
       .mockResolvedValue(jsonResponse({ documents: { main: 'My canvas' }, pinned: [] }))
-    const result = await setDocumentDisplayName(fetchFn, DAEMON_BASE_URL, 'w1', 'main', 'My canvas')
+    const result = await setDocumentDisplayName(fetchFn, DAEMON_BASE_URL, 'w1', ID, 'My canvas')
     expect(result).toEqual({ documents: { main: 'My canvas' }, pinned: [] })
     const [urlArg, initArg] = fetchFn.mock.calls[0]
-    expect(String(urlArg)).toBe(`${DAEMON_BASE_URL}/api/workspaces/w1/documents/main/name`)
+    expect(String(urlArg)).toBe(`${DAEMON_BASE_URL}/api/workspaces/w1/documents/${ID}/name`)
     expect(initArg?.method).toBe('PUT')
     expect(JSON.parse(String(initArg?.body))).toEqual({ name: 'My canvas' })
   })
 
-  it('rejects on a non-2xx response, surfacing problem+json detail', async () => {
-    const fetchFn = vi.fn().mockResolvedValue(jsonResponse({ title: 'Bad request' }, 400))
-    await expect(
-      setDocumentDisplayName(fetchFn, DAEMON_BASE_URL, 'w1', 'main', 'x'),
-    ).rejects.toThrow(/bad request/i)
+  it('rejects on a non-2xx response, surfacing the daemon reason', async () => {
+    const fetchFn = vi
+      .fn()
+      .mockResolvedValue(jsonResponse({ error: 'refused', message: 'Bad request' }, 400))
+    await expect(setDocumentDisplayName(fetchFn, DAEMON_BASE_URL, 'w1', ID, 'x')).rejects.toThrow(
+      /bad request/i,
+    )
   })
 })
 
 describe('renameDocumentPath', () => {
   it('sends the new path to the old path’s /path URL', async () => {
     const fetchFn = vi.fn().mockResolvedValue(jsonResponse({ path: 'archive/notes' }))
-    const result = await renameDocumentPath(
-      fetchFn,
-      DAEMON_BASE_URL,
-      'w1',
-      'design/notes',
-      'archive/notes',
-    )
+    const result = await renameDocumentPath(fetchFn, DAEMON_BASE_URL, 'w1', ID, 'archive/notes')
 
     expect(result).toEqual({ path: 'archive/notes' })
     const [url, init] = fetchFn.mock.calls[0]!
-    // The path being MOVED is in the URL and the destination is in the body:
-    // sending the new one in the URL would address a document that does not
+    // The document's id is in the URL and the destination is in the body:
+    // sending the new path in the URL would address a document that does not
     // exist yet and 404.
-    expect(String(url)).toBe(`${DAEMON_BASE_URL}/api/workspaces/w1/documents/design/notes/path`)
+    expect(String(url)).toBe(`${DAEMON_BASE_URL}/api/workspaces/w1/documents/${ID}/path`)
     expect((init as RequestInit).method).toBe('PUT')
     expect(JSON.parse(String((init as RequestInit).body))).toEqual({ path: 'archive/notes' })
   })
@@ -457,7 +532,9 @@ describe('renameDocumentPath', () => {
   it('carries the server’s conflict message through, with its status', async () => {
     const fetchFn = vi
       .fn()
-      .mockResolvedValue(jsonResponse({ title: 'Path "archive/notes/a" already exists' }, 409))
+      .mockResolvedValue(
+        jsonResponse({ error: 'refused', message: 'Path "archive/notes/a" already exists' }, 409),
+      )
 
     await expect(
       renameDocumentPath(fetchFn, DAEMON_BASE_URL, 'w1', 'design/notes', 'archive/notes'),
@@ -494,7 +571,9 @@ describe('createWorkspace', () => {
   it('surfaces the daemon reason for a refused segment', async () => {
     const fetchFn = vi
       .fn()
-      .mockResolvedValue(jsonResponse({ title: 'Segment "taken" is already in use' }, 409))
+      .mockResolvedValue(
+        jsonResponse({ error: 'refused', message: 'Segment "taken" is already in use' }, 409),
+      )
     await expect(createWorkspace(fetchFn, DAEMON_BASE_URL, 'Taken')).rejects.toThrow(
       /already in use/i,
     )
@@ -528,7 +607,9 @@ describe('renameWorkspace', () => {
   it('surfaces the daemon reason for a refused rename', async () => {
     const fetchFn = vi
       .fn()
-      .mockResolvedValue(jsonResponse({ title: 'Segment "taken" is already in use' }, 409))
+      .mockResolvedValue(
+        jsonResponse({ error: 'refused', message: 'Segment "taken" is already in use' }, 409),
+      )
     await expect(
       renameWorkspace(fetchFn, DAEMON_BASE_URL, 'w1', { segment: 'taken' }),
     ).rejects.toThrow(/already in use/i)

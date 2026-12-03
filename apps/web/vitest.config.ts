@@ -14,16 +14,18 @@ export default defineConfig({
   resolve: {
     alias: {
       // Subpath aliases must precede the root alias: rollup-alias prefix-matches,
-      // so the root entry alone would rewrite '/scene' to 'index.ts/scene'.
-      '@kamiazya/whiteboard-canvas-viewer/scene': resolve(
-        __dirname,
-        '../../packages/canvas-viewer/src/scene.ts',
-      ),
+      // so the root entry alone would rewrite '/font-loading' to 'index.ts/font-loading'.
       // boot.ts (main.tsx's boot chain) imports this narrow subpath so a
       // jsdom test of the boot sequence does not need the whole viewer graph.
       '@kamiazya/whiteboard-canvas-viewer/font-loading': resolve(
         __dirname,
         '../../packages/canvas-viewer/src/font-loading.ts',
+      ),
+      // The layout worker imports this subpath too, which a jsdom test of the
+      // worker's message handler resolves the way the browser project does.
+      '@kamiazya/whiteboard-canvas-viewer/measure-text': resolve(
+        __dirname,
+        '../../packages/canvas-viewer/src/measure-text.ts',
       ),
       // Resolve canvas-viewer from source so tests run before `pnpm build`.
       '@kamiazya/whiteboard-canvas-viewer': resolve(
@@ -35,7 +37,12 @@ export default defineConfig({
   test: {
     name: 'web-jsdom',
     environment: 'jsdom',
-    setupFiles: ['./vitest.setup.ts'],
+    // The second installs the Rust OKF core (codec's core-setup); a missing artifact fails the project.
+    setupFiles: [
+      './vitest.setup.ts',
+      '../../packages/codec/src/test-utils/core-setup/node.setup.ts',
+      './vitest.layout-core.setup.ts',
+    ],
     // Safety net behind vitest.setup.ts's scheduler drain: React's scheduler
     // can still fire deferred work after jsdom teardown (window gone →
     // ReferenceError) from component timers the drain window missed. That
@@ -64,6 +71,8 @@ export default defineConfig({
       'src/**/*.browser.test.ts',
       'src/**/*.browser.test.tsx',
       'src/**/*.docs-snapshot.test.tsx',
+      // Need the oracle wasm artifact only the rust job builds (vitest.rust.config.ts).
+      'src/**/*.rust.test.ts',
     ],
   },
 })

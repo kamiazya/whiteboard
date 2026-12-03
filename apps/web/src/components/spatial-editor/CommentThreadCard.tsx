@@ -21,6 +21,8 @@
 import type { CommentMessage, CommentThread } from '@kamiazya/whiteboard-model'
 import { Check, CircleCheck, Pencil, RotateCcw, X } from 'lucide-react'
 import { type CSSProperties, useEffect, useRef, useState } from 'react'
+import { announceOnCanvas } from '../../lib/canvas-announcer.js'
+import { COMMENT_ANNOUNCEMENTS } from '../../lib/comment-announcements.js'
 import type { Box } from '../../lib/spatial/geometry.js'
 import { cn } from '../../lib/utils.js'
 import { CommentComposer } from '../annotations/CommentComposer.js'
@@ -39,6 +41,12 @@ export interface CommentThreadCardProps {
   /** Rewrites ONE message of this conversation, whichever one. */
   readonly onEditMessage: (messageId: string, body: string) => void
   readonly onClose: () => void
+  /**
+   * What the conversation was about is no longer on the canvas. It is still
+   * drawn at its last place (ADR-0026 decision 4: orphaned, never dropped),
+   * so the card says why it floats there and how to put it away.
+   */
+  readonly orphaned?: boolean
 }
 
 const RESOLVED_CARD_STYLE: CSSProperties = {
@@ -50,11 +58,22 @@ export function CommentThreadCard({
   thread,
   box,
   style,
-  onReply,
-  onResolve,
+  onReply: reply,
+  onResolve: resolve,
   onEditMessage,
   onClose,
+  orphaned = false,
 }: CommentThreadCardProps) {
+  // The card's writes speak on the canvas's region: the reply box clears and
+  // the status flip redraws, neither of which a screen reader reports.
+  const onReply = (body: string) => {
+    reply(body)
+    announceOnCanvas(COMMENT_ANNOUNCEMENTS.replied)
+  }
+  const onResolve = (next: boolean) => {
+    resolve(next)
+    announceOnCanvas(next ? COMMENT_ANNOUNCEMENTS.resolved : COMMENT_ANNOUNCEMENTS.reopened)
+  }
   const cardRef = useRef<HTMLDivElement | null>(null)
   const resolved = thread.status === 'resolved'
   // The message under edit, with its draft. At most one: two open editors
@@ -138,6 +157,11 @@ export function CommentThreadCard({
       className="flex flex-col gap-2"
     >
       <CardHeader resolved={resolved} onResolve={onResolve} onClose={onClose} />
+      {orphaned && !resolved ? (
+        <p data-testid="comment-card-orphaned" className="text-muted-foreground text-xs">
+          What this was about has been deleted. Resolve it to put it away.
+        </p>
+      ) : null}
 
       <ol className={cn('flex flex-col gap-3', resolved && 'max-h-14 overflow-hidden opacity-60')}>
         {(resolved ? thread.messages.slice(0, 1) : thread.messages).map((message) => (

@@ -16,40 +16,87 @@ import type {
   TextMetrics,
 } from '@kamiazya/whiteboard-canvas-render'
 import {
-  layoutSpatialEdges,
-  renderSceneToSvg,
+  describeMeasure,
+  layoutSpatialEdgesPicture,
+  measureSpecOf,
+  queryLabelObstacles,
   sceneBounds,
 } from '@kamiazya/whiteboard-canvas-render'
-import type { SpatialCanvas } from '@kamiazya/whiteboard-model'
+import type { CommentThread, SpatialCanvas } from '@kamiazya/whiteboard-model'
 import { endIn } from '@kamiazya/whiteboard-model'
 import type { TagLibrary } from '@kamiazya/whiteboard-plugin-visual'
 import { useEffect, useMemo, useRef } from 'react'
 import { useKeyedSvg } from '../../hooks/use-keyed-svg.js'
 import type { NodeBox } from '../../lib/spatial/geometry.js'
-import { type RenderedCanvas, renderCanvasToSvg } from '../../lib/spatial/scene-render.js'
-import { editorLayoutBase, renderedCanvasKeyed } from '../../lib/spatial/scene-render-core.js'
+import { requireLayoutCore } from '../../lib/spatial/require-layout-core.js'
+import {
+  type RenderedCanvas,
+  renderCanvasKeyed,
+  renderCanvasToSvg,
+} from '../../lib/spatial/scene-render.js'
+import { editorLayoutBase } from '../../lib/spatial/scene-render-core.js'
 import type { Point } from '../../lib/spatial/viewport.js'
 import type { ResolvedTheme } from '../../lib/theme.js'
 import { computeDragPreview } from './drag-preview.js'
 import {
+  bystanderOverrides,
   type CarriedSideCache,
   canReuseCarriedSides,
   carriedByGesture,
   carriedSideCacheKey,
-  commentsFor,
   frozenSidesOf,
   ghostCommentObstacles,
   layerCanvas,
   liveNodesFor,
+  threadsFor,
 } from './gesture-view.js'
 import type { GestureState } from './gestures.js'
 import { useDropSettle } from './use-drop-settle.js'
 import type { useFileSeamScene } from './use-file-seam-scene.js'
 import { useGestureCaptured } from './use-gesture-captured.js'
 
+/**
+ * The page's measurer memoised for one gesture: the backdrop's frames and the
+ * overlay's re-measure the same texts every move. The memo answers exactly
+ * what it wraps, so it is named as that measurer is, and a frame the Rust core
+ * lays out is not skipped for a measurer it cannot repeat.
+ */
+function gestureMeasure(page: MeasureText): MeasureText {
+  const metricsCache = new Map<string, TextMetrics>()
+  const measure: MeasureText = (text, font) => {
+    const key = `${font.family}|${font.weight}|${font.style}|${font.sizePx}\u0000${text}`
+    const hit = metricsCache.get(key)
+    if (hit !== undefined) return hit
+    const metrics = page(text, font)
+    metricsCache.set(key, metrics)
+    return metrics
+  }
+  return describeMeasure(measure, measureSpecOf(page))
+}
+
+/**
+ * The frame titles a drag preview routes round, read off the committed scene
+ * once per committed layout rather than per pointer move, through the Rust
+ * core where this realm's layout switch says so.
+ */
+function useFrameTitles(nodes: SpatialCanvas['nodes'], committed: Scene) {
+  return useMemo(
+    () => queryLabelObstacles(requireLayoutCore(), nodes, committed.nodes).titles,
+    [nodes, committed],
+  )
+}
+
+/** The live edge overlay's envelope: the layer's own bounds, at their size. */
+const LIVE_EDGES_ENVELOPE = { viewBox: { of: 'scene' } } as const
+
+/** One empty list, so a host passing no threads keeps the layers' memos stable. */
+const NO_THREADS: readonly CommentThread[] = []
+
 export interface DragLayersInputs {
   gestureState: GestureState
   canvas: SpatialCanvas
+  /** The document's conversations: each layer draws the pins that ride on what it draws. */
+  threads: readonly CommentThread[] | undefined
   extraIds: ReadonlySet<string>
   /**
    * Closes over `lockEnabled`/`lockedNodeIds`; both ride along so the memo
@@ -112,6 +159,7 @@ function carriedSidesOf(
 export function useDragLayers({
   gestureState: liveGesture,
   canvas: liveCanvas,
+  threads = NO_THREADS,
   livePoint: livePointer,
   sceneCurrent,
   extraIds,
@@ -171,19 +219,20 @@ export function useDragLayers({
     // Same embed options as the committed scene: a ghost that drops an
     // expanded miniature back to a bare card mid-drag reads as data loss.
     // The carried nodes' own comments ride the ghost too (see
-    // `commentsFor`): they are drawn at the node's corner, and the
-    // corner is what is moving.
-    const ghostComments = commentsFor(canvas, carried, true)
+    // `threadsFor`): they are drawn at the node's corner, and the corner is
+    // what is moving.
+    const ghostThreads = threadsFor(threads, carried, true)
     // A riding comment's bubble is placed against what the COMMITTED scene
     // placed it against — the bystander nodes and the bubbles staying
     // behind — so at the press it sits exactly where it was drawn. Rendered
     // alone it would re-place in an empty canvas and jump quadrant.
-    const ghostObstacles = ghostCommentObstacles(canvas, gestureCommitted.scene, carried)
-    const rendered = renderCanvasToSvg(layerCanvas(canvas, nodes, ghostComments), {
+    const ghostObstacles = ghostCommentObstacles(canvas, threads, gestureCommitted.scene, carried)
+    const rendered = renderCanvasToSvg(layerCanvas(canvas, nodes), {
       measure: resolvedMeasure,
       theme,
       ...fileSeamOptions,
       showResolved,
+      threads: ghostThreads,
       commentObstacles: ghostObstacles,
     })
     return {
@@ -195,6 +244,7 @@ export function useDragLayers({
   }, [
     gestureState,
     canvas,
+    threads,
     extraIds,
     lockEnabled,
     lockedNodeIds,
@@ -235,30 +285,21 @@ export function useDragLayers({
   const dragStatic = useMemo(() => {
     if (gestureState.kind !== 'moving' && gestureState.kind !== 'resizing') return undefined
     const carried = carriedByGesture(canvas, gestureState, extraIds, isLocked)
-    const baseComments = commentsFor(canvas, carried, false)
     const base: SpatialCanvas = {
       ...canvas,
       ...layerCanvas(
         canvas,
         canvas.nodes.filter((n) => !carried.has(n.id)),
-        baseComments,
       ),
     }
-    const rendered = renderCanvasToSvg(base, {
+    const rendered = renderCanvasKeyed(base, {
       measure: resolvedMeasure,
       theme,
       ...fileSeamOptions,
       showResolved,
+      threads: threadsFor(threads, carried, false),
     })
-    const metricsCache = new Map<string, TextMetrics>()
-    const measure: MeasureText = (text, font) => {
-      const key = `${font.family}|${font.weight}|${font.style}|${font.sizePx}\u0000${text}`
-      const hit = metricsCache.get(key)
-      if (hit !== undefined) return hit
-      const metrics = resolvedMeasure(text, font)
-      metricsCache.set(key, metrics)
-      return metrics
-    }
+    const measure = gestureMeasure(resolvedMeasure)
     // The committed anchor state: liveEdges pins bystander edges to these
     // exact points so a carried edge joining their (node, side) group
     // cannot re-fraction them mid-drag. Taken from the committed scene's
@@ -268,7 +309,7 @@ export function useDragLayers({
     // which a fresh pass over a newer canvas is not.
     return {
       carried,
-      keyed: renderedCanvasKeyed(rendered),
+      keyed: rendered.keyed,
       bounds: rendered.bounds,
       measure,
       committedAnchors: gestureCommitted.anchors,
@@ -277,6 +318,7 @@ export function useDragLayers({
   }, [
     gestureState,
     canvas,
+    threads,
     gestureCommitted,
     extraIds,
     lockEnabled,
@@ -302,13 +344,14 @@ export function useDragLayers({
         : 'committed',
   )
 
+  const frameTitles = useFrameTitles(canvas.nodes, gestureCommitted.scene)
   /**
    * The in-flight preview geometry, derived per frame from the gesture's own
    * start snapshot plus the live pointer. Move/resize never read `canvas`
    * (see drag-preview.ts for why, and for the single-source
    * `resizeBoxByDelta` guarantee it documents); the connecting branch does —
-   * it routes the prospective edge through the committed producer, a few
-   * routeEdge calls per frame.
+   * it routes the prospective edge through the committed producer, one
+   * routing call into the core per frame.
    */
   const dragPreview = useMemo(() => {
     // A SETTLING frame is no longer being pointed at, so its geometry comes
@@ -329,23 +372,33 @@ export function useDragLayers({
     // canvas around the pointer stays still and pointer frames skip the
     // crossing-optimization loop. The prospective edge itself derives
     // fresh each frame.
-    const frozenEdgeSides = frozenSidesOf(gestureCommitted.scene)
     return computeDragPreview(gestureState, boxes, livePoint, {
       canvas,
       selectableBoxes,
-      frozenEdgeSides,
+      frozenEdgeSides: frozenSidesOf(gestureCommitted.scene),
+      frameTitles,
     })
-  }, [gestureState, livePoint, boxes, canvas, selectableBoxes, gestureCommitted, settling])
+  }, [
+    gestureState,
+    livePoint,
+    boxes,
+    canvas,
+    selectableBoxes,
+    gestureCommitted,
+    settling,
+    frameTitles,
+  ])
 
   /**
    * EVERY edge, re-composed against the ghost's snapped live position and
    * rendered as an overlay — the per-frame half of live drag rendering.
-   * Goes through canvas-render's `layoutSpatialEdges`, the same producer
-   * the committed render uses, so routing detours around the moving node,
-   * line jumps, and label placement all match the drop result exactly
-   * (one producer per geometry). Per pointermove this is edge routing
-   * plus a small serialization; text measurement is absorbed by
-   * `dragStatic.measure`'s per-drag cache.
+   * Goes through canvas-render's `layoutSpatialEdgesPicture`: the core lays
+   * the layer out with the producer the committed render uses, so routing
+   * detours around the moving node, line jumps, and label placement all
+   * match the drop result exactly (one producer per geometry), and draws it
+   * in the same call, in the overlay's envelope (the layer's own bounds, at
+   * their size), so its SVG comes from the backend every other picture does.
+   * Text measurement is absorbed by `dragStatic.measure`'s per-drag cache.
    */
   const liveEdges = useMemo(() => {
     if (
@@ -373,35 +426,24 @@ export function useDragLayers({
         .filter((edge) => endIn(edge.from, carried) || endIn(edge.to, carried))
         .map((edge) => edge.id),
     )
-    const frozenSides = new Map(
-      [...frozenSidesOf(gestureCommitted.scene)]
-        .filter(([id]) => !carriedEdgeIds.has(id))
-        .map(([id, pair]) => {
-          const pin = dragStatic.committedAnchors.get(id)
-          return [
-            id,
-            {
-              ...pair,
-              from: pin?.from,
-              fromLaneDepth: pin?.fromLaneDepth,
-              to: pin?.to,
-              toLaneDepth: pin?.toLaneDepth,
-            },
-          ] as const
-        }),
+    const frozenSides = bystanderOverrides(
+      frozenSidesOf(gestureCommitted.scene),
+      dragStatic.committedAnchors,
+      carriedEdgeIds,
     )
     const cacheKey = carriedSideCacheKey(carriedEdgeIds)
     const cache = carriedSideCacheRef.current
     const reuse = canReuseCarriedSides(cache, cacheKey, dragPreview.box.x, dragPreview.box.y)
     const overrides =
       reuse && cache !== null ? new Map([...frozenSides, ...cache.sides]) : frozenSides
-    const nodes = layoutSpatialEdges(
+    const { nodes, svg } = layoutSpatialEdgesPicture(
       { ...canvas, nodes: liveNodes },
       {
         ...editorLayoutBase({ measure: dragStatic.measure, theme }),
         edgeSideOverrides: overrides,
         ...(tagLibrary === undefined ? {} : { tagLibrary }),
       },
+      LIVE_EDGES_ENVELOPE,
     )
     if (!reuse) {
       carriedSideCacheRef.current = {
@@ -411,14 +453,7 @@ export function useDragLayers({
         sides: carriedSidesOf(nodes, carriedEdgeIds),
       }
     }
-    const liveBounds = sceneBounds({ nodes })
-    return {
-      svg: renderSceneToSvg(
-        { nodes },
-        { width: liveBounds.w, height: liveBounds.h, viewBox: liveBounds },
-      ),
-      bounds: liveBounds,
-    }
+    return { svg, bounds: sceneBounds({ nodes }) }
   }, [gestureState, dragPreview, dragStatic, canvas, theme, gestureCommitted])
 
   /**
@@ -454,15 +489,15 @@ export function useDragLayers({
     if (resized === undefined) return undefined
     // The resized node's comments re-anchor to its LIVE corner each frame,
     // for the same reason the move ghost carries them.
-    const liveComments = commentsFor(canvas, dragStatic.carried, true)
-    const rendered = renderCanvasToSvg(layerCanvas(canvas, [resized], liveComments), {
+    const rendered = renderCanvasToSvg(layerCanvas(canvas, [resized]), {
       measure: dragStatic.measure,
       theme,
       ...fileSeamOptions,
       showResolved,
+      threads: threadsFor(threads, dragStatic.carried, true),
     })
     return { svg: rendered.svg, bounds: rendered.bounds }
-  }, [gestureState, dragPreview, dragStatic, canvas, theme, fileSeamOptions])
+  }, [gestureState, dragPreview, dragStatic, canvas, threads, theme, fileSeamOptions])
 
   return { dragContentSvg, dragStatic, dragPreview, liveEdges, liveNode, canvasContentRef }
 }

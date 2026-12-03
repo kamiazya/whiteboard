@@ -7,14 +7,10 @@ paths:
 
 ## What belongs here
 
-- `scene.ts`: `ViewerScene` (model's `SpatialCanvas`, re-exported —
-  never redeclared), the total `parseViewerScene`, delegating to
-  codec's `parseSpatial`.
 - This package no longer owns its own `SpatialAppearanceResolver`.
   `viewer-appearance.ts` was deleted by the theme-layer slice
   (package-canvas-render.md decision #8): `CanvasViewer.tsx` now calls
-  canvas-render's `createSpatialTheme` directly, alongside codec's
-  `parseMarkdownBody` and no `onDegrade` (this package degrades silently
+  canvas-render's `createSpatialTheme` directly, with no `onDegrade` (this package degrades silently
   by choice). It builds BOTH modes once at module scope and picks between
   them with the `theme` prop, defaulting to `light`. The viewer has no
   theme switch of its own — that is exactly why the host has to say: the
@@ -29,37 +25,50 @@ paths:
   such as jsdom).
 - `font.ts`: `VIEWER_FONT_FAMILY` — the single constant feeding both the
   browser measurer and the widget's build-time font embedding.
-- `CanvasViewer.tsx`: builds a scene via canvas-render's shared
-  `layoutSpatialCanvas` (with the theme's `VIEWER_APPEARANCES` entry and
-  codec's `parseMarkdownBody` injected) and renders it via canvas-render's
-  `renderSceneToSvg`, injecting the resulting string through `SceneSvg`.
+- `CanvasViewer.tsx`: lays the canvas out and has the host's Rust core draw
+  it in the same call (`layoutSpatialCanvasPicture`, with the theme's
+  `VIEWER_APPEARANCES` entry; the core parses a body itself), injecting the
+  string through `SceneSvg`. A host that names no size gets the picture at
+  the scene's own size with its root `width`/`height` set to `100%`, so CSS
+  fits it to the figure and a resize costs no layout (owner decision q89;
+  `CanvasViewer.browser.test.tsx` holds it).
+  It takes its math and diagrams as canvas-render's fragment TABLE
+  (`fragments` + `onFragmentsAsked`), never `renderMath`/`renderDiagram`
+  functions, which the layout options no longer have, and lays out through
+  the `core` its host hands it (ADR-0054 step 7, S18e) — the host owns the
+  wasm instance. `core` is required: there is no TypeScript
+  layout to answer without one (S18h).
 - `SceneSvg.tsx`: the ONE component that turns a scene's SVG string into
   DOM; apps/web imports it too.
-- `mount.ts`: the imperative `mountCanvasViewer` API for non-React hosts
-  (the MCP Apps widget), converting `parseViewerScene`'s result into a
-  thrown `ViewerSceneError` at this one imperative boundary.
-- `widget/`: the self-contained single-file MCP Apps widget build —
+- `widget/`: the self-contained single-file MCP Apps widget build. It lays
+  NOTHING out (ADR-0054 S17, owner decision q54): `canvas_view`'s registration
+  lays the board out on the daemon and sends `{ svg, boxes }` in the result's
+  `_meta` (canvas-render's `canvasViewPictureSchema`, imported through the
+  `./canvas-view-picture` subpath so the bundle takes none of the layout), and
+  `picture-view.ts` parses that SVG, refuses anything in it that could run,
+  and places it in a named `<figure>`. The widget holds —
   build-time font embedding (`build-fonts-module.ts`), the widget entry
   bootstrap, the refresh/comment controls, the click-to-canvas-point
   mapping (`canvas-point.ts`), `widget-tool-calls.ts` (the builders of the
   widget's `canvas_view` / `wb_canvas_edit` requests — import-free so
   mcp-server's contract test and e2e smoke parse the very bytes the widget
-  sends), `tool-error-text.ts` (the reason an `isError` result carries, shown on the comment control's alert line — the widget's one status line, for refused comments and failed refreshes alike), `canvas-view-result.ts` (the reader of `canvas_view`'s result,
+  sends), `tool-error-text.ts` (the reason an `isError` result carries, shown on the comment control's alert line — the widget's one status line, for refused comments and failed refreshes alike), `canvas-view-result.ts` (the reader of `canvas_view`'s result — ids, style and theme font from `structuredContent`, the picture from `_meta` —
   the other half of that contract — mcp-server's
   `canvas-view-widget.contract.test.ts` runs the real tool's output
   through it), and `theme-font.ts`: the widget's ONE
   outbound request (ADR-0011's 2026-09-10 note), gated on a pinned
-  catalogue origin the widget holds itself.
+  catalogue origin the widget holds itself, and made only when the picture
+  declares the family (ADR-0011's 2026-11-16 correction, q80).
 
 ## What does NOT belong here
 
 - Scene graph types, layout, or the SVG serializer itself — those are
-  `canvas-render`'s job; this package only calls `renderSceneToSvg`.
-- OKF/JSON Canvas parsing internals — this package calls into
-  `codec`'s `parseSpatial`/`serializeSpatial`, it does not
-  reimplement them.
+  `canvas-render`'s and the core's job; this package only asks for a picture.
+- Reading or writing JSON Canvas or OKF text. Nothing here parses a
+  document: `CanvasViewer` takes the model, and the widget takes a picture
+  (ADR-0054 S17), so this package has no codec dependency at all.
 - Any editing affordance beyond the widget's comment (ADR-0024: click to
-  pick an anchor, submit one `comment.add`) — the viewer itself is
+  pick an anchor, submit one `wb_thread_edit` `thread.add`) — the viewer itself is
   read-only, and the widget's one write goes through the host session to
   `wb_canvas_edit` (widget-entry.test.tsx pins the callServerTool allowlist
   to exactly `canvas_view` + `wb_canvas_edit`). Real editing lives in
@@ -72,8 +81,7 @@ paths:
 ## Dependency rules
 
 - Runtime dependencies: `@kamiazya/whiteboard-model`,
-  `@kamiazya/whiteboard-codec`, `@kamiazya/whiteboard-canvas-render`
-  (all `workspace:*`), `@modelcontextprotocol/ext-apps`, `react`,
+  `@kamiazya/whiteboard-canvas-render` (both `workspace:*`), `@modelcontextprotocol/ext-apps`, `react`,
   `react-dom`, `zod`.
 - Forbidden imports: `node:*`, `inversify`. DOM globals are this package's
   normal job (browser-runtime UI) — it is held only to the `node:*`/
@@ -86,10 +94,14 @@ paths:
 - `SceneSvg`'s markup sink is deliberate, not an unguarded one, and it is
   the only one: `tools/arch-lint`'s `html-sink-ledger.test.ts` fails any
   other `dangerouslySetInnerHTML` or `innerHTML =` in shipped source until it
-  is ledgered with a reason. Canvas-render's serializer is the SOLE producer of the
-  injected string and escapes `&`/`<`/`>` in text and `"`/`'` in attribute
-  values (`packages/canvas-render/src/svg/format.ts`). No sanitizer
-  dependency is added because of this.
+  is ledgered with a reason. The injected string has one producer, a
+  serializer this repo owns: the Rust core's
+  (`crates/core/canvas-render/src/svg/serialize.rs` over `xml_escape.rs`),
+  which draws a refused layout's notice too. It escapes `&`/`<`/`>` in text and `"`/`'` in attribute values.
+  The one unescaped part is an `svgFragment` (a formula or diagram), emitted
+  verbatim after a well-formedness check; it is trusted because the host's own
+  renderer (MathJax, mermaid) produced it, not because the check makes it
+  safe. No sanitizer dependency is added because of this.
 - The injected SVG is wrapped in a **named `<figure>` element** (the
   element, not `role="figure"` on a div — biome's `useSemanticElements`
   enforces that, and its UA margin is cleared since this is a layout
@@ -106,17 +118,16 @@ paths:
   a deliberate, documented duplication (see `font.ts`'s comment). A font
   swap on one side without the other silently desyncs browser/Node export
   metrics rather than failing loudly.
-- Emission order (nodes, then edges, document order) is canvas-render's
-  `layoutSpatialCanvas`'s own convention now, not something this package
-  re-implements — see package-canvas-render.md's resolved decision.
+- Emission order (groups first, then the rest in document order, then
+  edges) is the Rust layout core's convention, reached through
+  `layoutSpatialCanvas`, not something this package re-implements — see
+  package-canvas-render.md's resolved decision #7.
 
 ## Tests
 
 - Vitest projects: `canvas-viewer-node`, `canvas-viewer-jsdom`,
   `canvas-viewer-browser` (registered in root `vitest.config.ts` /
   `test:browser`).
-- `scene.test.ts` / `scene.property.test.ts`: accept/reject example tests
-  per parse stage, plus round-trip and totality fast-check properties.
 - Color/preset/ellipse-radius/edge-stroke appearance resolution now lives
   in canvas-render's `theme/spatial-theme.ts` tests, since
   `createSpatialTheme` is shared, not viewer-specific. What stays here is
@@ -125,7 +136,7 @@ paths:
   passing the prop into a resolver nobody reads would fail.
   `canvas-viewer-geometry-conformance.test.ts` is this package's tier-2
   conformance test for the theme-layer slice (package-canvas-render.md
-  decision #8): asserts `CanvasViewer.tsx` calls `layoutSpatialCanvas` with
+  decision #8): asserts `CanvasViewer.tsx` lays out (`layoutSpatialCanvasPicture`) with
   no `geometry` override, so it always resolves to the shared
   `SPATIAL_THEME_GEOMETRY` default.
 - `measure-text.ts` has a jsdom-project fallback-measurer test and a
@@ -136,7 +147,7 @@ paths:
 
 ## Render style (ADR-0030)
 
-- `CanvasViewer` and `mountCanvasViewer` take `style` (`'clean' | 'document' |
+- `CanvasViewer` takes `style` (`'clean' | 'document' |
   <theme id>`), forwarded to `layoutSpatialCanvas`. Absent is `'clean'`: the
   MCP Apps widget and any embedding host never pay for a theme's jitter or
   glow unasked, the same default as the headless export. A host that wants
@@ -150,12 +161,9 @@ paths:
   export could not, and a face the two sides disagree on moves every
   wrapped line.
 
-- The widget PAINTS the theme's paper: `widget-entry.ts` resolves
-  `resolveCanvasPalette(scene, 'light', { style }).surface` and passes it
-  to `mountCanvasViewer`'s `background`, which is canvas-render's
-  background rect rather than a CSS colour. `'light'` restates
-  `CanvasViewer`'s own default, since the paper has to come from the mode
-  the layout drew in.
+- The widget's picture carries the theme's paper: server-core's
+  `canvasViewPicture` resolves `resolveCanvasPalette(canvas, 'light', { style }).surface`
+  into canvas-render's background rect, in the light mode it lays out in.
 
 - `registerFontBytes(family, bytes)` registers a face from bytes in THIS
   realm — a window's document or a worker's global — and records the family
@@ -167,8 +175,5 @@ paths:
 
 ## Common mistakes (append as review finds them)
 
-- Redeclaring the JSON Canvas wire schema here instead of using codec's
-  `jsonCanvasDocumentSchema`, which `parseViewerScene` validates
-  already-parsed input against.
 - Reaching for a DOM-based HTML sanitizer instead of relying on
   canvas-render's own escaping guarantee.

@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { WorkspaceDocumentEntry } from '../../lib/document-entry.js'
 import { DocumentPreview } from './DocumentPreview.js'
+import { EMPTY_DOCUMENT } from './load-row-render.js'
 
 // The tab's face set, as the pane reads it. Hoisted because the pane
 // imports the hook at collection time.
@@ -100,8 +101,31 @@ describe('DocumentPreview', () => {
     await act(async () => {})
 
     expect(screen.queryByTestId('preview-render')).toBeNull()
-    expect(screen.getByText('Nothing to draw yet.')).not.toBeNull()
+    // A document that would not draw is not an empty one: saying "Nothing
+    // written yet" about a note full of text is the wrong thing to tell its author.
+    expect(screen.getByText('No preview.')).not.toBeNull()
+    expect(screen.queryByText('Nothing written yet.')).toBeNull()
     expect(screen.getByRole('heading').textContent).toBe('Login flow')
+  })
+
+  it('says an empty note has nothing written', async () => {
+    render(<DocumentPreview document={doc} loadRender={async () => EMPTY_DOCUMENT} />)
+    await act(async () => {})
+
+    expect(screen.getByText('Nothing written yet.')).not.toBeNull()
+  })
+
+  it('says a canvas has nothing to draw, not nothing written', async () => {
+    render(
+      <DocumentPreview
+        document={{ ...doc, kind: 'spatial' }}
+        loadRender={async () => EMPTY_DOCUMENT}
+      />,
+    )
+    await act(async () => {})
+
+    expect(screen.getByText('Nothing to draw yet.')).not.toBeNull()
+    expect(screen.queryByText('Nothing written yet.')).toBeNull()
   })
 
   it('keeps them when the render throws outright', async () => {
@@ -116,7 +140,7 @@ describe('DocumentPreview', () => {
     await act(async () => {})
 
     expect(screen.queryByTestId('preview-render')).toBeNull()
-    expect(screen.getByText('Nothing to draw yet.')).not.toBeNull()
+    expect(screen.getByText('No preview.')).not.toBeNull()
     expect(screen.getByRole('heading').textContent).toBe('Login flow')
   })
 
@@ -183,6 +207,18 @@ describe('DocumentPreview', () => {
       render(<DocumentPreview document={doc} loadRender={async () => drawn} onRename={onRename} />)
       await act(async () => {})
       fireEvent.click(screen.getByRole('button', { name: /Rename/ }))
+      expect(onRename).toHaveBeenCalledWith(doc)
+    })
+
+    it('puts Rename beside the name and a separate Change address beside the path', async () => {
+      const onRename = vi.fn()
+      render(<DocumentPreview document={doc} loadRender={async () => drawn} onRename={onRename} />)
+      await act(async () => {})
+      const heading = screen.getByRole('heading', { level: 2 })
+      expect(heading.parentElement?.querySelector('button')?.textContent).toBe('Rename…')
+      const address = screen.getByRole('button', { name: 'Change address…' })
+      expect(address.parentElement?.textContent).toContain(doc.path)
+      fireEvent.click(address)
       expect(onRename).toHaveBeenCalledWith(doc)
     })
 

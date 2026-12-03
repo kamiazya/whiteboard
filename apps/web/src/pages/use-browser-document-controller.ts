@@ -1,5 +1,11 @@
+import type { DuplicateDocumentRequest } from '@kamiazya/whiteboard-daemon-client/api-contracts/index'
 import { documentNameSchema } from '@kamiazya/whiteboard-model'
-import type { DocumentIndex } from '@kamiazya/whiteboard-ports'
+import {
+  DisplayNameTakenError,
+  type DocumentIndex,
+  DocumentNotFoundError,
+  WorkspaceNotFoundError,
+} from '@kamiazya/whiteboard-ports'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { getAppLogger } from '../lib/app-logger.js'
 import {
@@ -10,29 +16,33 @@ import {
   listBrowserDocuments,
   loadBrowserDocument,
 } from '../lib/browser-document-summary.js'
+import { createBrowserFilesSource } from '../lib/browser-files-source.js'
+import { forgetPendingUpdates } from '../lib/browser-pending-updates.js'
 import type { BrowserPersistenceState } from '../lib/browser-persistence-state.js'
+import { refusalSentence } from '../lib/browser-storage-refusal.js'
 import { browserWorkspaceIdOrNull, getBrowserWorkspaceId } from '../lib/browser-workspace-id.js'
 import { createSeededDocument } from '../lib/create-seeded-document.js'
 import { duplicateBrowserDocument } from '../lib/duplicate-browser-document.js'
+import { WorkspaceMissingError } from '../lib/files-source.js'
+import { pathAfterFirstRename } from '../lib/first-rename-path.js'
 import { kindNoun } from '../lib/kind-noun.js'
-import { LoroStore, type LoroStoreLike } from '../lib/loro-store.js'
 import { trackIndexWrite } from '../lib/pending-index-writes.js'
 import type { DocumentSnapshot } from '../lib/whiteboard-client.js'
+import { isWorkspaceRemovedError } from '../lib/workspace-tombstone.js'
+
+/** The document, or the workspace that held it, no longer exists. */
+function isGoneError(err: unknown): boolean {
+  return (
+    err instanceof DocumentNotFoundError ||
+    err instanceof WorkspaceNotFoundError ||
+    err instanceof WorkspaceMissingError ||
+    isWorkspaceRemovedError(err)
+  )
+}
 
 const log = getAppLogger('browser-document-controller')
 
-// Re-exported so the many page-side consumers keep their import path; the
-// type itself lives beside the concrete store.
-export type { LoroStoreLike }
-
 export interface BrowserDocumentController {
-  /**
-   * The resolved Loro store this controller persists through. Exposed so
-   * the page's other readers (the files source, its connections) share the SAME
-   * instance — resolving the optional page prop's default twice would
-   * silently split persistence across two stores.
-   */
-  loro: LoroStoreLike
   snapshot: DocumentSnapshot | null
   persistence: BrowserPersistenceState
   // Resolves once the rename is flushed, rejects if the underlying save
@@ -47,6 +57,19 @@ export interface BrowserDocumentController {
    * rename of this page's own that has not landed yet wins.
    */
   followRecordedName(name: string | null): void
+  /**
+   * The person finished naming the open document: moves it from a generated
+   * path to one derived from the name, once. Resolves after the move landed
+   * and the snapshot carries the new path, or at once when nothing moves.
+   * Rejects with the keeper's refusal; the document stays where it was.
+   */
+  placeByName(): Promise<void>
+  /**
+   * Moves the open document to `to` (Move to folder…). Resolves once the
+   * move landed and the snapshot carries the new path, which the page's
+   * address follows; rejects with the keeper's refusal.
+   */
+  movePath(to: string): Promise<void>
   /**
    * True once a URL named a document that is not there AND the workspace
    * holds none to fall back to. The page leaves for the list then: seeding a
@@ -71,7 +94,7 @@ export interface BrowserDocumentController {
   // Duplicates the CURRENTLY open canvas (flushing any pending edit first so
   // the copy reflects the latest state) under a derived "<name> (copy)" name,
   // then switches to it — matching the create-then-open flow the UI expects.
-  duplicateDocument(): Promise<DocumentSnapshot>
+  duplicateDocument(request?: DuplicateDocumentRequest): Promise<DocumentSnapshot>
 }
 
 /**
@@ -83,7 +106,6 @@ export interface BrowserDocumentController {
  * the two IndexedDB-backed ones in an order nobody can read back.
  */
 export interface BrowserControllerDeps {
-  loro?: LoroStoreLike
   /**
    * A document PATH requested by the URL (e.g. a bookmarked /local/:path deep
    * link), read once at mount. The URL addresses a document the way the daemon
@@ -107,9 +129,32 @@ export interface BrowserControllerDeps {
 // Module-level rather than per-call defaults: these are stateless handles on
 // the same IndexedDB, and one identity apiece keeps a re-render from minting a
 // new collaborator the effect deps would have to ignore.
-const defaultLoroStore = /* @__PURE__ */ new LoroStore()
 const defaultPointer: DefaultDocumentPointer = /* @__PURE__ */ new IdbDefaultDocumentPointer()
 const defaultClock: ContentClock = /* @__PURE__ */ idbContentClock()
+
+/**
+ * The degraded reason a load takes when this browser's storage holds a shape
+ * this build does not read (`BrowserStorageRefusedError`): the page shows the
+ * refusal's own sentence and offers no recovery, since a create is refused
+ * the same way.
+ */
+const STORAGE_REFUSED_REASON = 'storage-refused'
+
+/** What a load that threw leaves the page in. */
+function loadFailure(err: unknown): BrowserPersistenceState {
+  const refusal = refusalSentence(err)
+  return {
+    kind: 'degraded',
+    reason: refusal === null ? 'load-failed' : STORAGE_REFUSED_REASON,
+    message: refusal ?? 'The canvas could not be loaded.',
+    lastSavedAt: null,
+  }
+}
+
+/** Whether the load was refused that way, for the page to offer no recovery. */
+export function loadWasRefused(persistence: BrowserPersistenceState): boolean {
+  return persistence.kind === 'degraded' && persistence.reason === STORAGE_REFUSED_REASON
+}
 
 /**
  * The stores a page reads to decide which document it opens. Taken as a
@@ -120,7 +165,6 @@ interface OpeningStores {
   readonly index: DocumentIndex
   readonly pointer: DefaultDocumentPointer
   readonly clock: ContentClock
-  readonly loro: LoroStoreLike
 }
 
 /**
@@ -174,7 +218,7 @@ async function openPointedAt(
   const id = await stores.pointer.get()
   if (!alive()) return null
   if (id === null) {
-    const created = await createSeededDocument(stores.index, stores.loro, stores.clock)
+    const created = await createSeededDocument(stores.index, stores.clock)
     if (!alive()) return null
     await stores.pointer.set(created.documentId)
     return alive() ? created : null
@@ -200,10 +244,65 @@ async function openWhatIsLeft(
 ): Promise<DocumentSnapshot | null> {
   const [next] = await listBrowserDocuments(stores.index, stores.clock)
   if (!alive()) return null
-  const opened = next ?? (await createSeededDocument(stores.index, stores.loro, stores.clock))
+  const opened = next ?? (await createSeededDocument(stores.index, stores.clock))
   if (!alive()) return null
   await stores.pointer.set(opened.documentId)
   return opened
+}
+
+type SetPersistence = (
+  next: BrowserPersistenceState | ((prior: BrowserPersistenceState) => BrowserPersistenceState),
+) => void
+
+/**
+ * Writes one pending snapshot's name to the index.
+ *
+ * A duplicate name is a refusal of what was typed, not a failure of the
+ * store: nothing was written, so the refusal is kept against the snapshot
+ * that asked for it — the one rename that must hear it — and persistence
+ * stays healthy.
+ */
+async function saveSnapshotName(
+  index: DocumentIndex,
+  snap: DocumentSnapshot,
+  setPersistence: SetPersistence,
+  refusals: WeakMap<DocumentSnapshot, DisplayNameTakenError>,
+): Promise<'saved' | 'refused' | 'failed'> {
+  try {
+    // A rename is the only mutation that reaches the save path, and the
+    // index keys it by id so the document does not move.
+    await index.setDocumentName({
+      workspaceId: getBrowserWorkspaceId(),
+      documentId: snap.documentId,
+      // The index spells "no name of its own" as an omitted name.
+      ...(snap.name === null ? {} : { name: snap.name }),
+    })
+    setPersistence({ kind: 'saved', lastSavedAt: new Date().toISOString() })
+    return 'saved'
+  } catch (err) {
+    if (err instanceof DisplayNameTakenError) {
+      refusals.set(snap, err)
+      setPersistence((p) => ({ kind: 'saved', lastSavedAt: p.lastSavedAt ?? null }))
+      return 'refused'
+    }
+    log.warn('a rename could not be saved; the person sees the generic copy', err)
+    setPersistence((p) => ({
+      kind: 'degraded',
+      reason: 'save-failed',
+      message: 'Changes could not be saved.',
+      lastSavedAt: p.lastSavedAt ?? null,
+    }))
+    return 'failed'
+  }
+}
+
+/** The snapshot with the refused name put back, unless a later edit already replaced it. */
+function withoutRefusedName(
+  current: DocumentSnapshot | null,
+  refused: string | null,
+  prior: string | null,
+): DocumentSnapshot | null {
+  return current !== null && current.name === refused ? { ...current, name: prior } : current
 }
 
 /**
@@ -235,12 +334,7 @@ export function useBrowserDocumentController(
   index: DocumentIndex,
   deps: BrowserControllerDeps = {},
 ): BrowserDocumentController {
-  const {
-    loro = defaultLoroStore,
-    initialPath,
-    pointer = defaultPointer,
-    clock = defaultClock,
-  } = deps
+  const { initialPath, pointer = defaultPointer, clock = defaultClock } = deps
   const [snapshot, setSnapshot] = useState<DocumentSnapshot | null>(null)
   const [workspaceEmpty, setWorkspaceEmpty] = useState(false)
   const [persistence, setPersistence] = useState<BrowserPersistenceState>({
@@ -255,8 +349,6 @@ export function useBrowserDocumentController(
   pointerRef.current = pointer
   const clockRef = useRef(clock)
   clockRef.current = clock
-  const loroRef = useRef(loro)
-  loroRef.current = loro
   const setPersistenceRef = useRef(setPersistence)
   setPersistenceRef.current = setPersistence
   const persistenceRef = useRef(persistence)
@@ -276,10 +368,16 @@ export function useBrowserDocumentController(
   // on the real outcome instead of the second caller observing an already-cleared
   // pendingSnapshotRef and returning true before the first save actually settles.
   const savePromiseRef = useRef<Promise<boolean> | null>(null)
+  // Why a save was refused as a duplicate name, keyed by the snapshot that
+  // asked for it, so only the rename that queued it hears the refusal.
+  const refusedRenamesRef = useRef(new WeakMap<DocumentSnapshot, DisplayNameTakenError>())
 
-  // Returns true if there was nothing to flush or the flush succeeded.
-  // Returns false if a pending save failed — callers that depend on data
-  // integrity (e.g. deleteDocument, switchDocument) must abort when this returns false.
+  // Returns true if there was nothing to flush or every flush succeeded or
+  // was refused. Returns false if a pending save FAILED — callers that depend
+  // on data integrity (e.g. deleteDocument, switchDocument) must abort when
+  // this returns false. A refusal stored nothing and left the index whole,
+  // so a newer pending snapshot is still written after it; the refused
+  // rename learns of its refusal through `refusedRenamesRef`.
   //
   // Loops instead of awaiting the in-flight save once: two concurrent callers
   // both awaiting the same prior save wake up in the same microtask batch, and
@@ -291,42 +389,23 @@ export function useBrowserDocumentController(
   const runFlush = useCallback(async (): Promise<boolean> => {
     for (;;) {
       if (savePromiseRef.current !== null) {
-        const priorOk = await savePromiseRef.current
-        if (!priorOk) return false
+        if (!(await savePromiseRef.current)) return false
         continue
       }
       const snap = pendingSnapshotRef.current
       if (snap === null) return true
       pendingSnapshotRef.current = null
       setPersistenceRef.current((p) => ({ kind: 'saving', lastSavedAt: p.lastSavedAt ?? null }))
-      const promise = (async (): Promise<boolean> => {
-        try {
-          // A rename is the only mutation that reaches the save path, and the
-          // index keys it by id so the document does not move.
-          await indexRef.current.setDocumentName({
-            workspaceId: getBrowserWorkspaceId(),
-            documentId: snap.documentId,
-            // The index spells "no name of its own" as an omitted name.
-            ...(snap.name === null ? {} : { name: snap.name }),
-          })
-          setPersistenceRef.current({ kind: 'saved', lastSavedAt: new Date().toISOString() })
-          return true
-        } catch (err) {
-          log.warn('a rename could not be saved; the person sees the generic copy', err)
-          setPersistenceRef.current((p) => ({
-            kind: 'degraded',
-            reason: 'save-failed',
-            message: 'Changes could not be saved.',
-            lastSavedAt: p.lastSavedAt ?? null,
-          }))
-          return false
-        } finally {
-          savePromiseRef.current = null
-        }
-      })()
-      savePromiseRef.current = promise
-      const ok = await promise
-      if (!ok) return false
+      const promise = saveSnapshotName(
+        indexRef.current,
+        snap,
+        (next) => setPersistenceRef.current(next),
+        refusedRenamesRef.current,
+      ).then((outcome) => outcome !== 'failed')
+      savePromiseRef.current = promise.finally(() => {
+        savePromiseRef.current = null
+      })
+      if (!(await savePromiseRef.current)) return false
       // Loop again: another edit may have queued a new pending snapshot
       // while this save was in flight.
     }
@@ -347,7 +426,6 @@ export function useBrowserDocumentController(
         index: indexRef.current,
         pointer: pointerRef.current,
         clock: clockRef.current,
-        loro: loroRef.current,
       }
       const opened = await openOnMount(stores, initialPath, alive)
       if (!alive()) return
@@ -359,15 +437,8 @@ export function useBrowserDocumentController(
       setSnapshot(opened)
     }
 
-    load().catch(() => {
-      if (!cancelled) {
-        setPersistenceRef.current({
-          kind: 'degraded',
-          reason: 'load-failed',
-          message: 'The canvas could not be loaded.',
-          lastSavedAt: null,
-        })
-      }
+    load().catch((err: unknown) => {
+      if (!cancelled) setPersistenceRef.current(loadFailure(err))
     })
 
     return () => {
@@ -412,8 +483,65 @@ export function useBrowserDocumentController(
       setSnapshot(updated)
       setPersistenceRef.current((p) => ({ kind: 'pending', lastSavedAt: p.lastSavedAt ?? null }))
       return flushSave().then((ok) => {
-        if (!ok) throw new Error('Failed to save the renamed canvas.')
+        const refusal = refusedRenamesRef.current.get(updated)
+        if (refusal === undefined) {
+          if (ok) return
+          throw new Error('Failed to save the renamed canvas.')
+        }
+        const restored = withoutRefusedName(snapshotRef.current, normalized, base.name)
+        snapshotRef.current = restored
+        setSnapshot(restored)
+        throw refusal
       })
+    },
+    [flushSave],
+  )
+
+  const placeByName = useCallback(async (): Promise<void> => {
+    // The name is read AFTER the pending rename is flushed, so the path is
+    // derived from what the workspace holds rather than from a draft.
+    if (!(await flushSave())) return
+    const base = snapshotRef.current
+    if (base === null || base.name === null || base.documentId === deletedIdRef.current) return
+    const workspaceId = getBrowserWorkspaceId()
+    try {
+      const held = await indexRef.current.listDocuments({ workspaceId })
+      const to = pathAfterFirstRename(
+        base.path,
+        base.name,
+        held.map((entry) => entry.path),
+      )
+      if (to === null) return
+      // The files source's move, not the index's: it also repoints the
+      // `[[path]]` references other documents wrote to the old path.
+      await createBrowserFilesSource({
+        index: indexRef.current,
+      }).renameDocumentPath(base.path, to)
+      const moved = { ...(snapshotRef.current ?? base), path: to }
+      snapshotRef.current = moved
+      setSnapshot(moved)
+    } catch (err: unknown) {
+      // Settling the name shares its flush with a delete or a workspace
+      // teardown: by the time the move runs the row, or the whole workspace,
+      // is gone, and a document that no longer exists has nowhere to be
+      // placed. Anything else is a real failure and is reported.
+      if (isGoneError(err)) return
+      throw err
+    }
+  }, [flushSave])
+
+  const movePath = useCallback(
+    async (to: string): Promise<void> => {
+      if (!(await flushSave())) return
+      const base = snapshotRef.current
+      if (base === null || base.path === to) return
+      // The files source's move, for the reason `placeByName` gives.
+      await createBrowserFilesSource({
+        index: indexRef.current,
+      }).renameDocumentPath(base.path, to)
+      const moved = { ...(snapshotRef.current ?? base), path: to }
+      snapshotRef.current = moved
+      setSnapshot(moved)
     },
     [flushSave],
   )
@@ -458,6 +586,7 @@ export function useBrowserDocumentController(
           workspaceId: getBrowserWorkspaceId(),
           path: entry.path,
         })
+        await forgetPendingUpdates(getBrowserWorkspaceId(), id)
       }
     } catch {
       // Generic safe copy — do not expose raw IDB error
@@ -474,7 +603,7 @@ export function useBrowserDocumentController(
     try {
       // Create BEFORE repointing, so a failed create never leaves the pointer
       // aimed at a document that does not exist (which would reload degraded).
-      fresh = await createSeededDocument(indexRef.current, loroRef.current, clockRef.current)
+      fresh = await createSeededDocument(indexRef.current, clockRef.current)
       const existingId = await pointerRef.current.get()
       // Order does not matter here: deleting by path has no coupling to the
       // pointer, so the drop need not precede the repoint.
@@ -496,6 +625,7 @@ export function useBrowserDocumentController(
               workspaceId: getBrowserWorkspaceId(),
               path: stale.path,
             })
+            await forgetPendingUpdates(getBrowserWorkspaceId(), existingId)
           }
         } catch {
           // Dropping the old document is best-effort; failure must not abort recovery.
@@ -545,7 +675,7 @@ export function useBrowserDocumentController(
           //
           // There is no third outcome here: the index either holds the
           // document or it does not, and whether its CONTENT reads is
-          // `LoroStore.load`'s answer to give, on the path that actually reads
+          // the backend's answer to give, on the path that actually reads
           // bytes. A degraded branch here would say "could not be switched"
           // about a document that had switched.
           return false
@@ -579,29 +709,34 @@ export function useBrowserDocumentController(
   // What a duplicate IS lives in one place for both surfaces (the index row
   // has only a path); this side adds what only an open document owes —
   // flushing its pending save first, and moving the editor onto the copy.
-  const duplicateDocument = useCallback(async (): Promise<DocumentSnapshot> => {
-    const flushed = await flushSave()
-    if (!flushed) throw new Error('Failed to save pending changes before duplicating.')
-    const source = snapshotRef.current
-    if (source === null) throw new Error('No canvas is open to duplicate.')
+  const duplicateDocument = useCallback(
+    async (request?: DuplicateDocumentRequest): Promise<DocumentSnapshot> => {
+      const flushed = await flushSave()
+      if (!flushed) throw new Error('Failed to save pending changes before duplicating.')
+      const source = snapshotRef.current
+      if (source === null) throw new Error('No canvas is open to duplicate.')
 
-    const fresh = await duplicateBrowserDocument({
-      index: indexRef.current,
-      clock: clockRef.current,
-      sourcePath: source.path,
-    })
+      const fresh = await duplicateBrowserDocument({
+        index: indexRef.current,
+        clock: clockRef.current,
+        sourcePath: source.path,
+        ...request,
+      })
 
-    await switchDocument(fresh.documentId)
-    return fresh
-  }, [flushSave, switchDocument])
+      await switchDocument(fresh.documentId)
+      return fresh
+    },
+    [flushSave, switchDocument],
+  )
 
   return {
-    loro: loroRef.current,
     snapshot,
     workspaceEmpty,
     persistence,
     renameDocument,
     followRecordedName,
+    placeByName,
+    movePath,
     deleteDocument,
     startFresh,
     listDocuments,

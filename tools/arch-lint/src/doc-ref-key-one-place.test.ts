@@ -41,20 +41,10 @@ function spellings(source: string): number {
 }
 
 const ALLOWLIST: Readonly<Record<string, { readonly count: number; readonly reason: string }>> = {
-  'apps/web/src/lib/browser-idb-upgrades.ts': {
-    count: 5,
-    reason:
-      'an IndexedDB upgrade rewrites rows from the key shape an older database holds, so it must stay frozen rather than follow the live spelling',
-  },
   'apps/web/src/test-utils/browser-document.ts': {
     count: 1,
     reason:
       'a test fixture listing the raw store keys strips the document prefix back to ids, because ports exports no inverse for the document arm of the key',
-  },
-  'apps/web/src/test-utils/seed-sync-document.ts': {
-    count: 1,
-    reason:
-      'writes a raw malformed value straight into the object store, bypassing the store on purpose, so it cannot go through a DocRef',
   },
   'packages/mcp-server/src/server/store/workspace-doc-cache.ts': {
     count: 1,
@@ -125,19 +115,5 @@ describe('the stored document key is spelled in one place', () => {
   it('the declaration site still spells both prefixes and the inverse that parses one back', () => {
     // Two templates in `docRefKey`, one regex in `workspaceIdOfStoredDocKey`.
     expect(spellings(readFileSync(join(REPO_ROOT, DECLARATION_SITE), 'utf8'))).toBe(3)
-  })
-
-  it('leaves the frozen migrations out of the scan, one of which still slices the prefix', () => {
-    // `isExcludedPath` skips the migrations directory wholesale, so this is
-    // how migration 0007's `slice('workspace-tree:'.length)` stays allowed: a
-    // migration names the key as it stood when it ran and must not follow the
-    // live spelling. Pinned on both sides so the exclusion is a claim that is
-    // true rather than a directory that happens to be skipped.
-    const migration = join(
-      REPO_ROOT,
-      'packages/mcp-server/src/server/store/db/migrations/0007-adopt-workspace-tree.ts',
-    )
-    expect(isExcludedPath(migration)).toBe(true)
-    expect(spellings(readFileSync(migration, 'utf8'))).toBeGreaterThan(0)
   })
 })

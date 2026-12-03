@@ -18,39 +18,29 @@
  */
 import { operatorInfoSchema } from '@kamiazya/whiteboard-daemon-client/api-contracts/index'
 import {
-  readSpatialCanvas,
   writeSpatialCanvas,
   writeWorkspaceDocumentContent,
 } from '@kamiazya/whiteboard-loro-adapter'
-import {
-  DOCUMENT_PATH_SEGMENT_PATTERN,
-  generateDocumentId,
-  nodeText,
-} from '@kamiazya/whiteboard-model'
+import { generateDocumentId, nodeText } from '@kamiazya/whiteboard-model'
 import {
   afterAllFloor,
   arbitraryForSchema,
   textNode,
   workspaceSegmentArbitrary,
 } from '@kamiazya/whiteboard-model/test-utils'
-import type { DocRef, DocumentEntry } from '@kamiazya/whiteboard-ports'
-import {
-  chunkSnapshot,
-  createDocumentInputSchema,
-  createWorkspaceInputSchema,
-} from '@kamiazya/whiteboard-ports'
+import type { DocRef } from '@kamiazya/whiteboard-ports'
+import { chunkSnapshot, createWorkspaceInputSchema } from '@kamiazya/whiteboard-ports'
 import { LoroDoc } from 'loro-crdt'
-import { afterAll, beforeAll, describe, expect, vi } from 'vitest'
+import { afterAll, beforeAll, describe, expect } from 'vitest'
 import { clearWhiteboardDb } from '../test-utils/browser-document.js'
 import { fc, fcTest, withDefaults } from '../test-utils/fast-check.js'
 import { claimIsolatedWhiteboardDb } from '../test-utils/isolated-whiteboard-db.js'
-import { seedLegacyRow } from '../test-utils/seed-legacy-row.js'
-import { DOCUMENT_FILES_STORE, openWhiteboardDb } from './browser-idb.js'
+import { BrowserDocumentIndex } from './browser-document-index.js'
 import { BrowserVersionStore } from './browser-version-store.js'
 import { BrowserWorkspaceDocs } from './browser-workspace-docs.js'
 import { getBrowserWorkspaceId } from './browser-workspace-id.js'
-import { DocumentFileStore, documentFileRecordSchema } from './document-file-store.js'
-import { FoldingBrowserIndex } from './folding-browser-index.js'
+import { BrowserWorkspaceRecords } from './browser-workspace-records.js'
+import { DocumentFileStore } from './document-file-store.js'
 import { IdbBlobStore } from './idb-blob-store.js'
 import { IdbDocumentIndex } from './idb-document-index.js'
 import { IdbDocumentStore } from './idb-document-store.js'
@@ -102,28 +92,11 @@ afterAllFloor(
   [
     'gives back the bytes and content type that were put',
     'gives back the image that was put, typed as the browser types it',
-    'reads a v1 record and rewrites it as v2 with its bytes in the blob store',
   ],
   () => {
     expect(emptyTypeDraws).toBeGreaterThanOrEqual(3)
   },
 )
-
-/** Raw access to one object store, for seeding a legacy record and reading what a rewrite left. */
-async function raw<T>(
-  storeName: string,
-  mode: IDBTransactionMode,
-  body: (store: IDBObjectStore) => IDBRequest<T>,
-): Promise<T> {
-  const db = await openWhiteboardDb()
-  return new Promise<T>((resolve, reject) => {
-    const tx = db.transaction(storeName, mode)
-    const request = body(tx.objectStore(storeName))
-    request.onsuccess = () => resolve(request.result)
-    request.onerror = () => reject(request.error)
-    tx.oncomplete = () => db.close()
-  })
-}
 
 describe('IdbBlobStore', () => {
   fcTest.prop(
@@ -165,76 +138,24 @@ describe('DocumentFileStore', () => {
       expect(got.type).toBe(new Blob([], { type: mimeType }).type)
     },
   )
-
-  fcTest.prop(
-    [bytesArb, mimeTypeArb, fc.nat()],
-    withDefaults<[Uint8Array<ArrayBuffer>, string, number]>({
-      numRuns: 8,
-      examples: [[new Uint8Array([1, 2, 3]), '', 0]],
-    }),
-  )(
-    'reads a v1 record and rewrites it as v2 with its bytes in the blob store',
-    async (bytes, mimeType, created) => {
-      recordMimeType(mimeType)
-      const fileId = `legacy-${generateDocumentId()}`
-      const blob = new Blob([bytes], { type: mimeType })
-      await raw(DOCUMENT_FILES_STORE, 'readwrite', (files) =>
-        files.put({ v: 1, mimeType, created, blob }, fileId),
-      )
-      const store = new DocumentFileStore()
-      const got = await blobRead(store, fileId)
-      expect(asList(new Uint8Array(await got.arrayBuffer()))).toEqual(asList(bytes))
-
-      const rewritten = await vi.waitFor(async () => {
-        const record = documentFileRecordSchema.parse(
-          await raw(DOCUMENT_FILES_STORE, 'readonly', (files) => files.get(fileId)),
-        )
-        expect(record.v).toBe(2)
-        return record
-      })
-      if (rewritten.v !== 2) throw new Error('unreachable')
-      expect(rewritten).toMatchObject({ mimeType, created })
-      expect(await new IdbBlobStore().has({ ref: rewritten.ref })).toEqual({ exists: true })
-      // And the image still reads, now through the blob store.
-      const again = await blobRead(store, fileId)
-      expect(asList(new Uint8Array(await again.arrayBuffer()))).toEqual(asList(bytes))
-    },
-  )
 })
 
 describe('IdbDocumentIndex', () => {
-  const documentPathArb = fc
-    .array(fc.stringMatching(DOCUMENT_PATH_SEGMENT_PATTERN), { minLength: 1, maxLength: 3 })
-    .map((segments) => segments.join('/'))
   const workspaceArb = arbitraryForSchema(createWorkspaceInputSchema.omit({ workspaceId: true }), {
     override: (path) =>
       path === '$.segment' ? fc.option(workspaceSegmentArbitrary, { nil: undefined }) : undefined,
   })
-  const documentArb = arbitraryForSchema(createDocumentInputSchema.omit({ workspaceId: true }), {
-    override: (path) => (path === '$.path' ? documentPathArb : undefined),
-  })
-  const byPath = (a: DocumentEntry, b: DocumentEntry) => (a.path < b.path ? -1 : 1)
 
-  fcTest.prop(
-    [
-      workspaceArb,
-      fc.uniqueArray(documentArb, { selector: (d) => d.path, minLength: 1, maxLength: 4 }),
-    ],
-    withDefaults({ numRuns: 15 }),
-  )('lists the workspace and its legacy rows as they were written', async (workspace, docs) => {
-    const index = new IdbDocumentIndex()
-    const workspaceId = generateDocumentId()
-    await index.createWorkspace({ workspaceId, ...workspace })
-    expect(await index.listWorkspaces()).toContainEqual({ workspaceId, ...workspace })
-    expect(await index.resolveWorkspace(workspaceId)).toEqual({ workspaceId, ...workspace })
-
-    // No build writes a row any more; the reader is what is under test, as
-    // the fold reads what older builds left.
-    const written: DocumentEntry[] = []
-    for (const doc of docs) written.push(await seedLegacyRow({ workspaceId, ...doc }))
-    const listed = await index.listDocuments({ workspaceId })
-    expect([...listed].sort(byPath)).toEqual([...written].sort(byPath))
-  })
+  fcTest.prop([workspaceArb], withDefaults({ numRuns: 15 }))(
+    'lists and resolves a workspace row as it was written',
+    async (workspace) => {
+      const index = new IdbDocumentIndex()
+      const workspaceId = generateDocumentId()
+      await index.createWorkspace({ workspaceId, ...workspace })
+      expect(await index.listWorkspaces()).toContainEqual({ workspaceId, ...workspace })
+      expect(await index.resolveWorkspace(workspaceId)).toEqual({ workspaceId, ...workspace })
+    },
+  )
 })
 
 describe('IdbDocumentStore', () => {
@@ -253,11 +174,11 @@ describe('IdbDocumentStore', () => {
     'gives back the snapshot and the delta log as they were saved',
     async (snapshot, maxChunkBytes, frontier, updates, newFrontier) => {
       const store = new IdbDocumentStore()
-      const docRef: DocRef = {
-        kind: 'document',
-        workspaceId: generateDocumentId(),
-        documentId: generateDocumentId(),
-      }
+      // The browser keeper mints workspace-tree refs alone: a `document:*` row
+      // is the retired per-document record, which `BrowserDocumentIndex`
+      // refuses the whole workspace over — so a draw spelled that way would
+      // trip the describe below, not the store under test.
+      const docRef: DocRef = { kind: 'workspace-tree', workspaceId: generateDocumentId() }
       const { manifest, chunks } = chunkSnapshot(snapshot, maxChunkBytes)
       await store.saveSnapshot({ docRef, manifest, chunks, frontier })
 
@@ -291,7 +212,7 @@ describe('BrowserVersionStore', () => {
   let workspaceId: string
 
   beforeAll(async () => {
-    const index = new FoldingBrowserIndex()
+    const index = new BrowserDocumentIndex()
     workspaceId = getBrowserWorkspaceId()
     await index.createWorkspace({ workspaceId })
     const { documentId } = await index.createDocument({ workspaceId, path: PATH, kind: 'spatial' })
@@ -306,7 +227,7 @@ describe('BrowserVersionStore', () => {
     doc.commit()
     writeWorkspaceDocumentContent(record, documentId, doc)
     await docs.save(workspaceId, record)
-    versions = new BrowserVersionStore({ docs, index })
+    versions = new BrowserVersionStore({ docs: new BrowserWorkspaceRecords(), index })
   })
 
   const saveInputArb = fc.record(
@@ -332,10 +253,11 @@ describe('BrowserVersionStore', () => {
       expect(saved.operator).toEqual(input.operator)
       expect(saved.restoredFrom).toBe(input.restoredFrom)
       expect(await versions.list(workspaceId, PATH)).toContainEqual(saved)
-      const past = await versions.loadPast(workspaceId, PATH, saved.id)
-      expect(past).not.toBeNull()
-      const node = readSpatialCanvas(past as LoroDoc).nodes[0]
-      expect(node === undefined ? undefined : nodeText(node)).toBe('saved')
+      const past = await versions.withPast(workspaceId, PATH, saved.id, async (held) => {
+        const node = (await held.canvas()).nodes[0]
+        return node === undefined ? undefined : nodeText(node)
+      })
+      expect(past).toBe('saved')
     },
   )
 })

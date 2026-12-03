@@ -17,11 +17,12 @@ import {
   versionsBackendContract,
 } from '../test-utils/versions-backend.contract.js'
 import { BrowserBackend } from './browser-backend.js'
+import { BrowserDocumentIndex } from './browser-document-index.js'
 import { BrowserVersionStore } from './browser-version-store.js'
 import { createBrowserVersionsBackend } from './browser-versions-backend.js'
 import { BrowserWorkspaceDocs } from './browser-workspace-docs.js'
 import { getBrowserWorkspaceId } from './browser-workspace-id.js'
-import { FoldingBrowserIndex } from './folding-browser-index.js'
+import { BrowserWorkspaceRecords } from './browser-workspace-records.js'
 import { createDaemonVersionsBackend } from './versions-backend.js'
 
 // The claim seeds the db-name seam every opener in this page resolves;
@@ -51,7 +52,7 @@ function textOf(doc: LoroDoc | null): string | undefined {
 async function browserHarness(): Promise<VersionsBackendHarness> {
   await clearWhiteboardDb()
   const workspaceId = getBrowserWorkspaceId()
-  const index = new FoldingBrowserIndex()
+  const index = new BrowserDocumentIndex()
   await index.createWorkspace({ workspaceId })
   const { documentId } = await index.createDocument({
     workspaceId,
@@ -59,10 +60,10 @@ async function browserHarness(): Promise<VersionsBackendHarness> {
     kind: 'spatial',
   })
   const other = await index.createDocument({ workspaceId, path: 'canvas-b', kind: 'spatial' })
-
   const docs = new BrowserWorkspaceDocs()
-  const store = new BrowserVersionStore({ docs, index })
-  const backend = new BrowserBackend({ documentId, path: 'canvas-a', kind: 'spatial' }, docs)
+  const records = new BrowserWorkspaceRecords()
+  const store = new BrowserVersionStore({ docs: records, index })
+  const backend = new BrowserBackend({ documentId, path: 'canvas-a', kind: 'spatial' }, records)
 
   // The restore path reconciles onto the record the BACKEND holds and
   // delivers the result through the sync session's handlers, so the backend
@@ -101,9 +102,9 @@ async function browserHarness(): Promise<VersionsBackendHarness> {
   }
 
   return {
-    backend: createBrowserVersionsBackend({ store, record: backend, kind: 'spatial' }),
+    backend: createBrowserVersionsBackend({ store, record: backend, index, kind: 'spatial' }),
     workspaceId,
-    path: 'canvas-a',
+    documentId,
     write,
     async read() {
       const record = await docs.open(workspaceId)
@@ -198,7 +199,7 @@ function daemonHarness(): VersionsBackendHarness {
   return {
     backend: createDaemonVersionsBackend(routes as typeof globalThis.fetch),
     workspaceId: 'ws-1',
-    path: 'canvas-a',
+    documentId: '01ARZ3NDEKTSV4RRFFQ69G5FAV',
     async write(text) {
       current = text
     },

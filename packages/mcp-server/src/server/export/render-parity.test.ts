@@ -5,6 +5,7 @@
 // read back was not the picture a user exported. `ServerDeps.measure` is
 // what closed that, and this is the test that keeps it closed.
 
+import { testLayoutCore } from '@kamiazya/whiteboard-canvas-render/test-utils/node-core'
 import { writeSpatialCanvas } from '@kamiazya/whiteboard-loro-adapter'
 import { textNode } from '@kamiazya/whiteboard-model/test-utils'
 import { chunkSnapshot } from '@kamiazya/whiteboard-ports'
@@ -18,7 +19,7 @@ import { NO_INSTALLED_FONTS } from './test-utils/no-installed-fonts.js'
 
 const renderSpatialCanvasToSvg = (
   canvas: Parameters<typeof renderSvgIn>[0],
-  options?: Parameters<typeof renderSvgIn>[2],
+  options: Parameters<typeof renderSvgIn>[2] = { core: testLayoutCore() },
 ) => renderSvgIn(canvas, NO_INSTALLED_FONTS, options)
 
 // Glyph-width sensitive on purpose: a constant-ratio measurer cannot tell
@@ -61,9 +62,9 @@ describe('wb_scene_render / export parity', () => {
   it('wraps text at the same points as the exporter, because both measure with the real font', async () => {
     const deps = resolveServerDeps(createContainer(storeMemoryModule))
     // Placed, since the tool reads only a document its named workspace holds.
-    await deps.documentIndex.createWorkspace({ workspaceId: 'ws-1' })
+    await deps.documentIndex.createWorkspace({ workspaceId: '01ZVM89A4A1V9FS03Z9J64KEK1' })
     const { documentId } = await deps.documentIndex.createDocument({
-      workspaceId: 'ws-1',
+      workspaceId: '01ZVM89A4A1V9FS03Z9J64KEK1',
       path: 'board',
       kind: 'spatial',
     })
@@ -71,19 +72,23 @@ describe('wb_scene_render / export parity', () => {
     writeSpatialCanvas(doc, canvas)
     const snapshot = chunkSnapshot(doc.export({ mode: 'snapshot' }), 1 << 20)
     await deps.documentStore.saveSnapshot({
-      docRef: { kind: 'document', workspaceId: 'ws-1', documentId },
+      docRef: { kind: 'document', workspaceId: '01ZVM89A4A1V9FS03Z9J64KEK1', documentId },
       manifest: snapshot.manifest,
       chunks: snapshot.chunks,
       frontier: new Uint8Array(),
     })
 
     const viaTool = await createCanvasRenderSvgTool(deps).execute({
-      workspaceId: 'ws-1',
+      workspaceId: '01ZVM89A4A1V9FS03Z9J64KEK1',
       documentId,
       embedReferences: false,
+      comments: false,
       style: 'clean',
     })
-    const viaExport = await renderSpatialCanvasToSvg(canvas, { theme: 'light' })
+    const viaExport = await renderSpatialCanvasToSvg(canvas, {
+      core: testLayoutCore(),
+      theme: 'light',
+    })
 
     // The envelopes differ by design (the exporter adds padding and a
     // background); the drawing inside them must not.

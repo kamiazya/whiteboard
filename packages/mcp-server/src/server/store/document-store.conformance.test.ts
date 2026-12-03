@@ -14,13 +14,16 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   createWorkspaceDocumentAtPath,
+  readCommentThreads,
   readMarkdownBody,
+  writeCommentThread,
   writeDocumentKind,
   writeMarkdownBody,
 } from '@kamiazya/whiteboard-loro-adapter'
 import type { WorkspaceEntry } from '@kamiazya/whiteboard-ports'
 import {
   describeDocumentDuplicatesConformance,
+  describeDocumentFoldersConformance,
   describeDocumentIndexConformance,
   describeDocumentPinsConformance,
   describeDocumentTrashConformance,
@@ -43,12 +46,12 @@ vi.mock('../config.js', () => ({
 const {
   CacheCoherentDocumentIndex,
   cacheBackedWorkspaceDocs,
-  getDoc,
+  loadDocument,
   saveDocument,
   workspaceRegistry,
 } = await import('./document-store.js')
 const { FsBlobStore } = await import('./fs/fs-blob-store.js')
-const { clearDocCacheForTests } = await import('./doc-cache.js')
+const { editWorkspaceRecord } = await import('./_test-workspace-record.js')
 const { createIsolatedDb } = await import('./db/test-helpers.js')
 
 async function makeProductionIndex() {
@@ -59,7 +62,6 @@ async function makeProductionIndex() {
   // previous case is exactly the class this wrapper exists to manage.
   tempDir = await mkdtemp(join(tmpdir(), 'prod-index-conformance-'))
   const handle = await createIsolatedDb({ dataDir: tempDir })
-  clearDocCacheForTests()
   const index = new CacheCoherentDocumentIndex(
     cacheBackedWorkspaceDocs(),
     new FsBlobStore(blobsRoot(tempDir, SELF_HOST_TENANT_ID), tempDir),
@@ -102,12 +104,27 @@ async function makeProductionIndex() {
 /** A document's body through the live-document seam every daemon route reads and saves by. */
 const liveMarkdownContent = {
   async write(workspaceId: string, path: string, marker: string): Promise<void> {
-    const doc = await getDoc(workspaceId, path)
+    const doc = await loadDocument(workspaceId, path)
     writeMarkdownBody(doc, marker)
     await saveDocument(workspaceId, path, doc, { kind: 'markdown', overwrite: true })
   },
   async read(workspaceId: string, path: string): Promise<string> {
-    return readMarkdownBody(await getDoc(workspaceId, path))
+    return readMarkdownBody(await loadDocument(workspaceId, path))
+  },
+  async comment(workspaceId: string, path: string, threadId: string): Promise<void> {
+    const doc = await loadDocument(workspaceId, path)
+    writeCommentThread(doc, {
+      id: threadId,
+      anchor: { kind: 'document' },
+      status: 'open',
+      messages: [{ id: `${threadId}-m1`, body: 'a question' }],
+    })
+    await saveDocument(workspaceId, path, doc, { kind: 'markdown', overwrite: true })
+  },
+  async threadIds(workspaceId: string, path: string): Promise<string[]> {
+    return readCommentThreads(await loadDocument(workspaceId, path))
+      .map((thread) => thread.id)
+      .sort()
   },
 }
 
@@ -117,10 +134,9 @@ async function placeInRecord(input: {
   documentId: string
   path: string
 }): Promise<void> {
-  const docs = cacheBackedWorkspaceDocs()
-  const doc = await docs.create(input.workspaceId)
-  createWorkspaceDocumentAtPath(doc, { ...input, kind: 'markdown' })
-  await docs.save(input.workspaceId, doc)
+  await editWorkspaceRecord(input.workspaceId, (doc) => {
+    createWorkspaceDocumentAtPath(doc, { ...input, kind: 'markdown' })
+  })
 }
 
 /** Every file under the tenant's blob root: the trash suite trashes documents only, so each is an evacuation. */
@@ -139,6 +155,7 @@ async function blobFileCount(): Promise<number> {
 describe('CacheCoherentDocumentIndex (the daemon production index)', () => {
   describeDocumentIndexConformance(makeProductionIndex)
   describeDocumentPinsConformance(makeProductionIndex)
+  describeDocumentFoldersConformance(makeProductionIndex)
   describeDocumentTrashConformance(async () => {
     const { index, dispose } = await makeProductionIndex()
     return { index, dispose, evacuatedBlobCount: blobFileCount, placeDocument: placeInRecord }
@@ -153,11 +170,11 @@ describe('CacheCoherentDocumentIndex (the daemon production index)', () => {
   it('serves a copy as its content even after its path was read while empty', async () => {
     const { index, dispose } = await makeProductionIndex()
     try {
-      const workspaceId = 'ws-duplicate-phantom'
+      const workspaceId = '01KSMADF7Z4E0W6H0SXDB1A4G2'
       await index.createWorkspace({ workspaceId })
       await index.createDocument({ workspaceId, path: 'note', kind: 'markdown' })
       await liveMarkdownContent.write(workspaceId, 'note', 'the source')
-      expect(readMarkdownBody(await getDoc(workspaceId, 'note-copy'))).toBe('')
+      expect(readMarkdownBody(await loadDocument(workspaceId, 'note-copy'))).toBe('')
 
       await index.duplicateDocument({ workspaceId, path: 'note' })
 
@@ -173,18 +190,17 @@ describe('CacheCoherentDocumentIndex (the daemon production index)', () => {
   it('serves a restored document as its content even after its path was read while trashed', async () => {
     const { index, dispose } = await makeProductionIndex()
     try {
-      const workspaceId = 'ws-restore-phantom'
+      const workspaceId = '01N0JH1WQEX3GSWJPJ9JP3RF8P'
       await index.createWorkspace({ workspaceId })
       const created = await index.createDocument({ workspaceId, path: 'note', kind: 'markdown' })
       await liveMarkdownContent.write(workspaceId, 'note', 'the source')
       await index.deleteDocument({ workspaceId, path: 'note' })
-      expect(readMarkdownBody(await getDoc(workspaceId, 'note'))).toBe('')
+      expect(readMarkdownBody(await loadDocument(workspaceId, 'note'))).toBe('')
 
       await index.restoreDocument({ workspaceId, documentId: created.documentId })
 
       await expect(liveMarkdownContent.read(workspaceId, 'note')).resolves.toBe('the source')
       await liveMarkdownContent.write(workspaceId, 'note', 'the source + edit')
-      clearDocCacheForTests()
       await expect(liveMarkdownContent.read(workspaceId, 'note')).resolves.toBe('the source + edit')
     } finally {
       await dispose()
@@ -196,18 +212,18 @@ describe('CacheCoherentDocumentIndex (the daemon production index)', () => {
   it('serves a document recreated at a deleted path as itself, not as the one deleted', async () => {
     const { index, dispose } = await makeProductionIndex()
     try {
-      const workspaceId = 'ws-recreate'
+      const workspaceId = '018YDDV83NF6VNCWWE6SRWJ308'
       await index.createWorkspace({ workspaceId })
       const first = new LoroDoc()
       writeDocumentKind(first, 'markdown')
       writeMarkdownBody(first, 'the deleted document')
       await saveDocument(workspaceId, 'note', first, { kind: 'markdown' })
-      expect(readMarkdownBody(await getDoc(workspaceId, 'note'))).toBe('the deleted document')
+      expect(readMarkdownBody(await loadDocument(workspaceId, 'note'))).toBe('the deleted document')
 
       await index.deleteDocument({ workspaceId, path: 'note' })
       await index.createDocument({ workspaceId, path: 'note', kind: 'markdown' })
 
-      expect(readMarkdownBody(await getDoc(workspaceId, 'note'))).toBe('')
+      expect(readMarkdownBody(await loadDocument(workspaceId, 'note'))).toBe('')
     } finally {
       await dispose()
     }

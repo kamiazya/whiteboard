@@ -40,7 +40,8 @@ import { EditorState, type Extension, Prec } from '@codemirror/state'
 import { EditorView, keymap } from '@codemirror/view'
 import type { CommentThread } from '@kamiazya/whiteboard-model'
 import { GFM } from '@lezer/markdown'
-import { type CSSProperties, useEffect, useLayoutEffect, useRef } from 'react'
+import { type CSSProperties, useEffect, useId, useLayoutEffect, useRef } from 'react'
+import { announceOnCanvas } from '../../lib/canvas-announcer.js'
 import type { Box } from '../../lib/spatial/geometry.js'
 import type { TextAnchor } from '../../lib/text-anchor.js'
 import { textAnchorForSelection } from '../../lib/text-anchor-for-selection.js'
@@ -54,7 +55,7 @@ import {
 } from '../markdown-editor/annotation-decorations.js'
 import { completionOnDelete } from '../markdown-editor/completion-on-delete.js'
 import { completionPopupTheme, completionTouchAccept } from '../markdown-editor/completion-popup.js'
-import { exitEmptyListItem } from '../markdown-editor/exit-empty-list-item.js'
+import { endListOnEmptyItem } from '../markdown-editor/exit-empty-list-item.js'
 import {
   activeMarkdownEditorFor,
   followCaret,
@@ -65,6 +66,8 @@ import {
   shortcodeOptionRenderers,
 } from '../markdown-editor/shortcode-completion.js'
 import { EditorExitHint } from '../ui/EditorExitHint.js'
+import { returnFocusToCanvas } from './canvas-focus.js'
+import { EditorExitDescription } from './EditorExitDescription.js'
 
 const isMenuTarget = (target: EventTarget | null): boolean =>
   target instanceof Element && target.closest('[role="menu"]') !== null
@@ -94,36 +97,39 @@ function nodeEditorTheme(centerContent: boolean): Extension {
 }
 
 /**
- * An explicit exit (chord or button) hands the keyboard back to the canvas
- * the editor lives in, or Delete, arrows and undo go to <body> and do
- * nothing until the next click. A blur-driven exit does not: focus has
- * already gone where the person pointed it.
- */
-function returnFocusToCanvas(host: HTMLElement | null): void {
-  host?.closest<HTMLElement>('[role="application"]')?.focus({ preventScroll: true })
-}
-
-/**
  * The draft reaches the document only through commit, so a reload, a closed
  * tab or a phone app switch would drop it while the save state still reads
  * saved. `pagehide` fires on every unload path (bfcache included);
  * `visibilitychange` covers a backgrounded tab that is never unloaded cleanly.
+ *
+ * `visibilitychange` is heard in the CAPTURE phase. The page's save flush
+ * listens for the same events and was registered first (it mounts with the
+ * page, this with the edit), and on `document` a capture listener runs
+ * before every bubble listener whatever their order. Closing or reloading a
+ * tab fires `visibilitychange` before `pagehide`, so the commit lands before
+ * the first flush; heard in the bubble phase the flush ran first, wrote the
+ * canvas without the draft, and the commit after it was lost with the tab —
+ * a note just made was saved empty. (`pagehide` targets `window`, where
+ * measured in Chromium a capture listener did NOT overtake an earlier bubble
+ * one, so it stays the fallback for an unload with no visibility change.)
  */
 function onPageHide(handler: () => void): () => void {
   const onVisibility = () => {
     if (document.visibilityState === 'hidden') handler()
   }
   window.addEventListener('pagehide', handler)
-  document.addEventListener('visibilitychange', onVisibility)
+  document.addEventListener('visibilitychange', onVisibility, { capture: true })
   return () => {
     window.removeEventListener('pagehide', handler)
-    document.removeEventListener('visibilitychange', onVisibility)
+    document.removeEventListener('visibilitychange', onVisibility, { capture: true })
   }
 }
 
 export interface MarkdownNodeEditorProps {
   readonly box: Box
   readonly initialText: string
+  /** The field's accessible name: what is being edited, since it is placed over it with no label of its own. */
+  readonly label: string
   /**
    * Vertically centre content that fits, the way the committed render
    * places a SHAPED node's text (placeInNode's diagram-symbol
@@ -149,6 +155,13 @@ export interface MarkdownNodeEditorProps {
   readonly testId?: string
   readonly onCommit: (text: string) => void
   readonly onCancel: () => void
+  /**
+   * What Escape is announced as. Absent means Escape discards ("Discarded");
+   * a host whose cancel KEEPS what was typed passes what it keeps, read at the
+   * moment of the cancel rather than at mount, and the editor's description
+   * says so too.
+   */
+  readonly cancelAnnouncement?: string
   readonly onChange?: (text: string) => void
   /**
    * The catalog's Comment seam: the selection as a text anchor over this
@@ -172,6 +185,7 @@ export interface MarkdownNodeEditorProps {
 export function MarkdownNodeEditor({
   box,
   initialText,
+  label,
   centerContent = false,
   exitHintTop,
   exitHintScale,
@@ -179,12 +193,14 @@ export function MarkdownNodeEditor({
   testId = 'text-node-editor',
   onCommit,
   onCancel,
+  cancelAnnouncement,
   onChange,
   onRequestComment,
   threads,
   lengthLimit = [],
 }: MarkdownNodeEditorProps) {
   const hostRef = useRef<HTMLDivElement | null>(null)
+  const hintId = useId()
   const viewRef = useRef<EditorView | null>(null)
   // Filled once the view exists; the focus/blur handlers read it lazily.
   const activeRef = useRef<ActiveMarkdownEditor | null>(null)
@@ -193,8 +209,8 @@ export function MarkdownNodeEditor({
   const onRequestCommentRef = useRef(onRequestComment)
   onRequestCommentRef.current = onRequestComment
   // Latest callbacks without recreating the EditorView per parent render.
-  const callbacksRef = useRef({ onCommit, onCancel, onChange })
-  callbacksRef.current = { onCommit, onCancel, onChange }
+  const callbacksRef = useRef({ onCommit, onCancel, onChange, cancelAnnouncement })
+  callbacksRef.current = { onCommit, onCancel, onChange, cancelAnnouncement }
 
   const commit = (view: EditorView) => {
     if (!mountedRef.current || finishedRef.current) return
@@ -204,6 +220,7 @@ export function MarkdownNodeEditor({
   const cancel = () => {
     if (finishedRef.current) return
     finishedRef.current = true
+    announceOnCanvas(callbacksRef.current.cancelAnnouncement ?? 'Discarded')
     callbacksRef.current.onCancel()
   }
   const commitAndReturn = (view: EditorView) => {
@@ -268,7 +285,7 @@ export function MarkdownNodeEditor({
                 // and a backspace — and the dialog read `active` for both.
                 // Add it here when a second source arrives.
                 if (completionStatus(view.state) === 'active') return acceptCompletion(view) || true
-                return exitEmptyListItem(view)
+                return endListOnEmptyItem(view)
               },
             },
           ]),
@@ -319,6 +336,10 @@ export function MarkdownNodeEditor({
           commit(view)
         }),
         nodeEditorTheme(centerContent),
+        EditorView.contentAttributes.of({
+          'aria-label': label,
+          'aria-describedby': hintId,
+        }),
       ],
     })
     mountedRef.current = true
@@ -387,12 +408,12 @@ export function MarkdownNodeEditor({
           ...(centerContent
             ? { display: 'flex', flexDirection: 'column' as const, justifyContent: 'center' }
             : {}),
-          // Explicit, because the canvas root turns selection OFF and this
-          // inherits from it.
+          // Explicit: the canvas root turns selection OFF and this inherits it.
           userSelect: 'text',
           ...style,
         }}
       />
+      <EditorExitDescription id={hintId} escapeKeeps={cancelAnnouncement !== undefined} />
       <EditorExitHint
         onDone={() => {
           const view = viewRef.current

@@ -6,7 +6,7 @@ the document's persisted content — neither requires a connected browser client
 | Tool | Output | Notes |
 | --- | --- | --- |
 | `wb_document_get` | The document's own format | A markdown document comes back as OKF Markdown (YAML frontmatter + Markdown body), lossless round-trip with `wb_workspace_edit`'s `document.set` op. A spatial document comes back as JSON Canvas 1.0 with the `x-whiteboard` extension, round-tripping with other JSON Canvas-compatible tools. Either kind also carries the document's comment `threads` beside `content` when it has any; the conversations are not part of either format's content. |
-| `wb_scene_render` | Vector image (`.svg`) | Rendered from the document's spatial layout (canvas-render's scene graph + SVG backend) — shapes, laid-out Markdown text, and routed edges. |
+| `wb_scene_render` | Vector image (`.svg`) | Rendered from the document's spatial layout (canvas-render's scene graph + SVG backend) — shapes, laid-out Markdown text, and routed edges. A canvas's comments (pins, cards, region outlines, highlighted passages) are left out unless the call passes `comments: true`. |
 
 **The format is not a parameter.** `wb_document_get` answers in whatever
 format the document is in, and says which in its `kind` field; there is no
@@ -14,12 +14,25 @@ format the document is in, and says which in its `kind` field; there is no
 an explicitly lossy projection rather than a way to read the stored content
 (see [ADR-0009](../contributing/adr/0009-mcp-tool-naming.md)).
 
+**An edge between two boxes that touch is drawn as a mark, not a route.**
+When the boxes share a stretch of border, or overlap without one holding the
+other, there is no distance to route through, so the edge is drawn as one
+arrowhead whose tip sits on the target's facing side, centred on the stretch
+the two facing sides share. Every routing style draws it the same way, on
+the canvas, in the exports and in `wb_scene_render`. An edge that names a
+side the contact does not use, or stores its own bends, is routed as before.
+Boxes any distance apart, however small, are routed as usual.
+
 **The daemon does not typeset math or draw diagrams.** `wb_scene_render`, the
 daemon's `POST …/export` and the `canvas_view` widget draw a `$$` math block as
 its TeX source as text, and a `` ```mermaid `` fence as a plain code
 block. Inline `$…$` math is drawn as its source text everywhere, the web app
-included. In the web app, the note preview, the canvas editor, a past version
-opened from version history, and the SVG/PNG exports of either kind (see
+included. Fenced code blocks are syntax-coloured for the languages the layout
+knows (the note preview, the daemon's renders and the exports alike), in the
+light or dark palette of the surface they are drawn on. Footnotes are not
+supported: `[^1]` stays in the text as written and its `[^1]: …` definition
+is drawn as an ordinary paragraph where it was written. In the web app, the note preview, the canvas editor, a past version
+opened from version history, and a canvas's SVG/PNG exports (see
 [Web app exports](#web-app-exports)) typeset math blocks and draw Mermaid
 diagrams — in the document's own text, in a note or board it embeds with
 `![[…]]`, and in the note a canvas file node shows. A past version resolves no
@@ -41,7 +54,11 @@ is not embedded in the output.
 An inline Markdown image (`![alt](url)`) in a body draws its picture when the
 surface resolves the URL to a workspace attachment, or when the URL is
 `http:`, `https:` or `data:`. Any other URL — a bare or relative file path,
-`file:` — draws as its alt text. The daemon's PNG export goes one step
+`file:` — draws as its alt text. A picture that is the whole of its paragraph
+draws at its natural size, scaled down to the body's width, where the surface
+knows that size: the web app's preview, read view, print and list thumbnail
+decode it. Elsewhere, and for a picture inside a sentence, it is drawn one line
+tall. The daemon's PNG export goes one step
 further and draws only `data:` images: it never reads a file the URL names on
 the daemon's host, and never fetches a remote one. Of those it draws only PNG,
 JPEG, GIF, WebP and SVG, written as `data:<type>,…` or `data:<type>;base64,…`
@@ -115,10 +132,24 @@ not:
   workspace document's `update` and `promote` refuse, with
   `400 {"error":"reserved_map_key"}`, an update or record that writes a key
   named `__proto__` — a map entry, a root container, or a key inside a stored
-  value; deleting one a record already holds lands. The workspace document's `update` also refuses, with
+  value; deleting one a record already holds lands. The workspace document's
+  `update` and `promote` refuse, with `400 {"error":"retired_stored_shape"}`, an
+  update or record that newly writes a shape an older version stored and this
+  one no longer reads — a node, edge or canvas setting under `x-whiteboard`, a
+  node in the node-kind union before `file`, `link` and `group` were reworked,
+  a markdown body stored as an `okf-body` text node, or entries in the
+  Excalidraw `elements` list — and, with `400 {"error":"retired_comment_plane"}`,
+  a row in the flat `comments` plane. Deleting one a record already holds
+  lands, so does an edit to a document that already holds one and adds none,
+  and a promote into a workspace with no documents yet is refused naming the
+  document, since there every shape the record holds is new. The workspace
+  document's `update` also refuses, with
   `400 {"error":"document_name_too_long"}`, an update that gives a document a
   name longer than 200 characters. A name stored longer before that bound can
-  still be kept or shortened. The workspace document's `update` and `promote`
+  still be kept or shortened. It refuses, with
+  `400 {"error":"folder_name_refused"}`, an update that gives a folder a name
+  that is blank, holds a `/` or is longer than 200 characters; a folder name
+  stored before can still be kept or repaired. The workspace document's `update` and `promote`
   refuse, with `413 {"error":"too_many_documents"}`, an update or record that
   would leave the workspace holding more than 2000 documents; a workspace that
   already holds more still takes edits that add no document, and deleting is
@@ -215,8 +246,7 @@ A label — of an edge, a line or a group — carries at most **1,024
 characters**, and one comment message at most **4,096**. Each is laid out
 again on every render of its board, at a cost that grows with its length.
 `wb_canvas_edit` refuses a longer `label` on `node.add`, `node.patch`,
-`edge.add`, `edge.patch`, `line.add` and `line.patch`, and a longer `text` on
-`comment.add`; `wb_thread_edit` refuses a longer `body` on `thread.add` and
+`edge.add`, `edge.patch`, `line.add` and `line.patch`; `wb_thread_edit` refuses a longer `body` on `thread.add` and
 `message.add`. The editor's label and comment boxes refuse a longer edit and
 say why. The daemon's sync routes refuse an update that adds or grows one past
 its bound with `413` and `{"error":"label_too_large"}` or
@@ -284,7 +314,7 @@ A document's display name carries at most **200 characters**, as a workspace
 name does, however it is written: the `name` of `wb_workspace_edit`
 `document.create` and `document.move` and of
 `POST /api/v1/workspaces/{id}/documents`,
-`PUT /api/workspaces/{id}/documents/{path}/name`, the web app's Name field
+`PUT /api/workspaces/{id}/documents/{documentId}/name`, the web app's Name field
 in the new-document and rename dialogs and its title box above an open
 document — both stop taking characters at the limit, and the title box says
 beside itself why a rename was refused — and a markdown document's
@@ -293,6 +323,41 @@ over-long `title` is refused before anything is written — `document.create`
 creates nothing, and through `/api/v1` the answer is
 `400 {"error":"okf_parse_failed"}` naming the `frontmatter-title` stage. A
 blank name still clears it, and a name stored before the limit still lists.
+
+A folder can carry a display name of its own, kept apart from its path the
+way a document's is: naming a folder moves nothing, and the folder keeps the
+path it was made with. A folder name holds the same 200-character bound, and
+may not be blank or contain `/`, which is what separates folders in a path.
+It is written by `wb_workspace_edit`'s `folder.rename` op and by
+`PUT /api/workspaces/{id}/folders/name` with `{"path": …, "name": …}` (no
+`name` clears it), and `GET /api/workspaces/{id}/documents` lists it as
+`folderNames: [{"path", "name"}]` beside `documents` when any folder is
+named. The name travels with the folder when it moves, and goes with it
+when the folder empties and is removed. Only a folder can be named: the
+path of a document that has documents below it is a document, not a folder,
+and naming it answers `404`.
+
+Two documents in the same folder may not show the same name, and neither
+may two folders in the same folder. A create, a rename, or a markdown
+document's frontmatter `title`, or a move (the daemon's path route and
+`document.move`, for documents and folders alike) that would give a document the name another
+document beside it already shows — its name, or its last path segment when
+it has none — is refused, and so is a folder name another folder beside it
+shows; names are compared ignoring case, surrounding spaces and Unicode
+composition, so `Week 6`, ` week 6 ` and `WEEK 6` are one name. The refusal
+answers `409 {"error":"display_name_taken"}` from `/api/v1` and the daemon's
+name routes, and stops a `wb_workspace_edit` batch at that op; its message
+quotes the name as the sibling shows it (`already called "Week 6"`), not as it
+was given. A folder and a
+document may share a name, and so may two documents in different folders.
+Two names that only meet when two copies of a workspace merge — each named
+while the other could not see it — are both kept: nothing renames either,
+and either can keep its own name in a later write.
+
+A document created with no name shows its last path segment; when that
+would read the same as a name a sibling shows, the create is not refused and
+instead takes the next free address (`plan` becomes `plan-2`), and the
+returned `path` says where it landed.
 
 A board declares at most **64** semantic axes in `visual.axes/v0` (the facet
 keys it treats as meaning, which the legend scores on every layout).
@@ -306,7 +371,7 @@ not judged against it, and a longer list arriving that way reads the same way.
 
 An id a caller chooses for something it creates carries at most **256
 characters**: a node's, an edge's or a line's `id` on `wb_canvas_edit`'s
-`node.add`, `edge.add` and `line.add`, a comment's `id` on `comment.add`, a
+`node.add`, `edge.add` and `line.add`, a
 `threadId` on `wb_thread_edit`'s `thread.add`, a change's `id` on
 `wb_body_edit`'s `body.replace`, and the `proposalId` either tool takes. A
 longer one is refused with "an id is longer than the 256-character limit for
@@ -378,7 +443,9 @@ crossing, without its arc. Finding crossings has its own bound too: past
 **4,000,000 candidate pairs** examined on one board, the search stops and no
 further hops are drawn, while the hops already found are kept — so a board of
 long, nearly parallel edges that never cross cannot make a render search
-indefinitely. Edges and lines are searched in the order they are drawn.
+indefinitely. Edges and lines are searched in the order they are drawn. The
+later edge hops over the earlier one; where it has no straight run to carry the
+arc (the crossing falls on one of its bends) the earlier edge hops instead.
 
 ## How much referenced content one render loads
 
@@ -400,6 +467,39 @@ that reference with its id and name but no body or canvas. A later reference
 to a document loaded before the bound was reached still answers with its
 content, since it costs nothing more to read.
 
+## What one picture can hold
+
+A picture of a board or a note — the editor, the preview pane, a row's
+picture, version history, `wb_scene_render`, `canvas_view`'s picture and the
+PNG and SVG export — is laid out in one pass, and that pass holds:
+
+- at most **4,096 boxes, edges and lines** on the board itself (one canvas
+  holds 4,000 at most, so a board written through the tools never reaches it);
+- at most **4,096** more across the boards it shows inside file nodes or
+  `![[…]]` embeds, counted whether or not each is drawn open. A board shown
+  inside another is drawn only up to **4,000** of its own, one maximal
+  board's worth; past that, its file node shows its card;
+- at most **3 MiB of text** — every box's text, every note it shows and each
+  comment thread's opening message together;
+- at most **8 MiB** of everything it is asked to draw, together.
+
+Past any of them, the picture is a **notice** in place of the board or the
+note: a box that says what was too large and what to do about it (split the
+board, show fewer boards or notes inside it). `wb_scene_render` answers the
+notice as its SVG, with the same width and height fields as any render, and
+adds a second text item with the notice's own words and the reason it was
+refused, in the form `The SVG shows a notice in place of the document:
+<title>. <what to do> (reason: <reason>)`. The reason for a limit is
+`too-many-elements`, `referenced-elements`, `bodies`, `too-large`,
+`comments`, `proposals` or `fragments`. Nothing is lost: the document is
+unchanged and draws again once it is back within the limits.
+
+Two other things draw the same notice: a position or a size too large to
+draw (no board written through the tools holds one; `wb_scene_render`'s
+reason is `non-finite`), and, in the browser, a page that could not measure
+its text or did not finish loading what it draws with, which reload
+answers.
+
 ## How many open comment threads and proposed changes one document may hold
 
 One document holds at most **500 open comment threads** and at most **1,000
@@ -411,8 +511,8 @@ than the count: at 2,000 nodes, 500 open threads add about two seconds and
 adopted or dismissed change, stay in the document and are never deleted, so
 resolving or deciding is how a document at a limit takes another.
 
-`wb_thread_edit` (a `thread.add`, or a `thread.resolve` that reopens) and
-`wb_canvas_edit`'s `comment.add` refuse the op that would pass the thread
+`wb_thread_edit` (a `thread.add`, or a `thread.resolve` that reopens) refuses
+the op that would pass the thread
 limit — "the document would hold 501 open comment threads, past the limit of
 500 open comment threads for one document" — and write nothing. A proposal
 from `wb_canvas_edit` or `wb_body_edit` is refused when it would leave the
@@ -513,6 +613,32 @@ nested hundreds deep exports as hundreds of times its size. A document stored
 with deeper frontmatter before this limit still reads and exports in full; it
 is re-importing that export which is refused.
 
+**Frontmatter is a restricted subset of YAML 1.2.** What this server writes is
+always inside it, and a frontmatter outside it is refused with a message naming
+the construct (`document.set`, `document.create` and `POST
+/api/v1/workspaces/{id}/documents` answer `400 {"error":"okf_parse_failed"}`). Block and
+flow mappings and lists, plain, single- and double-quoted scalars, `|` and `>`
+block scalars, comments and a long key written as `? key` are read. Refused:
+
+- tags (`!x`, `!!str`, `!!set`, `!!binary`), `%` directives, and `---` or `...`
+  document markers inside the frontmatter;
+- a byte-order mark anywhere, a carriage return that is not part of a CRLF line
+  ending, raw control characters below U+0020 other than tab and line feed, and
+  the control characters U+007F to U+009F outside double quotes (inside double
+  quotes they are read);
+- a tab used as indentation, in any construct, including continuation lines;
+- a list or mapping used as a key (`[a, b]: 1`, `? {a: 1}`), a pair inside a
+  flow list (`[a: 1]`), `?` inside a flow mapping, an empty key (`: x`), and an
+  explicit `? key` for a key short enough to write inline (the explicit form is
+  read only for a key written in more than 1,024 characters);
+- a lone UTF-16 surrogate in a key or value, whether written raw or as an
+  escape such as `"\uD800"`. The write side refuses it too, and a byte-order
+  mark in a value, with `okf_not_yaml_safe`: a document stored with either before
+  these limits still reads, but its export is reported as a per-document failure.
+
+Tags in particular were read before and are refused now, so `x: !!set {a, b}`
+is no longer a value this server stores.
+
 ## Who wrote a document
 
 `wb_workspace_edit` takes an optional `actor` for the whole batch, and records
@@ -551,16 +677,13 @@ Two consequences worth knowing:
   refused with a typed error rather than stored as something else — a write
   over `/api/v1` answers `400 okf_not_yaml_safe`, naming the key:
   - `NaN`, `Infinity` and `undefined`, which YAML cannot carry;
-  - a YAML type that is not a plain list or mapping — `!!set`, `!!omap` — and
-    `!!binary`, which the store would flatten to an empty mapping or a list of
-    byte values; write a plain list or mapping, or a string;
+  - a lone UTF-16 surrogate or a byte-order mark in a key or value;
   - an integer a double cannot hold exactly, in practice one past 2^53
     (9007199254740992), which would be rounded to the nearest double and read
     back as a different number; write it as a quoted string.
 - A spelling that means the same number is normalised, not refused: `0x10`
   reads back as `16`, `0o17` as `15`, `1e3` as `1000`, `1.0` as `1`. A value
-  written as `012` reads back as `12`, as YAML 1.2 defines it. A mapping key
-  that is a list or mapping, not a string, is stored under its text (`? [a, b]` becomes the key `"[ a, b ]"`), and a number
+  written as `012` reads back as `12`, as YAML 1.2 defines it. A number
   used as a key becomes a string.
 
 Values are not validated against the OKF spec: a malformed `verified` block is
@@ -641,7 +764,7 @@ Empty is the normal answer. What the report means differs by format:
 | SVG | Nothing yet — the file still carries them as `<text>`, and any viewer whose own system has the face renders them correctly. The report is what a PNG of this file would lose. |
 
 Fix it by installing a font for the script:
-[install-fonts-for-export](../how-to/install-fonts-for-export.md).
+[install-fonts-for-export](../how-to-guides/install-fonts-for-export.md).
 
 **The web editor's own exports are a separate question.** They are rendered in
 the browser, not by the daemon, so they use the browser's fonts and the report
@@ -651,10 +774,11 @@ doing even when the on-screen canvas looks fine.
 
 ## Tags, the legend and the workspace's tag library
 
-A board whose boxes or edges carry scoped tags exports with its **legend** in the top-left
-corner whenever the board's colours follow a key, exactly as the editor shows it (see
-[organize with tags](../how-to/organize-with-tags.md#read-the-legend)). When the workspace
-declares a [tag library](../how-to/organize-with-tags.md#declare-the-vocabulary) — the document
+A board whose boxes or edges carry scoped tags exports with its **legend** under the
+drawing, at its left edge, whenever the board's colours follow a key, exactly as the editor
+shows it (see
+[organize with tags](../how-to-guides/organize-with-tags.md#read-the-legend)). When the workspace
+declares a [tag library](../how-to-guides/organize-with-tags.md#declare-the-vocabulary) — the document
 at `tags` — a box or an edge carrying a value the library colours, and having no colour of its
 own, is drawn in the declared colour by `wb_scene_render` and by the daemon's `POST …/export`
 and `POST …/export-svg` alike, so the legend lists the key by declaration rather than by
@@ -664,7 +788,7 @@ library, and a workspace without one exports as stored.
 ## Themes and `style`
 
 A canvas may name a theme in its `visual.theme/v0` facet (bundled: `visual.sketch`,
-`visual.neon`; see [choose-a-theme](../how-to/choose-a-theme.md)). Whether a render honours it
+`visual.neon`; see [choose-a-theme](../how-to-guides/choose-a-theme.md)). Whether a render honours it
 is the caller's choice, through one `style` field with one meaning everywhere it appears:
 
 | `style` | draws |
@@ -721,27 +845,33 @@ next start.
 
 ## Web app exports
 
-The web editor's document row (More actions → Export) saves the open document
-as SVG or PNG, rendered with the light palette regardless of the UI mode so an
+The web editor's document row (More actions → Export) saves an open canvas
+as SVG or PNG (a markdown note's Export… offers only **Save as Markdown (.md)**,
+below), rendered with the light palette regardless of the UI mode so an
 export's bytes never depend on a display preference — and with the document's
 theme, if it names one, since that is part of the document rather than of the
 display.
 
-The export draws what the editor shows, including what the document points at:
+A picture is filled with the light palette's surface (white) by default, as a
+`<rect>` covering the whole viewBox drawn before anything else, so a PNG is
+opaque and an SVG dropped onto a dark slide still reads. The **With background**
+checkbox in the Export… submenu turns the fill off, and the file is then
+transparent, byte for byte what an export without the option draws. The **2×
+resolution (PNG)** checkbox rasterises a PNG at twice the pixels in each
+direction with the same drawing (the viewBox is unchanged); an SVG ignores it.
+Both are remembered per browser and apply to all four picture entries. With nodes selected, a **Selection only** checkbox draws those four from the selection alone — each selected node read as the fragment `^id` names, so a group brings its members — keeping an edge or line only when both attached ends are inside, and a comment only when what it is about is; it is not remembered. The
+daemon's `wb_scene_render` and `POST …/export` do not read these checkboxes; the
+PNG route keeps its own `scale` parameter.
 
-- **A canvas** exports with its pictures, the note or board a file node points
-  at, what a text node embeds with `![[…]]`, and the highlights of comment
-  threads about a passage. A file node pointing at another board draws its
-  miniature whatever its size on screen, as `wb_scene_render` does with
-  `embedReferences`. Math
-  blocks and Mermaid diagrams are drawn as the editor draws them, in a text
-  node and in the note a file node or an embed shows; `wb_scene_render` draws
-  the same canvas with them as source.
-- **A markdown note** exports as its laid-out body, at the 720-pixel page
-  width `wb_scene_render` uses, with its math blocks, Mermaid diagrams,
-  pictures and embeds drawn as the preview draws them — including a math
-  block or a diagram inside a quote, a list item or an embedded note. `wb_scene_render` draws
-  the same note with math and diagrams as source.
+The export draws what the editor shows, including what the canvas points at:
+its pictures, the note or board a file node points at, and what a text node
+embeds with `![[…]]`. The comment layer — pins, cards, region outlines and the
+highlights of threads about a passage — is left out of Export as PNG / SVG and
+drawn by Export as PNG (with comments) / SVG (with comments). A file node
+pointing at another board draws its miniature whatever its size on screen, as
+`wb_scene_render` does with `embedReferences`. Math blocks and Mermaid diagrams
+are drawn as the editor draws them, in a text node and in the note a file node
+or an embed shows; `wb_scene_render` draws the same canvas with them as source.
 
 Stored pictures are written into the file as PNG `data:` URIs, so a saved SVG
 shows them anywhere it is opened. They are re-encoded from the pixels the
@@ -753,8 +883,30 @@ than linked.
 The PNG a browser export produces carries the editor's own font inside the
 image data it rasterises from, so it draws the text the editor showed rather
 than whatever font the operating system offers. A saved `.svg` names the family
-instead of carrying it — a viewer with Roboto renders it identically, and one
-without it gets a smaller file.
+instead of carrying it, as `Roboto, system-ui, sans-serif` — a viewer with Roboto
+renders it identically, and one without it falls back to its system sans-serif face
+(rather than a serif one) and gets a smaller file.
+
+**Save as Markdown (.md)** (More actions → Export…, on a markdown note) downloads
+the note as OKF Markdown: its frontmatter — `type`, tags, facets — and its body.
+The document's name is written as the frontmatter `title`, a projection of the
+workspace's display name, so a document with no name writes none. **Save as JSON Canvas
+(.canvas)** (on a canvas) downloads the extended-mode JSON Canvas document. Both are the
+document's own source rather than a picture. An image on a canvas is saved as an
+`asset:` reference to the workspace's file, not as its pixels, so the notice says
+"images are referenced, not embedded" when the canvas has one; the picture exports above
+are the ones that carry the pixels.
+
+Every export is offered under the document's name, in whatever script it is
+written — a note called 概要 saves as `概要.md`. Only characters a filesystem
+refuses (`/ \ : * ? " < > |`, control characters and bidirectional marks) are
+replaced with `-`, the ends are trimmed, and trailing dots are dropped. A
+document with no name, or one whose name leaves nothing else, is offered under
+the last part of its path (`gaiyo.md` for `notes/gaiyo`).
+
+**Import** reads the same two sources back: `.md`/`.markdown` through the OKF parser
+(frontmatter optional) and `.canvas`/`.json` through the JSON Canvas parser, creating one
+document per file; see [Export and import a document](../how-to-guides/export-and-import-a-document.md#bring-a-file-in).
 
 **Copy as JSON Canvas** (same menu) puts the extended-mode JSON Canvas
 document on the clipboard as plain text — the quickest way to hand the exact
@@ -766,8 +918,7 @@ the `whiteboard` keyword — the same pattern
 draw.io uses. A shared PNG therefore carries its exact node coordinates and edges, not just
 pixels; any PNG chunk reader can recover the document, and image viewers ignore
 the chunk. Unlike draw.io, the app does not open such a PNG back as an
-editable canvas: a PNG dropped into the editor is inserted as an image. A
-markdown note has no JSON Canvas form, so its PNG is the picture alone.
+editable canvas: a PNG dropped into the editor is inserted as an image.
 
 There is currently no raster (PNG) export tool and no tool that returns image
 bytes as MCP `ImageContent` — `wb_scene_render` is the closest equivalent for

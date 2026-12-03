@@ -2,7 +2,7 @@ import { SINGLE_PERSON_NAMESPACE } from '@kamiazya/whiteboard-model'
 import { resolveWorkspaceHandleBy } from '@kamiazya/whiteboard-ports'
 import type { Context, HonoRequest } from 'hono'
 import { workspaceRegistry } from './store/document-store.js'
-import { validateWorkspaceId, validationErrorBody } from './validators.js'
+import { validateWorkspaceHandle, validationErrorBody } from './validators.js'
 
 /**
  * The namespace of a caller who has none of their own: a server-mode grant
@@ -71,9 +71,9 @@ export async function resolveWorkspaceHandleToId(
  * swap of the raw request, as `callerNamespaces` above), so a handle is
  * resolved once no matter how many composed routers and helpers read it.
  * The daemon has no single middleware to hang this on: its handlers reach
- * module-level store state rather than one injected `deps`, and two of the
- * three address families are hand-parsed out of a wildcard path rather than
- * bound as a route param. Resolving twice would be worse than untidy — the
+ * module-level store state rather than one injected `deps`, and the
+ * workspace record's own routes read the handle apart from the document
+ * routes' address resolution. Resolving twice would be worse than untidy — the
  * second answer keys write locks, doc caches and connection registries, and
  * two independent resolutions of the same handle are two chances to disagree.
  */
@@ -102,13 +102,12 @@ export async function workspaceIdFromHandle(c: Context, handle: string): Promise
  * other checks — calls this half alone; every other route calls
  * `parseWorkspaceHandle`.
  *
- * The body is `{ error, message }`, the family every route here speaks except
- * the page-facing `workspace-document` surface (Problem Details) and
- * replica-key's typed `MembershipRefusal`; those validate for themselves.
+ * The body is `{ error, message }`, the family every route here speaks;
+ * replica-key's typed `MembershipRefusal` validates for itself.
  */
 export function refuseMalformedHandle(c: Context, handle: string): Response | null {
   try {
-    validateWorkspaceId(handle)
+    validateWorkspaceHandle(handle)
     return null
   } catch (err) {
     const body = validationErrorBody(err)

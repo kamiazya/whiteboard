@@ -1,6 +1,6 @@
 /**
  * A read-write editor for a `SpatialCanvas`, built on canvas-render's
- * `layoutSpatialCanvas` + `renderSceneToSvg` (the same scene builder
+ * `layoutSpatialCanvas` and the core's SVG of it (the same scene builder
  * canvas-viewer's read-only `CanvasViewer` uses — this is NOT a fourth
  * scene builder).
  *
@@ -76,16 +76,20 @@ import {
   forwardRef,
   type ReactNode,
   useCallback,
+  useId,
   useImperativeHandle,
   useMemo,
   useRef,
   useState,
 } from 'react'
+import { useLayoutCoreGeneration } from '../../hooks/use-layout-core-generation.js'
 import {
   useEditingFontFamily,
   useThemeFaceFor,
   useThemeFontsGeneration,
 } from '../../hooks/useThemeFonts.js'
+import { anchorResolverFor } from '../../lib/anchor-resolver.js'
+import { announceOnCanvas } from '../../lib/canvas-announcer.js'
 import type { ClipboardImageSeams } from '../../lib/clipboard-images.js'
 import type { ImageStoreResult } from '../../lib/document-file-contract.js'
 import type { EditorTool } from '../../lib/editor-tool.js'
@@ -96,11 +100,11 @@ import { hasCoarsePointer } from '../../lib/platform.js'
 import { trySetPointerCapture } from '../../lib/pointer-capture.js'
 import { openSceneLink } from '../../lib/scene-link.js'
 import { parseClipboardText } from '../../lib/spatial/clipboard-fragment.js'
-import type { EditorCommand } from '../../lib/spatial/commands.js'
+import type { EditorCommand, EditorLeafCommand } from '../../lib/spatial/commands.js'
 import { applyCommand } from '../../lib/spatial/commands.js'
 import type { SpatialEditorHandle } from '../../lib/spatial/editor-handle.js'
 import { defaultCreateId } from '../../lib/spatial/element-id.js'
-import { findFreeSpot, indexNodeBoxes } from '../../lib/spatial/geometry.js'
+import { frameForNewNote } from '../../lib/spatial/frame-interior.js'
 import { requiredTextNodeHeight } from '../../lib/spatial/scene-render.js'
 import { keyedWithoutPrefix } from '../../lib/spatial/scene-render-core.js'
 import type { PreviousStroke } from '../../lib/spatial/stroke-group.js'
@@ -119,14 +123,18 @@ import {
 import { editThreadMessageCommand } from '../../lib/spatial-thread-write.js'
 import type { ResolvedTheme } from '../../lib/theme.js'
 import { type BoxMove, boxMoveCommand } from './align.js'
+import { activeDescendantId, CanvasA11yTree } from './CanvasA11yTree.js'
 import { CanvasContextMenu } from './CanvasContextMenu.js'
-import { CanvasEmptyHint } from './CanvasEmptyHint.js'
+import { CanvasEmptyHint, canvasIsEmpty, emptyHintRef } from './CanvasEmptyHint.js'
 import { CanvasNotice } from './CanvasNotice.js'
+import { CanvasRefusalNotice, drawnKeyed, drawnScene } from './CanvasRefusalNotice.js'
 import { CommentDragLayer } from './CommentDragLayer.js'
 import { CommentRevealPulse } from './CommentRevealPulse.js'
 import { CommentThreadCard } from './CommentThreadCard.js'
+import { ConnectToolHint } from './ConnectToolHint.js'
 import { commentComposeStyle } from './comment-compose-overlay.js'
 import { DragPreviewLayer } from './DragPreviewLayer.js'
+import { DrawOptions, penInk } from './DrawOptions.js'
 import { isInFlightGesture } from './drag-preview.js'
 import type { EditorGesture } from './editor-gesture.js'
 import { isEditorOverlayTarget } from './editor-overlay.js'
@@ -136,6 +144,8 @@ import { gestureTrace } from './gesture-trace.js'
 import { NEW_NODE_HEIGHT, NEW_NODE_WIDTH, reduceGesture } from './gestures.js'
 import { ImageIntake, openImagePicker, useImagePicker } from './ImageIntake.js'
 import { InPlaceEditors } from './in-place-editors.js'
+import { canvasRootLabel, selectionCommentCompose, selectionMenuTarget } from './keyboard-menu.js'
+import { LayoutStatus } from './LayoutStatus.js'
 import { LegendOverlay } from './LegendOverlay.js'
 import { MinimapOverlay } from './MinimapOverlay.js'
 import {
@@ -144,6 +154,8 @@ import {
   type NavigationResult,
   reduceNavigation,
 } from './navigation.js'
+import { selectionSubject } from './node-a11y-name.js'
+import { noteInFrame, prependToCreation } from './node-factories.js'
 import { NodeTargetDialogs } from './node-target-dialogs.js'
 import { PendingCutChip } from './PendingCutChip.js'
 import { ProposalCard } from './ProposalCard.js'
@@ -153,14 +165,16 @@ import { SelectionHandles } from './selection-handles.js'
 import { SelectionInspector } from './selection-inspector.js'
 import { isTextEntryEvent } from './shortcuts.js'
 import { type DraggableCreation, draggedCreation, ToolPalette } from './ToolPalette.js'
-import { useCanvasReferences } from './use-canvas-references.js'
+import { toolAnnouncement } from './tool-announcement.js'
+import { useRemoveAbandonedNote } from './use-abandoned-note.js'
+import { useCanvasFocusReturn } from './use-canvas-focus-return.js'
 import { useCanvasReplacement } from './use-canvas-replacement.js'
 import { useClipboardActions } from './use-clipboard-actions.js'
 import { useCommentReveal } from './use-comment-reveal.js'
 import { useCommentState } from './use-comment-state.js'
 import { useDragLayers } from './use-drag-layers.js'
 import { useEditSessionState } from './use-edit-session-state.js'
-import { useEditorKeyboard } from './use-editor-keyboard.js'
+import { STEP_ZOOM_FACTOR, useEditorKeyboard } from './use-editor-keyboard.js'
 import { MINIMAP_MIN_ROOT_WIDTH_PX, useEditorMeasurements } from './use-editor-measurements.js'
 import { useEditorPointer } from './use-editor-pointer.js'
 import { useFileSeamScene } from './use-file-seam-scene.js'
@@ -168,9 +182,11 @@ import { useImageIntake } from './use-image-intake.js'
 import { useInteractionState } from './use-interaction-state.js'
 import { useKeyboardAvoidance } from './use-keyboard-avoidance.js'
 import { useLockBadgeIds, useLockPolicy } from './use-lock-policy.js'
+import { useLockedPress } from './use-locked-press.js'
 import { useNativeCanvasListeners } from './use-native-canvas-listeners.js'
 import { useNodeBoxes } from './use-node-boxes.js'
 import { useNodeCreation } from './use-node-creation.js'
+import { usePen } from './use-pen.js'
 import { useSceneProjection } from './use-scene-projection.js'
 import { useShortcutHelp } from './use-shortcut-help.js'
 import { useToolState } from './use-tool-state.js'
@@ -220,24 +236,15 @@ export interface SpatialEditorProps {
   /** Tags in use anywhere in the workspace, offered by every tag row beside the board's own. */
   readonly tagSuggestions?: readonly string[]
   /**
-   * The tool active on mount. Pages resolve it from the canvas's own shape
-   * and the tab's last choice (`resolveInitialTool`): an empty canvas opens
-   * ready to place, one with content opens in navigation mode so a plain
-   * drag pans instead of moving someone's work. Defaults to 'hand' for
-   * callers that express no preference; tests exercising editing flows pass
-   * 'select' explicitly.
+   * The tool active on mount. A canvas opens in Select; pages pass the
+   * tab's last resting tool for the document instead when there is one
+   * (`resolveInitialTool`).
    */
   readonly defaultTool?: EditorTool
-  /**
-   * The tool this canvas should open in, resolved by the page only once its
-   * document has loaded (the node count that decides it is not known at
-   * mount). Applied exactly once, and never over a choice the user already
-   * made with the palette — an opening preference must not reach in and
-   * change the mode someone is working in.
-   */
-  readonly initialTool?: EditorTool
   /** Reports a tool the user picked with the palette, so the host can remember it. */
   readonly onToolChosen?: (tool: EditorTool) => void
+  /** Names the document for viewport memory: pan and zoom are restored per key within a session. */
+  readonly viewportKey?: string
   /**
    * Node ids the user has locked. Lock is HOST state — it lives in the
    * Loro doc's sidecar map, not in the canvas value — so it arrives as a
@@ -411,9 +418,9 @@ export const SpatialEditor = forwardRef<SpatialEditorHandle, SpatialEditorProps>
       className,
       testId = DEFAULT_TEST_ID,
       theme,
-      defaultTool = 'hand',
-      initialTool,
+      defaultTool = 'select',
       onToolChosen,
+      viewportKey,
       lockedNodeIds,
       lockedEdgeIds,
       agentTouchedNodeIds,
@@ -464,17 +471,20 @@ export const SpatialEditor = forwardRef<SpatialEditorHandle, SpatialEditorProps>
       longPressRef,
       clearLongPress,
     } = useInteractionState({ canvas })
+    const abandoned = { gestureState, gestureStateRef, canvas, canvasRef, onChange }
+    useRemoveAbandonedNote({ ...abandoned, documentKey: viewportKey })
     const selectedId = selectionState.primaryId
     const {
       tool,
       setTool,
-      toolChosenByUserRef,
       contextMenu,
       setContextMenu,
       longPressPulse,
       setLongPressPulse,
       openContextMenuAtRef,
-    } = useToolState({ defaultTool, initialTool })
+    } = useToolState(defaultTool)
+    const emptyHintId = useId()
+    const a11yIdPrefix = useId()
     /**
      * Additional selected node ids beyond the reducer's single primary
      * selection. Multi-select lives at the component layer on purpose: the
@@ -492,28 +502,25 @@ export const SpatialEditor = forwardRef<SpatialEditorHandle, SpatialEditorProps>
     // The pan/zoom viewport and its frame/zoom verbs — see
     // use-viewport-controls.ts. Wheel/hand/pinch navigation stays with the
     // pointer wiring below and drives the same setViewport.
-    const { viewport, setViewport, stepZoom, frameContent, frameSelection } = useViewportControls({
-      rootRef,
-      boxes,
-      selection,
-      extraIds,
-      viewportCenterScreen,
-      containerSizeOf,
-    })
-    // What THIS canvas can read of the host's wider wire, by identity.
-    const {
-      wire: canvasWire,
-      seams,
-      revision: referencesRevision,
-    } = useCanvasReferences(canvas, references)
-    // The file-reference seam — the LOD gate, label/missing resolution and
-    // the content cache — built once in useFileSeamScene and spread into
+    const { viewport, setViewport, stepZoom, frameContent, frameSelection, insetsOf } =
+      useViewportControls({
+        rootRef,
+        boxes,
+        selection,
+        extraIds,
+        viewportCenterScreen,
+        containerSizeOf,
+        memoryKey: viewportKey,
+      })
+    // The file-reference seam — what THIS canvas can read of the host's
+    // wider wire with its labels and dangling marks layered on, the LOD gate
+    // and the content cache — built once in useFileSeamScene and spread into
     // every scene-building call below (committed scene, drag ghost,
     // drag-static backdrop, resize preview).
     const { fileSeamOptions, wire: seamWire } = useFileSeamScene({
       canvas,
       zoom: viewport.zoom,
-      references: seams,
+      references,
       fileRefOptions,
       missingFileRef,
       resolvedMeasure,
@@ -542,6 +549,7 @@ export const SpatialEditor = forwardRef<SpatialEditorHandle, SpatialEditorProps>
     const {
       showResolvedComments,
       setShowResolvedComments,
+      showResolvedSource,
       selectedEdgeId,
       setSelectedEdgeId,
       selectedInkIds,
@@ -559,11 +567,20 @@ export const SpatialEditor = forwardRef<SpatialEditorHandle, SpatialEditorProps>
       setDocumentPicker,
       facetPanelOpen,
       setFacetPanelOpen,
-    } = useEditSessionState({ canvas, selectedId })
+      selectionSource,
+    } = useEditSessionState({ canvas, selectedId, extraIds })
+    useCanvasFocusReturn(rootRef, gestureState, linkDialog, canvasPicker)
     const fontsGeneration = useThemeFontsGeneration()
+    const coreGeneration = useLayoutCoreGeneration()
     useThemeFaceFor(canvas)
     const editingFontFamily = useEditingFontFamily(canvas)
-    const { bounds, scene, anchors, sceneCurrent } = useWorkerScene(
+    const {
+      bounds,
+      scene: laidOut,
+      keyed: laidOutKeyed,
+      anchors,
+      sceneCurrent,
+    } = useWorkerScene(
       canvas,
       {
         measure: resolvedMeasure,
@@ -575,27 +592,24 @@ export const SpatialEditor = forwardRef<SpatialEditorHandle, SpatialEditorProps>
         proposals,
         tagLibrary,
         fontsGeneration,
+        coreGeneration,
       },
       fileSeamOptions,
-      {
-        ...seamWire,
-        fileRefLabels: fileRefOptions,
-        references: canvasWire,
-        referencesRevision,
-      },
+      seamWire,
     )
+    // A refused layout is said in screen space (`CanvasRefusalNotice`), clear of the chrome.
+    const scene = drawnScene(laidOut)
+    const keyed = drawnKeyed(laidOut, laidOutKeyed)
     const {
-      keyed,
       palette,
       edgePaths,
       commentChromeBoxes,
       proposalChromeBoxes,
       selectionMembers,
       selectionBox,
-      minimapNodes,
+      minimap,
     } = useSceneProjection({
       scene,
-      bounds,
       boxes,
       canvas,
       theme,
@@ -610,6 +624,7 @@ export const SpatialEditor = forwardRef<SpatialEditorHandle, SpatialEditorProps>
      * setState from the release that wrote it.
      */
     const lastStrokeRef = useRef<PreviousStroke | null>(null)
+    const [pen, setPen] = usePen()
     /**
      * How near a press has to land to count as on a drawn path, in CANVAS
      * units: the budget is a screen distance, so zooming out widens it in
@@ -633,6 +648,8 @@ export const SpatialEditor = forwardRef<SpatialEditorHandle, SpatialEditorProps>
       setViewport,
       rootRef,
       containerSizeOf,
+      showResolved: () => setShowResolvedComments(true),
+      insetsOf,
     })
     // Named for the TYPE it holds rather than for the state that keys it:
     // `selectedEdgeId` may name a relation or a stroke, because the scene
@@ -655,7 +672,8 @@ export const SpatialEditor = forwardRef<SpatialEditorHandle, SpatialEditorProps>
       pressedCommentRef,
       commentDrag,
       setCommentDrag,
-    } = useCommentState({ canvasRef, commentChromeBoxes })
+      comments,
+    } = useCommentState({ canvasRef, canvas, threads, commentChromeBoxes })
     /**
      * The proposal opened in place — at most one, for the reason a
      * conversation is: a card is where ONE thing is decided.
@@ -736,6 +754,7 @@ export const SpatialEditor = forwardRef<SpatialEditorHandle, SpatialEditorProps>
      * included. A locked object has to stay right-clickable or Unlock would
      * be unreachable — only the selection side effect is skipped for it.
      */
+    const lockedPress = useLockedPress(pickInputs)
     const menuPickInputs = { ...pickInputs, isNodeLocked: () => false, isEdgeLocked: () => false }
 
     // The drag/resize/connect render layers (ghost, backdrop, live edges,
@@ -746,6 +765,7 @@ export const SpatialEditor = forwardRef<SpatialEditorHandle, SpatialEditorProps>
       useDragLayers({
         gestureState,
         canvas,
+        threads,
         extraIds,
         isLocked,
         lockEnabled,
@@ -768,10 +788,11 @@ export const SpatialEditor = forwardRef<SpatialEditorHandle, SpatialEditorProps>
     useImperativeHandle(
       forwardedRef,
       () => ({
+        selection: selectionSource,
+        showResolved: showResolvedSource,
+        setShowResolved: setShowResolvedComments,
         setViewport,
-        fitToContent(nodeIds) {
-          frameContent(nodeIds === undefined ? undefined : new Set(nodeIds))
-        },
+        fitToContent: (nodeIds) => frameContent(nodeIds && new Set(nodeIds)),
         openProposal(proposalId) {
           const at = viewportRevealingProposal(proposalChromeBoxes, proposalId)
           if (at === null) return false
@@ -1129,9 +1150,12 @@ export const SpatialEditor = forwardRef<SpatialEditorHandle, SpatialEditorProps>
     useNativeCanvasListeners(rootRef, handleWheel, longPressRef, activePointerIdRef)
 
     /** Creates a text node centered on `point` (canvas space) and opens it for typing. */
-    const createNodeAt = (point: Point) => {
+    const createNodeAt = (point: Point, before: readonly EditorLeafCommand[] = []) => {
       applyResult(
-        reduceGesture(gestureState, canvas, { type: 'dblclick-empty', point }, { createId }),
+        prependToCreation(
+          reduceGesture(gestureState, canvas, { type: 'dblclick-empty', point }, { createId }),
+          before,
+        ),
       )
       // Creation selects the new node EXCLUSIVELY. The double-press path
       // collapsed the extras at its empty press already; the palette path
@@ -1142,7 +1166,7 @@ export const SpatialEditor = forwardRef<SpatialEditorHandle, SpatialEditorProps>
 
     const changeTool = (next: EditorTool) => {
       setTool(next)
-      toolChosenByUserRef.current = true
+      announceOnCanvas(toolAnnouncement(next, canvas.nodes.length > 0, hasCoarsePointer()))
       onToolChosen?.(next)
       // A context menu belongs to the mode it opened in; it must not
       // outlive a switch (especially into view-only hand mode).
@@ -1167,7 +1191,7 @@ export const SpatialEditor = forwardRef<SpatialEditorHandle, SpatialEditorProps>
     // The keyboard surface — shortcut dispatch plus the three keydown
     // handlers the JSX wires (canvas root, focused resize handle, connect
     // handle). See use-editor-keyboard.ts; shortcuts.ts stays the catalog.
-    const { handleKeyDown, handleResizeHandleKeyDown, handleConnectKeyDown } = useEditorKeyboard({
+    const keyboard = useEditorKeyboard({
       tool,
       canvas,
       canvasRef,
@@ -1176,6 +1200,7 @@ export const SpatialEditor = forwardRef<SpatialEditorHandle, SpatialEditorProps>
       selectedNode,
       extraIds,
       setSelectedEdgeId,
+      setEdgeLabelEditId,
       selectedInkIds,
       setSelectedInkIds,
       pendingCut,
@@ -1197,7 +1222,35 @@ export const SpatialEditor = forwardRef<SpatialEditorHandle, SpatialEditorProps>
       frameSelection,
       changeTool,
       createNodeAtViewportCenter: () => createNodeAtViewportCenter(),
+      setGroupLabelEditId,
+      menuOpen: contextMenu !== null,
+      openSelectionMenu: () =>
+        setContextMenu(
+          selectionMenuTarget({
+            nodeSelection:
+              selection !== undefined && selectionBox !== undefined
+                ? { id: selection.id, box: selectionBox }
+                : undefined,
+            selectedInkIds,
+            edgePathOf,
+            viewport,
+            viewCenterScreen: viewportCenterScreen(),
+            variant: rootSize.width < MINIMAP_MIN_ROOT_WIDTH_PX ? 'sheet' : 'grid',
+          }),
+        ),
+      commentOnSelection: () => {
+        const compose = selectionCommentCompose({
+          canvas,
+          nodeIds: selection === undefined ? [] : [selection.id, ...extraIds],
+          selectedInkIds,
+          edgePathOf,
+        })
+        if (compose === undefined) return false
+        setCommentCompose(compose)
+        return true
+      },
     })
+    const { handleKeyDown, handleResizeHandleKeyDown, handleConnectKeyDown } = keyboard
     const shortcutHelp = useShortcutHelp(tool, handleKeyDown)
 
     /** Places one of the directly-creatable kinds at a canvas-space point. */
@@ -1210,30 +1263,27 @@ export const SpatialEditor = forwardRef<SpatialEditorHandle, SpatialEditorProps>
      * The button path (unlike double-click, whose point comes straight from
      * the pointer) always resolves to the same viewport-center point, so
      * without a placement rule every click here would stack an identical,
-     * unreachable rect on the last one. `findFreeSpot` cascades off the
-     * CURRENT node boxes (read from `canvasRef.current`, not the possibly-
-     * stale `canvas` prop) so two rapid clicks still see each other's result.
+     * unreachable rect on the last one. `placeNote` reads the CURRENT node
+     * boxes (`canvasRef.current`, not the possibly-stale `canvas` prop) so
+     * two rapid clicks still see each other's result.
      */
     const createNodeAtViewportCenter = () => {
-      const preferred = screenToCanvas(viewportCenterScreen(), viewport)
-      const occupied = indexNodeBoxes(canvasRef.current).map((b) => b.box)
-      const point = findFreeSpot(
-        preferred,
-        { width: NEW_NODE_WIDTH, height: NEW_NODE_HEIGHT },
-        occupied,
-        visibleCanvasRect(),
-      )
-      createNodeAt(point)
+      const size = { width: NEW_NODE_WIDTH, height: NEW_NODE_HEIGHT }
+      // With a frame, or a node in one, selected the note is asked for IN it.
+      const frame = frameForNewNote(selectedNode, canvasRef.current.nodes)
+      const inFrame =
+        frame === undefined ? undefined : noteInFrame(frame, canvasRef.current.nodes, size)
+      const point = inFrame?.center ?? placeNote(screenToCanvas(viewportCenterScreen(), viewport))
+      createNodeAt(point, inFrame?.before)
       panToShow({
         x: Math.round(point.x - NEW_NODE_WIDTH / 2),
         y: Math.round(point.y - NEW_NODE_HEIGHT / 2),
-        width: NEW_NODE_WIDTH,
-        height: NEW_NODE_HEIGHT,
+        ...size,
       })
     }
 
     const {
-      visibleCanvasRect,
+      placeNote,
       panToShow,
       createLinkAtViewportCenter,
       createFileRefAtViewportCenter,
@@ -1250,6 +1300,7 @@ export const SpatialEditor = forwardRef<SpatialEditorHandle, SpatialEditorProps>
       applyResult,
       collapseExtras: () => applySelection({ type: 'collapse-extras' }),
       containerSizeOf,
+      openGroupLabel: setGroupLabelEditId,
     })
     const { imageNotice, dismissImageNotice, storeImageFile, addImageFile } = useImageIntake({
       onAddImage,
@@ -1329,7 +1380,9 @@ export const SpatialEditor = forwardRef<SpatialEditorHandle, SpatialEditorProps>
       hitTestProposal,
       isOverlayEvent,
       lastStrokeRef,
+      pen,
       menuPickInputs,
+      lockedPress,
       openProposalId,
       pickInputs,
       pressedProposalRef,
@@ -1384,6 +1437,7 @@ export const SpatialEditor = forwardRef<SpatialEditorHandle, SpatialEditorProps>
           gesture={gesture}
           target={{ id: selection.id, box: selectionBox }}
           members={isMultiSelection ? selectionMembers : undefined}
+          subject={selectionSubject(selectedNode, extraIds.size)}
           onHandleKeyDown={handleResizeHandleKeyDown}
           onConnectKeyDown={handleConnectKeyDown}
           // Only a single text node has a body to open, and only when the
@@ -1470,6 +1524,7 @@ export const SpatialEditor = forwardRef<SpatialEditorHandle, SpatialEditorProps>
           boxes={boxes}
           selectableBoxes={selectableBoxes}
           createId={createId}
+          menu={{ open: setContextMenu, root: rootSize }}
         />
         {inPlaceEditors}
       </>
@@ -1514,6 +1569,7 @@ export const SpatialEditor = forwardRef<SpatialEditorHandle, SpatialEditorProps>
             setContextMenu={setContextMenu}
             canvas={canvas}
             canvasRef={canvasRef}
+            comments={comments}
             theme={theme}
             gestureState={gestureState}
             isEdgeLocked={isEdgeLocked}
@@ -1561,18 +1617,28 @@ export const SpatialEditor = forwardRef<SpatialEditorHandle, SpatialEditorProps>
             onCancel={() => setPendingCut(null)}
           />
         )}
-        {canvas.nodes.length === 0 && <CanvasEmptyHint coarse={hasCoarsePointer()} />}
+        {canvasIsEmpty(canvas) && <CanvasEmptyHint coarse={hasCoarsePointer()} id={emptyHintId} />}
+        <CanvasRefusalNotice refusal={laidOut.refusal} />
+        <LayoutStatus current={sceneCurrent} />
+        {tool === 'connect' && canvas.nodes.length > 0 && (
+          <ConnectToolHint coarse={hasCoarsePointer()} armed={gestureState.kind === 'connecting'} />
+        )}
+        {tool === 'draw' && <DrawOptions pen={pen} palette={palette} onChange={setPen} />}
         <ToolPalette
+          onReturnFocus={() => rootRef.current?.focus({ preventScroll: true })}
           // The dock does NOT change with the mode. Navigation belongs to the
           // viewport, not to whichever tool is armed, so nothing is exchanged
           // for entering hand mode — the host's history cluster stays put and
           // the one view control (zoom to fit) is always in the same place.
           leading={paletteLeading}
           onZoomToFit={frameContent}
+          onZoomStep={(direction) =>
+            stepZoom(direction === 'in' ? STEP_ZOOM_FACTOR : 1 / STEP_ZOOM_FACTOR)
+          }
           shortcutHelp={shortcutHelp.palette}
           onCreateNode={createNodeAtViewportCenter}
           onCreateLink={() => setLinkDialog({ mode: 'create' })}
-          onCreateGroup={createGroupAtViewportCenter}
+          onCreateGroup={() => createGroupAtViewportCenter()}
           onCreateDocumentRef={
             fileRefOptions === undefined ? undefined : () => setDocumentPicker({ mode: 'create' })
           }
@@ -1583,6 +1649,11 @@ export const SpatialEditor = forwardRef<SpatialEditorHandle, SpatialEditorProps>
           }
           tool={tool}
           onToolChange={changeTool}
+        />
+        <CanvasNotice
+          testId="locked-notice"
+          notice={lockedPress.notice}
+          onDismiss={lockedPress.dismiss}
         />
         <CanvasNotice
           testId="clipboard-notice"
@@ -1637,9 +1708,10 @@ export const SpatialEditor = forwardRef<SpatialEditorHandle, SpatialEditorProps>
       scene (ADR-0040 decision 6). Screen space like the minimap; the keyed
       projection omits its SVG twin, so the corner is drawn once. */}
         {scene?.legend !== undefined && <LegendOverlay legend={scene.legend} />}
-        {boxes.length > 0 && rootSize.width >= MINIMAP_MIN_ROOT_WIDTH_PX && (
+        {(boxes.length > 0 || minimap.strokes.length > 0) && (
           <MinimapOverlay
-            boxes={minimapNodes}
+            collapsible={rootSize.width < MINIMAP_MIN_ROOT_WIDTH_PX}
+            {...minimap}
             viewportRect={{
               x: viewport.x,
               y: viewport.y,
@@ -1761,7 +1833,7 @@ export const SpatialEditor = forwardRef<SpatialEditorHandle, SpatialEditorProps>
           tool={tool}
           marquee={marquee}
           snapGuides={snapGuides}
-          inkStroke={palette.edgeStroke}
+          inkStroke={penInk(pen, palette, theme)}
           boxes={boxes}
           cutIds={pendingCut?.snapshot}
           members={isMultiSelection ? selectionMembers : undefined}
@@ -1806,10 +1878,14 @@ export const SpatialEditor = forwardRef<SpatialEditorHandle, SpatialEditorProps>
           // the same documented tradeoff drawing/whiteboard editors commonly
           // make. A dedicated a11y parallel-DOM projection is future work.
           role="application"
-          aria-label="Spatial canvas editor"
-          // Click-focusable (not tab-reachable): edge selection focuses this
-          // root programmatically so real keyboard events reach onKeyDown.
-          tabIndex={-1}
+          aria-label={canvasRootLabel(canvas, selectedId, selectedEdgeId, keyboard.tabLeavesCanvas)}
+          aria-describedby={emptyHintRef(canvas, emptyHintId)}
+          aria-activedescendant={activeDescendantId(a11yIdPrefix, selectedId, selectedEdgeId)}
+          // A Tab stop: the keyboard's way in to the canvas, where Tab then
+          // walks the nodes (see use-editor-keyboard.ts). Edge selection also
+          // focuses it programmatically so key events reach onKeyDown.
+          // biome-ignore lint/a11y/noNoninteractiveTabindex: role="application" is the interactive surface, and the keyboard reaches the nodes only through it.
+          tabIndex={0}
           style={{
             position: 'relative',
             flex: '1 1 auto',
@@ -1817,6 +1893,13 @@ export const SpatialEditor = forwardRef<SpatialEditorHandle, SpatialEditorProps>
             // a theme carries one per mode, and the bundled palette's is the
             // page background, so an unthemed canvas looks exactly as before.
             backgroundColor: palette.surface,
+            // Layout measures text with `geometricPrecision` and no kerning
+            // (canvas-viewer's measure-text); Chromium's default rendering
+            // hints each glyph advance to a whole pixel, so a label measured
+            // at 'Events DB' painted as 'Event s DB' while the export, painted
+            // from design advances, read right. Inherited, so the live-node
+            // and drag layers get it too. The thumbnails carry the same rule.
+            textRendering: 'geometricPrecision',
             // Without these a flex item refuses to shrink below its content,
             // and the gutter would come out of the page instead of the canvas.
             minWidth: 0,
@@ -1924,6 +2007,15 @@ export const SpatialEditor = forwardRef<SpatialEditorHandle, SpatialEditorProps>
           onLostPointerCapture={handleLostPointerCapture}
           onKeyDown={shortcutHelp.onKeyDown}
         >
+          <CanvasA11yTree
+            canvas={canvas}
+            idPrefix={a11yIdPrefix}
+            primaryId={selectedId}
+            extraIds={extraIds}
+            selectedEdgeId={selectedEdgeId}
+            externalVersion={externalVersion}
+            erasing={tool === 'erase'}
+          />
           {revealPulse === null ? null : (
             <CommentRevealPulse
               pulse={revealPulse}
@@ -1961,6 +2053,7 @@ export const SpatialEditor = forwardRef<SpatialEditorHandle, SpatialEditorProps>
                 // handler closes over the new id.
                 key={thread.id}
                 thread={thread}
+                orphaned={anchorResolverFor({ kind: 'spatial', canvas })?.(thread) === 'orphaned'}
                 box={(() => {
                   const at = canvasToScreen({ x: bubble.bbox.x, y: bubble.bbox.y }, viewport)
                   return { x: at.x, y: at.y, width: bubble.bbox.w * viewport.zoom, height: 0 }
@@ -1987,7 +2080,13 @@ export const SpatialEditor = forwardRef<SpatialEditorHandle, SpatialEditorProps>
                 onResolve={(resolved) =>
                   applyResult({
                     state: { kind: 'idle' },
-                    commands: [{ kind: 'set-comment-resolved', id: thread.id, resolved } as const],
+                    commands: [
+                      {
+                        kind: 'set-thread-status',
+                        threadId: thread.id,
+                        status: resolved ? 'resolved' : 'open',
+                      } as const,
+                    ],
                   })
                 }
                 onEditMessage={(messageId, body) => {

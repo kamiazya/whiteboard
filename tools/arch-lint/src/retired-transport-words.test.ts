@@ -64,7 +64,7 @@ const SUBJECT_IS_THE_ABSENCE: Readonly<Record<string, string>> = {
     '"reconnects by pinging the daemon through the extension, with no pairing grant to renew"',
   'docs/contributing/testing.md#pairing':
     'says what the read-plane smoke used to check and that ADR-0050 retired it',
-  'docs/how-to/self-host-with-docker.md#loopback daemon':
+  'docs/how-to-guides/self-host-with-docker.md#loopback daemon':
     'server mode, not the daemon: the provided Compose file publishes the container port on the host loopback only',
 }
 

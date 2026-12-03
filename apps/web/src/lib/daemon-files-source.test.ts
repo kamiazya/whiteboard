@@ -72,7 +72,7 @@ describe('createDaemonFilesSource setDocumentName', () => {
     const source = createDaemonFilesSource(nameFetchStub(calls), BASE, 'ws')
     await source.setDocumentName({ documentId: 'id1', path: 'plans/roadmap' }, 'Roadmap')
     expect(calls).toHaveLength(1)
-    expect(calls[0]?.url).toContain('roadmap')
+    expect(calls[0]?.url).toBe(`${BASE}/api/workspaces/ws/documents/id1/name`)
     expect(calls[0]?.body).toEqual({ name: 'Roadmap' })
   })
 
@@ -573,7 +573,11 @@ describe('createDaemonFilesSource list and trash reads', () => {
   const writeAnswer = (url: string) =>
     url.endsWith('/restore')
       ? jsonResponse({ restored: { documentId: 'id-gone', path: 'old/plan' } })
-      : jsonResponse({ workspaceId: 'ws', documentId: '01ARZ3NDEKTSV4RRFFQ69G5FAV', path: 'fresh' })
+      : jsonResponse({
+          workspaceId: '01J9ZC8XK4PQRS7TVWXY0ABCDF',
+          documentId: '01ARZ3NDEKTSV4RRFFQ69G5FAV',
+          path: 'fresh',
+        })
 
   /** Counts each route this source reads, and answers them all plausibly. */
   function countingFetch() {
@@ -704,7 +708,7 @@ describe('createDaemonFilesSource stored pictures', () => {
     const blob = await createDaemonFilesSource(fetchLike, BASE, 'ws').loadImage?.(row, 'asset:f1')
 
     expect(String(fetchLike.mock.calls[0]?.[0])).toBe(
-      `${BASE}/api/w/ws/document/boards/mood/file/f1`,
+      `${BASE}/api/workspaces/ws/documents/d/files/f1`,
     )
     expect(blob?.type).toBe('image/png')
     expect(new Uint8Array((await blob?.arrayBuffer()) ?? new ArrayBuffer(0))).toEqual(
@@ -728,5 +732,53 @@ describe('createDaemonFilesSource stored pictures', () => {
       'ws',
     )
     await expect(source.loadImage?.(row, 'asset:f1')).rejects.toThrow('503')
+  })
+})
+
+describe('createDaemonFilesSource — importDocument', () => {
+  const created = {
+    workspaceId: '01J9ZC8XK4PQRS7TVWXY0ABCDF',
+    documentId: '01J9ZC8XK4PQRS7TVWXY0ABCDE',
+    path: 'trip',
+  }
+
+  it('creates a markdown document with the file as OKF text and its name', async () => {
+    const bodies: unknown[] = []
+    const fetchLike = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'POST') bodies.push(JSON.parse(init.body as string))
+      return jsonResponse(created, 201)
+    })
+    const source = createDaemonFilesSource(fetchLike, BASE, 'ws')
+
+    await source.importDocument?.('trip', {
+      kind: 'markdown',
+      body: '# Trip\n',
+      coreFacets: { type: 'plan' },
+      facets: {},
+      name: 'Trip plan',
+      pathBase: 'trip',
+    })
+
+    expect(bodies).toHaveLength(1)
+    expect(bodies[0]).toMatchObject({ path: 'trip', kind: 'markdown', name: 'Trip plan' })
+    const markdown = (bodies[0] as { markdown: string }).markdown
+    expect(markdown).toContain('type: plan')
+    expect(markdown).toContain('# Trip')
+    expect(markdown).not.toContain('title:')
+  })
+
+  it('says a canvas file cannot be imported into a daemon-kept workspace, and sends nothing', async () => {
+    const fetchLike = vi.fn(async () => jsonResponse(created, 201))
+    const source = createDaemonFilesSource(fetchLike, BASE, 'ws')
+
+    await expect(
+      source.importDocument?.('board', {
+        kind: 'spatial',
+        canvas: { nodes: [], edges: [] },
+        name: 'board',
+        pathBase: 'board',
+      }),
+    ).rejects.toThrow(/canvas/i)
+    expect(fetchLike).not.toHaveBeenCalled()
   })
 })

@@ -2,6 +2,7 @@
 // keeper: the browser's store and the daemon, which names on every content
 // write, take the same bytes, so a note typed into at `untitled` must come out
 // named the same way whichever of them keeps it.
+import { displayNameKey, isGeneratedDocumentPath, shownName } from '@kamiazya/whiteboard-model'
 import type { LoroDoc, LoroTreeNode } from 'loro-crdt'
 import { LoroText } from 'loro-crdt'
 import { MARKDOWN_BODY_KEY } from './containers.js'
@@ -13,26 +14,40 @@ import {
   writeWorkspaceDocumentContent,
 } from './workspace-tree.js'
 
-/**
- * Whether a path is one the new-document flow chose, rather than one a person
- * did — the shape apps/web's `newDocumentPathIn` produces, which a property
- * there holds this predicate to.
- *
- * The pair matters because "nobody has named this yet" is not something the
- * tree records: clearing a name in the rename dialog leaves the same absent
- * `name` a brand-new document has. A still-generated path is the closest
- * honest proxy — someone who cleared the name of a document they had also
- * placed somewhere has engaged with naming, and must not be overridden.
- */
-function isGeneratedDocumentPath(path: string): boolean {
-  const last = path.slice(path.lastIndexOf('/') + 1)
-  return /^untitled(?:-(?:[2-9]|[1-9]\d+))?$/.test(last)
-}
-
 const META_KEYS = Object.keys(workspaceNodeMetaSchema.shape)
 
+/** A document node's meta with its name left out, for a reader that takes the name as it stands. */
+const documentMetaSchema = workspaceNodeMetaSchema.omit({ name: true })
+
 /**
- * The name `node` should be given now, or `null` to leave it as it is.
+ * Whether `title` is what another DOCUMENT beside `node` shows — its name, or
+ * its segment when it has none — compared as the keepers' sibling rule
+ * compares (model's `displayNameKey`). Folders are judged apart, so a folder
+ * of the same name is no collision.
+ */
+function siblingDocumentShows(workspace: LoroDoc, node: LoroTreeNode, title: string): boolean {
+  const key = displayNameKey(title)
+  // A top-level document is one of the tree's roots and has no parent to ask.
+  const siblings = node.parent()?.children() ?? workspace.getTree(WORKSPACE_TREE_KEY).roots()
+  for (const sibling of siblings) {
+    if (sibling.id === node.id) continue
+    // The name is read loosely: a blank one a merge left behind is no reason
+    // to stop seeing the document, which shows its segment instead.
+    const meta = documentMetaSchema.safeParse(
+      Object.fromEntries(META_KEYS.map((field) => [field, sibling.data.get(field)])),
+    )
+    if (!meta.success) continue
+    const stored = sibling.data.get('name')
+    const name = typeof stored === 'string' ? stored : undefined
+    if (displayNameKey(shownName('document', { path: meta.data.segment, name })) === key)
+      return true
+  }
+  return false
+}
+
+/**
+ * The name `node` should be given now, `null` to leave it as it is, or
+ * `undefined` to take back a name this seeded.
  *
  * Someone who opens a note and types `# Weekly review` has said what it is
  * called. Without this the workspace keeps calling it `untitled`, in the
@@ -69,7 +84,7 @@ const META_KEYS = Object.keys(workspaceNodeMetaSchema.shape)
  * container on a tree node is an op, and a read that writes would make every
  * keeper's judgement a write of its own.
  */
-function nameToSeed(node: LoroTreeNode): string | null {
+function nameToSeed(workspace: LoroDoc, node: LoroTreeNode): string | null | undefined {
   const meta = workspaceNodeMetaSchema.safeParse(
     Object.fromEntries(META_KEYS.map((key) => [key, node.data.get(key)])),
   )
@@ -83,13 +98,20 @@ function nameToSeed(node: LoroTreeNode): string | null {
   if (title === undefined || title === name) return null
   // Absent: nobody has named it. A strict prefix of the title: we named it,
   // from a heading that has since grown.
-  return name === undefined || title.startsWith(name) ? title : null
+  const ours = name === undefined || title.startsWith(name)
+  if (!ours) return null
+  // A heading is not a name typed into a name field, so a duplicate the
+  // keeper can see is not written: the note stays unnamed, and a name this
+  // seeded from the heading's first words is taken back.
+  if (siblingDocumentShows(workspace, node, title)) return name === undefined ? null : undefined
+  return title
 }
 
 /** Seeds `node`'s name, uncommitted. */
-function seedNode(node: LoroTreeNode): void {
-  const name = nameToSeed(node)
-  if (name !== null) node.data.set('name', workspaceNodeMetaSchema.shape.name.parse(name))
+function seedNode(workspace: LoroDoc, node: LoroTreeNode): void {
+  const name = nameToSeed(workspace, node)
+  if (name === undefined) node.data.delete('name')
+  else if (name !== null) node.data.set('name', workspaceNodeMetaSchema.shape.name.parse(name))
 }
 
 /**
@@ -101,7 +123,7 @@ function seedNode(node: LoroTreeNode): void {
 export function seedNameFromTitle(workspace: LoroDoc, documentId: string): void {
   const node = documentNode(workspace, documentId)
   if (node === undefined) return
-  seedNode(node)
+  seedNode(workspace, node)
   workspace.commit()
 }
 
@@ -117,10 +139,9 @@ export function seedNameFromTitle(workspace: LoroDoc, documentId: string): void 
  * which reads as a rename nobody made. Before the caller's save, so the name
  * rides the same write and its fan-out.
  *
- * Two writes inside this package call `writeWorkspaceDocumentContent` bare on
+ * One write inside this package calls `writeWorkspaceDocumentContent` bare on
  * purpose, because the caller supplies the name: `duplicateWorkspaceDocument`
- * (the copy's name is chosen) and `adoptWorkspaceDocument` (a fold carries the
- * name the document already had). A browser create writes no content at all —
+ * (the copy's name is chosen). A browser create writes no content at all —
  * its node starts empty — so it has nothing to name from.
  * `document-content-write-one-place.test.ts` keeps the bare write inside here.
  */
@@ -172,7 +193,7 @@ export function seedNamesFromTitles(workspace: LoroDoc, touched: readonly Touche
   const tree = workspace.getTree(WORKSPACE_TREE_KEY)
   for (const { node: id } of touched) {
     const node = tree.getNodeByID(id)
-    if (node !== undefined) seedNode(node)
+    if (node !== undefined) seedNode(workspace, node)
   }
   workspace.commit()
 }

@@ -184,10 +184,11 @@ export function syncRootContainer(
     return spliceText(roots.text(key), value)
   }
   if (Array.isArray(value)) {
-    // A legacy List/MovableList root (old clients' `elements`). Carried as a
-    // VALUE copy — dropping a container kind the bridge does not favour would
-    // turn a save into content loss. Rewritten wholesale on change: this shape
-    // has no per-entry key to diff by.
+    // A sequence root of any name is carried BY KIND, as a VALUE copy —
+    // dropping a container kind the bridge does not favour would turn a save
+    // into content loss. Whether a reader serves it is
+    // retired-stored-shape.ts's question. Rewritten wholesale on change: this
+    // shape has no per-entry key to diff by.
     const list = roots.list(key)
     if (jsonEqual(list.toJSON(), value)) return false
     for (let i = list.length - 1; i >= 0; i--) list.delete(i, 1)
@@ -298,6 +299,24 @@ function openNodeContainer<C extends LoroText | LoroMovableList | LoroMap>(
   return data.getOrCreateContainer(key, fresh())
 }
 
+/**
+ * The container at `key` if one is there, opening none — for a READ, since
+ * opening one on a node is a write. A key holding something a node would not
+ * open there is refused as `openNodeContainer` refuses it, so a read cannot
+ * mistake an unreadable document for an empty one.
+ */
+export function peekNodeContainer<C extends LoroText | LoroMovableList | LoroMap>(
+  data: LoroMap,
+  key: string,
+  kind: 'text' | 'list' | 'map',
+): C | undefined {
+  if (!holdsOpenable(data, key, kind)) {
+    const held: unknown = data.get(key)
+    throw new UnreadableDocumentContentError(key, containerKind(held) ?? typeof held)
+  }
+  return data.get(key) as C | undefined
+}
+
 export const nodeRoots = (data: LoroMap): RootContainers => ({
   text: (key) => openNodeContainer(data, key, 'text', () => new LoroText()),
   list: (key) => openNodeContainer(data, key, 'list', () => new LoroMovableList()),
@@ -319,7 +338,7 @@ export function projectedKind(value: unknown): 'text' | 'list' | 'map' | null {
 }
 
 /** A stored container's kind as the JSON projection spells it (`projectedKind`). */
-export const PROJECTED_KIND_OF: Readonly<Record<string, 'text' | 'list' | 'map'>> = {
+const PROJECTED_KIND_OF: Readonly<Record<string, 'text' | 'list' | 'map'>> = {
   Text: 'text',
   Map: 'map',
   List: 'list',
@@ -377,8 +396,8 @@ export function copyContainerValue(
   } else if (kind === 'Text') {
     into.text(key).insert(0, (value as LoroText).toString())
   } else if (kind === 'MovableList' || kind === 'List') {
-    // A legacy list root, carried as a value copy — see syncRootContainer's
-    // array branch.
+    // A sequence root, carried by kind as a value copy — see
+    // syncRootContainer's array branch.
     const list = into.list(key)
     for (const entry of (value as LoroMovableList).toJSON() as unknown[]) {
       list.push(entry as Parameters<typeof list.push>[0])

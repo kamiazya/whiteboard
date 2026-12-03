@@ -1,4 +1,8 @@
-import { ReservedKeyWriteError } from '@kamiazya/whiteboard-loro-adapter'
+import {
+  ReservedKeyWriteError,
+  RetiredCommentPlaneError,
+  RetiredStoredShapeError,
+} from '@kamiazya/whiteboard-loro-adapter'
 import { SEARCH_QUERY_MAX_CHARS, TAGS_PER_ELEMENT_MAX } from '@kamiazya/whiteboard-model'
 import {
   DocumentNotFoundError,
@@ -157,13 +161,26 @@ describe('/api/v1 workspace that names nothing', () => {
 
 describe('POST /api/v1 document creating a workspace under a handle that cannot be one', () => {
   it('is refused as a 400 naming the handle, since only the caller can pick another', async () => {
-    const { status, body, reason } = await refusal('/api/v1/workspaces/not_a_segment/documents', {
+    // Address-shaped, so it reaches the mint, and still no segment: the
+    // segment grammar keeps a hyphen off either end.
+    const { status, body, reason } = await refusal('/api/v1/workspaces/trailing-/documents', {
       ...json,
       body: JSON.stringify({ path: 'a', kind: 'markdown', createWorkspace: true }),
     })
     expect(status).toBe(400)
     expect(body).toMatchObject({ error: 'workspace_segment_unusable' })
-    expect(reason).toContain('Cannot create workspace "not_a_segment"')
+    expect(reason).toContain('Cannot create workspace "trailing-"')
+  })
+
+  // `_` is in neither the id nor the segment grammar, so a handle carrying
+  // one is not an address at all and is refused before anything is minted.
+  it('refuses a handle carrying `_` as no address, before the mint', async () => {
+    const { status, body } = await refusal('/api/v1/workspaces/not_a_segment/documents', {
+      ...json,
+      body: JSON.stringify({ path: 'a', kind: 'markdown', createWorkspace: true }),
+    })
+    expect(status).toBe(400)
+    expect(body).toMatchObject({ error: 'invalid_request' })
   })
 })
 
@@ -272,6 +289,17 @@ describe('DELETE /api/v1 document whose index raises a refusal of its own', () =
       error: () => new ReservedKeyWriteError('facets'),
       status: 400,
       code: 'reserved_map_key',
+    },
+    {
+      error: () => new RetiredCommentPlaneError(2),
+      status: 409,
+      code: 'retired_comment_plane',
+    },
+    {
+      error: () =>
+        new RetiredStoredShapeError('node "n1" stored in the pre-ADR-0038 node-kind union'),
+      status: 409,
+      code: 'retired_stored_shape',
     },
   ])('answers $code as $status JSON', async ({ error, status, code }) => {
     const store = new FakeDocumentStore()

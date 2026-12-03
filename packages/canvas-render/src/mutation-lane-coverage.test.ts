@@ -60,17 +60,18 @@ describe('the mutation lane covers what it says it covers', () => {
   })
 
   it('names exactly the modules it mutates, out of exactly this many', () => {
-    // 57 rather than 56 since `layout/comment-body.ts`, and the lane
-    // deliberately does NOT cover it: what that module decides is which
-    // markdown theme a comment takes and what a body that will not parse
-    // degrades to, and both are pinned by named tests that were
-    // mutation-checked by hand (swapping in the document theme fails them
-    // with `expected 30 to be 24`). The rest is delegation to
-    // `typesetMdastBlocks`, which the lane already mutates.
+    // 57 rather than 56 since the comment-body layout module (deleted with
+    // the composer in S18h2), which the lane deliberately did NOT cover: what
+    // it decided was which markdown theme a comment took and what a body that
+    // would not parse degraded to, and both were pinned by named tests that
+    // were mutation-checked by hand (swapping in the document theme failed
+    // them with `expected 30 to be 24`). The rest was delegation to the
+    // typesetter, which the lane then mutated.
     //
-    // 58 since `layout/nodes/task-checkbox.ts`, and outside the lane for the
-    // same shape of reason: it is geometry with no branch worth mutating
-    // beyond ticked-vs-not, and that one IS pinned by name — removing the
+    // 58 since the task checkbox module (deleted with the typesetter in
+    // S18h2), outside the lane for the same shape of reason: it was geometry
+    // with no branch worth mutating beyond ticked-vs-not, and that one WAS
+    // pinned by name — removing the
     // filled rect fails `fills the box for a ticked item` and returning no
     // marker at all fails the preview guard in apps/web. What a mutation
     // score would add here is a number over two rects.
@@ -81,16 +82,12 @@ describe('the mutation lane covers what it says it covers', () => {
     // the memo test on a fresh object per call. A mutation score would count
     // 30 property copies.
     //
-    // 60 and 11 since `layout/ink/sketch.ts`, which the lane DOES cover: its
-    // reach and determinism claims are properties, exactly what a survivor
-    // would expose as decorative.
-    //
-    // 63 since `svg/paint.ts` and `svg/shapes.ts` left `svg/backend.ts`:
+    // 63 since the SVG backend's paint module and the SVG backend's shapes module left the SVG backend's backend module:
     // the paint helpers and the shape/edge renderers it had grown past its
     // line ceiling with. Not in the lane — their properties are the
     // byte-identical SVG tests, which are examples.
-    // 61 since `layout/ink/glow.ts`: one arithmetic line pinned by
-    // `glow.test.ts`'s bounds assertion, which fails on any other reach.
+    // 61 since `ink/glow.ts`: one arithmetic line pinned by
+    // the glow test's bounds assertion, which fails on any other reach.
     //
     // 62 since `scene-graph.ts` LEFT this package for `@kamiazya/whiteboard-
     // scene`. Nothing about the lane changed: the file was types only, so it
@@ -105,7 +102,7 @@ describe('the mutation lane covers what it says it covers', () => {
     // and the scoreboards' oracles share, outside the lane for the reason
     // the oracles are: what pins it is the scoreboards it feeds, whose
     // exact numbers move on any change to it.
-    // 66 and 12 since `layout/edges/diagonal-ink.ts`, the straight style's
+    // 66 and 12 since the TypeScript diagonal clip, the straight style's
     // chord through an edge's own box, which the lane DOES cover: its
     // sampled oracle and invariants are properties, and a survivor would be
     // a chord read wrong.
@@ -117,26 +114,22 @@ describe('the mutation lane covers what it says it covers', () => {
     // axis), and the first survived, which is how the tie case came to be
     // pinned.
     //
-    // Still 67 with `layout/contributed-router.ts`, which arrived in the same
+    // Still 67 with the contributed-router module, which arrived in the same
     // increment that moved `scene-graph.ts` out: one module in, one out.
     // The router is outside the lane, because every
     // branch it has is a way of DECLINING — no contribution claims the edge,
     // the name is one nobody registered, the router answers `null`, the path
     // is under two points, an endpoint is missing — and each falls back to
-    // the built-in, which `contributed-router.test.ts` pins by name. A
+    // the built-in, which its own test pinned by name. A
     // survivor there would say a fallback is unobserved, and the fallbacks
     // are the whole module.
-    // 68 and 13 since `tidy-units.ts`, split out of `tidy.ts` when that file
-    // passed the 800-line budget and covered for the same reason `tidy.ts`
-    // is: the split moved `buildUnits` — where `tidy.ts`'s own survivors had
-    // migrated — so leaving it out would have quietly reduced the lane's
-    // reach while the report read the same.
+    // 68 and 13 with the tidy's units half in the lane (since gone, below).
     // 70 after two files arrived from opposite directions, both OUTSIDE the
     // lane and each for its own reason.
     //
-    // `layout/edges/bend-route.ts` (the model-and-format ADR's bends slice):
+    // the TypeScript bend route (the model-and-format ADR's bends slice):
     // its branches are ways of declining, or of picking one of four borders,
-    // each pinned by name in `bend-route.test.ts`. Nothing in it is a
+    // each pinned by name in the bend route's own test. Nothing in it is a
     // property that could be silently asserting nothing. If a stored path
     // ever grows a COST model — a bend that yields to an obstacle, say —
     // that answer changes.
@@ -149,34 +142,34 @@ describe('the mutation lane covers what it says it covers', () => {
     // the node where an id was wanted, so every board read as spending
     // nothing, and overload and excess both firing on the same board because
     // they were tested independently.
-    // 71 since `svg/icon.ts`, and OUTSIDE the lane. It is where `backend.ts`
+    // 71 since the SVG backend's icon module, and OUTSIDE the lane. It is where the backend file
     // kept the icon table, its two fallbacks and the one producer of a
     // `<use>` that references an icon, split out when a text run gained the
     // ability to paint one so the `icon` node and that run cannot emit
     // different definitions of the same icon. Nothing moved into it from a
-    // lane module — `backend.ts` was never in the lane — so the reach did
+    // lane module — the backend file was never in the lane — so the reach did
     // not shrink. And it holds no property: every branch is a way of
     // declining (a non-finite box, a name the table lacks, a
     // prototype-inherited name answering a function) with a named example
     // apiece, plus construction the pixel goldens compare byte for byte.
     // 73 since the wrapper's line-break seam was split in two, and the two
-    // go opposite ways. `layout/nodes/inline-junction.ts` is IN, for the
-    // reason its own entry gives: it is a rule whose every decision is
-    // mutation-shaped, not a ladder of ways to decline.
-    // `layout/nodes/uax-segments.ts` is OUT and always will be — it is the
-    // `LineBreaker` call plus the code-point to UTF-16 offset walk that
-    // slices each segment (pinned by a differential property against the
-    // library's own `Break.slice()`), and it exists only so the wrapper's granularity ladder and the
-    // junction rule cannot come to disagree about where a line may break.
+    // went opposite ways. The inline-junction rule went IN, for the reason
+    // its own entry gave: a rule whose every decision is mutation-shaped,
+    // not a ladder of ways to decline. The UAX #14 segmenter stayed OUT — it
+    // was the `LineBreaker` call plus the code-point to UTF-16 offset walk
+    // that sliced each segment (pinned by a differential property against the
+    // library's own `Break.slice()`), there only so the wrapper's granularity
+    // ladder and the junction rule could not come to disagree about where a
+    // line may break. Both were deleted with the typesetter in S18h2.
     // 76 since the legend (ADR-0040 decision 6), all three modules outside
     // the lane. `legend/legend-geometry.ts` is constants and the panel's row
     // list, pinned by the band tests' exact viewBox numbers — a survivor
     // there is a different constant, which those numbers refuse.
-    // `legend/canvas-legend.ts` is a reading OFF the facet score —
-    // which keys it lists and which swatch each class gets — pinned by
-    // examples that plant one board each (a carried key, an uncarried
+    // The legend's computation (deleted with the composer in S18h2) was a
+    // reading OFF the facet score — which keys it listed and which swatch
+    // each class got — pinned by examples that planted one board each (a carried key, an uncarried
     // colour, a frame that carries and is not listed, an edge key), the
-    // same shape as the instruments it reads. `svg/legend.ts` is document
+    // same shape as the instruments it reads. the SVG backend's legend module is document
     // chrome whose every decision is a coordinate, pinned by the backend's
     // byte-level examples; a survivor there would be a legend two pixels
     // over, which no reader could call a defect.
@@ -188,48 +181,42 @@ describe('the mutation lane covers what it says it covers', () => {
     // is mutation-shaped.
     // 81 since `spatial-canvas.ts` gave its overlay layers and its options
     // vocabulary their own modules (task #84). Four files, no new behaviour
-    // and none in the lane: `comments.ts` and `proposals.ts` are the moved
-    // bodies, already covered by `comments.test.ts` and `proposals.test.ts`
-    // through the same entry point as before; `layout-options.ts` is type
+    // and none in the lane: the comment and proposal layers were the moved
+    // bodies, covered by `comments.test.ts` and `proposals.test.ts` through
+    // the same entry point as before; `layout-options.ts` is type
     // declarations plus one zod union, so there is nothing in it to mutate;
-    // `scene-extent.ts` is the two-line extent the two overlays were each
-    // computing with the same `Math.max(0, ...)` pair, pinned by every
-    // bubble-placement example that reads a bubble's size.
-    // 82 and 16 since `min-heap.ts` came out of `grid-route.ts` (the A*
+    // the scene-extent module was the two-line extent the two overlays were
+    // each computing with the same `Math.max(0, ...)` pair. The layers and
+    // the extent went with the composer in S18h2.
+    // 82 and 16 since the TypeScript min-heap came out of the TypeScript grid router (the A*
     // priority queue, forty lines of index arithmetic that could not be
     // tested where it sat). It is IN the lane rather than merely counted:
     // its two properties are stated from what a min-heap means, not from
     // the sift, and both were mutation-checked by hand when written —
     // inverting the sift-up comparison fails three cases, re-rooting with
     // the wrong value fails one.
-    // 83 since `svg/render-edge.ts` left `svg/backend.ts` — the edge's path
+    // 83 since the SVG backend's render-edge module left the SVG backend's backend module — the edge's path
     // data, its arrow markers and their assembly, moved when naming the four
     // biggest `renderNode` cases carried that file past the 800-line budget
-    // again. Outside the lane for the same reason `svg/paint.ts` and
-    // `svg/shapes.ts` were when they left the same file: what pins this code
+    // again. Outside the lane for the same reason the SVG backend's paint module and
+    // the SVG backend's shapes module were when they left the same file: what pins this code
     // is the byte-identical SVG tests, which are examples, so a mutation
     // report over it would be survivors nobody can act on. Held instead by a
     // differential over 24 scenes and 14 single-leaf ones, mutation-checked
     // by hand at the three cases that moved — flattening preserveAspectRatio,
     // dropping the glyph baseline offset, and dropping the fragment's
     // presentation role each move the dump.
-    // 85 and 18 since `tidy-axis.ts` and `tidy-bands.ts` came out of
-    // `tidy.ts` — the axis vocabulary and the band pass, split off when
-    // decomposing that file for cognitive complexity carried it past the
-    // 800-line budget. Both are IN the lane, for the reason `tidy-units.ts`
-    // is: leaving a piece of the heuristic out would shrink what the lane
-    // sees while the report kept looking the same.
+    // 85 and 18 with the tidy's axis and band modules in the lane (since gone, below).
     //
-    // 86 and 19 since `edge-ink.ts` came out of `edge-rules.ts` the same way
+    // 86 and 19 since the TypeScript ink terms came out of the TypeScript edge rules the same way
     // — the ink TERMS — and is in the lane for the same reason.
     //
-    // 87 and 19 since `layout/compose-node.ts` came out of `spatial-canvas.ts`
+    // 87 and 19 since the node composer came out of `spatial-canvas.ts`
     // — how one node's box is drawn and filled, 47% of that file. OUTSIDE the
     // lane, because the file it left was: splitting it changes nothing the
-    // lane saw, which is the opposite case from `edge-ink.ts` and
-    // `tidy-units.ts`. What pins it is the scene and SVG suites, which are
+    // lane saw, which is the opposite case from the TypeScript ink terms. What pins it is the scene and SVG suites, which are
     // examples, so a mutation report over it would be survivors nobody can
-    // act on — the reasoning `svg/paint.ts` left under.
+    // act on — the reasoning the SVG backend's paint module left under.
     //
     // 88 and 19 since `layout/canvas-theme.ts` came out of it too — which
     // theme a canvas is drawn in — outside the lane for the same reason.
@@ -241,17 +228,17 @@ describe('the mutation lane covers what it says it covers', () => {
     // in them for a mutant to weaken, and the example tests beside them say
     // exactly what they admit.
     //
-    // 93 and 19 since `layout/nodes/mdast-blocks.ts` gave up its code block
-    // (`mdast-code-block.ts`), its table (`mdast-table.ts`) and the
-    // vocabulary both share with it (`mdast-layout-options.ts`). Outside the
-    // lane, because the file they left was: `mdast-blocks.ts` is pinned by
-    // the text-wrapping scoreboard and its example suites, which are the
-    // reason it was never in the lane, and a split moves none of that. The
-    // options module is types and three font constants besides.
+    // 93 and 19 since the typesetter's block module gave up its code block,
+    // its table and the vocabulary both shared with it to modules of their
+    // own. Outside the lane, because the file they left was: the typesetter
+    // was pinned by the text-wrapping scoreboard and its example suites,
+    // which were the reason it was never in the lane, and a split moved none
+    // of that. The options module was types and three font constants
+    // besides. All four went with the typesetter in S18h2.
     //
-    // 96 and 19 since `layout/edges/spatial-edges.ts` gave up its side
-    // vocabulary (`edge-sides.ts`), its anchor pass (`edge-anchors.ts`) and
-    // its router (`edge-router.ts`), keeping the search. Outside the lane for
+    // 96 and 19 since the TypeScript side-choice search gave up its side
+    // vocabulary, its anchor pass and its router into modules of their own,
+    // keeping the search. Outside the lane for
     // the reason the file they left was: what pins the router and the side
     // choice is the routing scoreboard, which re-runs per mutant at ~22s and
     // is excluded from the lane on price, and the example suites beside it.
@@ -266,9 +253,8 @@ describe('the mutation lane covers what it says it covers', () => {
     // a mutant to change.
     //
     // 97 and 20 with `quality/rect.ts`: the overlap and containment
-    // arithmetic `scene-digest.ts` (in the lane) shares with the quality
-    // instruments, so it is in the lane too — taking it out would have shrunk
-    // what the lane sees of the digest.
+    // arithmetic the digest (then in the lane) shared with the quality
+    // instruments, so it is in the lane too.
     //
     // 98 with `scoring.ts`, the `/scoring` subpath: re-exports of the three
     // quality instruments, outside the lane for the reason they are.
@@ -276,17 +262,17 @@ describe('the mutation lane covers what it says it covers', () => {
     // 97 since the highlight folder's one-line barrel was deleted: a
     // re-export nothing imported, outside the lane for the reason a barrel is.
     //
-    // 99 since `layout/compose-node.ts` gave up its box primitives
-    // (`node-box.ts`) and a file node's representations
-    // (`compose-file-node.ts`). Outside the lane for the reason the file they
-    // left was: the scene and SVG example suites pin them, and a split moves
-    // none of that.
+    // 99 since the node composer gave up its box primitives and a file
+    // node's representations to modules of their own. Outside the lane for
+    // the reason the file they left was: the scene and SVG example suites
+    // pinned them, and a split moved none of that. All three went with the
+    // composer in S18h2.
     //
-    // 100 since `finite-box.ts` became the one definition of a box with
+    // 100 since the finite-box predicate became the one definition of a box with
     // finite sides, which three SVG leaves and two layout leaves each spelled
     // for themselves. A predicate the painting suites pin at every call.
     //
-    // 101 since `layout/edges/route-ends.ts`: the record types the router's
+    // 101 since the TypeScript route-end records: the record types the router's
     // two path builders take, so their ten positional parameters cannot be
     // handed over in the wrong order. Types only, nothing to mutate.
     //
@@ -294,7 +280,7 @@ describe('the mutation lane covers what it says it covers', () => {
     // below `layout/` so the tokeniser does not import a layout module. Types
     // only, nothing to mutate.
     //
-    // 103 and 21 with `xml-escape.ts`, the escaping half of `svg/format.ts`,
+    // 103 and 21 with `xml-escape.ts`, the escaping half of the SVG backend's format module,
     // moved to the package root so `layout/` and `svg/` can both import it.
     // IN the lane, because the file it left was: the move changes nothing the
     // lane saw.
@@ -307,66 +293,233 @@ describe('the mutation lane covers what it says it covers', () => {
     // shared by the editor and the MCP Apps widget. Outside the lane: its own
     // example suite pins each branch and a surviving mutant would show there.
     //
-    // 107 with `svg/document-href.ts`, the one decoder of a scene's document
+    // 107 with the SVG backend's document-href module, the one decoder of a scene's document
     // link beside its encoder, and `theme/spatial-theme-mode.ts`, the mode
     // schema on its own so a type-only reader does not pull the theme layer.
     // Outside the lane: the decoder's table test pins every branch, and the
     // schema is a two-member enum.
     //
-    // 108 with `layout/nodes/embed-budget.ts`, the nested-layout budget every
-    // embed spends from. Outside the lane: a counter whose budget test pins
-    // both the bound and that the excess still draws.
+    // 108 with the embed budget, the nested-layout budget every embed spent
+    // from. Outside the lane: a counter whose budget test pinned both the
+    // bound and that the excess still drew.
     //
-    // 109 and 23 with `layout/nodes/longest-fit.ts`, the prefix search lifted
-    // out of `truncate.ts`'s cut loop; in the lane because that file is.
+    // 109 and 23 with the longest-fit search, the prefix search lifted out of
+    // the truncation's cut loop; in the lane because that file was.
     //
-    // 110 with `layout/loose-occurrences.ts`, the whitespace-loose passage
-    // search lifted out of `passage-highlight.ts`. Outside the lane, as that
-    // file is: a property against the regex it replaced pins every span, and
-    // its overlap, squash and end-offset branches were mutation-checked by
-    // hand against it.
+    // 110 with the loose-occurrence finder, the whitespace-loose passage
+    // search lifted out of the passage highlight. Outside the lane, as that
+    // file was: a property against the regex it replaced pinned every span,
+    // and its overlap, squash and end-offset branches were mutation-checked
+    // by hand against it.
     //
-    // 111 with `layout/edges/segment-intersection.ts`, the line-jump narrow
-    // phase lifted out of `edge-jumps.ts` so its cost test can count calls.
-    // Outside the lane, as that file is: the edge-jumps tests pin its three
-    // rejection branches — a hit outside either segment, one too close to
-    // an end for the arc, and a non-finite hit point.
+    // 111 with the line-jump narrow phase, lifted out of the line jumps so
+    // its cost test could count calls. Outside the lane, as that file was:
+    // the line-jump tests pinned its three rejection branches — a hit outside
+    // either segment, one too close to an end for the arc, and a non-finite
+    // hit point.
     //
-    // 112 with `layout/edges/routing-budget.ts`, the per-layout account the
+    // (The embed budget, the longest-fit search, the truncation, the loose-
+    // occurrence finder and the passage highlight went with the typesetter in
+    // S18h2; the line jumps and their narrow phase in S18h3.)
+    //
+    // 112 with the TypeScript routing budget, the per-layout account the
     // grid router and the side-choice search spend from. Outside the lane,
-    // as `embed-budget.ts` is: it holds two constants and a constructor, and
-    // the checks that spend it live in `grid-route.ts` and
-    // `edge-crossing-sweep.ts`, which are in it.
+    // as the embed budget was: it holds two constants and a constructor, and
+    // the checks that spend it live in the TypeScript grid router and
+    // the TypeScript crossing sweep, which are in it.
     //
-    // 113 with `svg/filter-budget.ts`, the summed filter-region bound. Outside
-    // the lane, as the rest of `svg/` is: `filter-region-budget.test.ts`
+    // 113 with the SVG backend's filter-budget module, the summed filter-region bound. Outside
+    // the lane, as the rest of `svg/` is: the filter-region budget test
     // reads the sum off the SVG with its own parser, and its budget, shadow
     // weight, raster scale, clip, largest-first order and definition removal
     // were each mutation-checked by hand against it.
     //
-    // 114 with `highlight/tokenizer-budget.ts`, the per-layout tokeniser
-    // account every fence the default highlighter colours spends from.
-    // Outside the lane, as `embed-budget.ts` is: a constructor and one spend,
-    // and `highlight-layout-budget.test.ts` pins both accounts, the refusal
-    // count a cache reads, and a fresh account per layout — each
-    // mutation-checked by hand against it.
+    // 114 with the tokeniser budget, the per-layout tokeniser account every
+    // fence the default highlighter coloured spent from. Outside the lane, as
+    // the embed budget was: a constructor and one spend, whose highlight
+    // budget test pinned both accounts, the refusal count a cache read, and a
+    // fresh account per layout — each mutation-checked by hand against it.
+    // The core keeps the account now; the module went in S18h3.
     //
     // 115 with `references/content-budget.ts`, one reference walk's account
     // of the characters and canvas elements it loads. Outside the lane, as
-    // `embed-budget.ts` is: two constants and an account whose refusal,
+    // the embed budget was: two constants and an account whose refusal,
     // closing and node-text charge `content-budget.test.ts` pins, and whose
     // use by the daemon's loader `canvas-view.cost.test.ts` counts — each
     // mutation-checked by hand against them.
     //
-    // 116 with `layout/nodes/mdast-embed-pending.ts`, the framed "Loading…"
-    // a block embed draws while its target is still being fetched. Outside
-    // the lane: three guards and one small layout, each pinned by example
-    // in `mdast-embed-pending.test.ts` and reached from the browser by
-    // `embed-loading-preview.browser.test.tsx`; nothing in it is a cost
-    // model or a search a survivor could hide in.
+    // 116 with the loading-embed placeholder, the framed "Loading…" a block
+    // embed draws while its target is still being fetched, and the "Empty
+    // canvas" line a canvas embed with nothing on it draws. Outside the lane:
+    // three guards and one small layout, each pinned by example in its own
+    // test and reached from the browser by
+    // `embed-loading-preview.browser.test.tsx`; nothing in it was a cost
+    // model or a search a survivor could hide in. It went with the
+    // typesetter in S18h2, and the core draws the placeholder now.
+    //
+    // 117 with `theme/text-halo.ts`, the one constant for a haloed run's
+    // pad, read by the painter and by `sceneBounds` so the pill it draws is
+    // counted in the viewBox. Outside the lane: a constant with no branch,
+    // pinned by `oracle/svg-edge-cases.test.ts`'s haloed-run case (the recorded
+    // pill must sit inside the bounds) and mutated by hand to 0 against it.
+    //
+    // 118 with the TypeScript contact mark, the contact mark two touching
+    // boxes are drawn as instead of a route. Outside the lane: a predicate
+    // and one small geometry, pinned by example and by a property over
+    // touching pairs in `edge-touching-boxes.rust.test.ts`, its guards each
+    // mutated by hand against them; nothing in it is a cost model or a search.
+    //
+    // 119 with `stroke-weight.ts` (then under `layout/`), the multiple of the theme's
+    // line weight a stroke's named weight draws at. Outside the lane: a
+    // three-entry table and one product, pinned through the TypeScript
+    // layout by a stroke-weight test and mutated by hand against it (the call
+    // removed, the factor changed). Since S18h2 the core applies the weight
+    // and the test went with the layout it drove; the table stays for the
+    // editor's draft under the pen.
+    //
+    // 120 and 24 with the TypeScript corner search, the straight
+    // style's corner search, which the lane DOES cover: it is a search, and
+    // the corner search's property suite states its oracle from the
+    // definition rather than from the code — checked by hand against three
+    // mutations (the escape test, a corner's clearance, a skipped obstacle)
+    // before the lane took it. Its `MINUTES` figure is an estimate until a
+    // weekly run measures it (`stryker-targets.mjs` says how).
+    //
+    // 122 with two modules split out of files the lane does not mutate
+    // either, to keep them under the size budget: the TypeScript side slides
+    // (moving a route's end along its side, from the TypeScript edge router) and
+    // the TypeScript coincident-ends repair (scoring a repaired pair, from
+    // the TypeScript side-choice search). Same code, same tests, same answer as before.
+    //
+    // 123 with the TypeScript around ledger, the side search's record of
+    // which stepping-round choices it priced, split out of the TypeScript side-choice search
+    // (which the lane does not mutate) under the size budget. Outside the
+    // lane for the same reason: its two recordings and its drop are each
+    // pinned by an example in `edge-straight-detour.rust.test.ts` and mutated by
+    // hand against them.
+    // 124 with the legend scene, a board's legend as scene nodes for a
+    // canvas embedded in a note. Outside the lane: a row walk with no cost
+    // model or search, pinned by its embedded-legend test (rows, unscaled
+    // size, place inside the frame, swatch colours) and mutated by hand
+    // against it. Both went with the composer in S18h2.
+    // 123 without the contributed-router module: the edge-router
+    // contribution seam had no consumer but its own test, and edge routing
+    // is this package's alone. It was outside the lane, so the reach is
+    // unchanged.
+    // 124 with `layout/fitted-height.ts`, the one fitted text-node height the
+    // editor and wb_canvas_edit both call. Outside the lane: two readings, a
+    // max and the padding, each pinned by name in `fitted-height.test.ts`
+    // (the floor binding, the caller's font binding) and by a parity test at
+    // each call site.
+    // 25 of 125 with `det-math.ts`, the pinned hypot/sin/cos layout calls
+    // (ADR-0054 decision 11), in the lane because its oracle is a bit-exact
+    // table of the Rust libm crate's answers.
+    // 126 with `generated/geometry.zod.ts`, the Point and Rect `cargo xtask
+    // codegen` emits from contracts/geometry. Outside the lane: it is
+    // generated, so an edit to it fails `codegen --check` before any test,
+    // and its refusals are pinned by `geometry-contract.test.ts`.
+    // 127 with the routing seam (ADR-0054), then a two-way dispatch: the
+    // core when a root handed one, else the TypeScript routing. Outside the
+    // lane: both branches were driven by its own test. The TypeScript branch
+    // went with the TypeScript routing (S18h3b); the seam is `layout-core.ts`.
+    // 128 with the phrase-pair rule: the join of a BudouX phrase that ends
+    // inside a surrogate pair, outside the lane because it was one loop whose
+    // every branch its surrogate-pair test drove. Both went with the
+    // typesetter in S18h2.
+    // 130 with `canvas-core.ts` (types alone) and `layout/canvas-switch.ts`,
+    // the whole layout's dispatch to the core. Outside the lane for the routing
+    // seam's reason: a dispatch and a request built from options,
+    // every branch driven by `layout/canvas-switch.test.ts`. It stays: since
+    // S18h2 it is the request each option becomes, with no TypeScript behind it.
+    // 132 with `fragment-ask.ts` (a schema and one key) and the fragment
+    // table module, rendered math and diagrams as a table. Outside the lane
+    // for the same reason: one wrapper and the switch's handling of what it
+    // asked, every branch driven by the table's own test and mutation-checked
+    // by hand. The table module and its test went in S18h2, when the core
+    // became the only reader of a table.
+    // 134 with `hit-boxes.ts`, the box half of `hit-test.ts` split out with no
+    // import so the MCP Apps widget can read it, and
+    // `picture/canvas-view-picture.ts`, the widget's picture contract (a schema
+    // and one call into `topmostHit`). Outside the lane as `hit-test.ts` is:
+    // `hit-test.test.ts` and the widget's picture tests pin every branch.
+    // 136 with `markdown-core.ts` (types alone) and `layout/markdown-switch.ts`,
+    // a markdown note's dispatch to the core. Outside the lane for the canvas
+    // dispatch's reason: a dispatch and a request built from options,
+    // every branch driven by `layout/markdown-switch.test.ts` and
+    // mutation-checked by hand. It stays, as the canvas switch does.
+    // 139 with `query-core.ts` (types alone), `layout/query-switch.ts` (the
+    // queries' switch) and `layout/queries.ts` (the editors' geometry through
+    // it). Outside the lane for the same reason: every branch driven by
+    // `layout/query-switch.test.ts` and mutation-checked by hand.
+    // 140 with `refusal.ts` (S18f), the words a refused layout is drawn with
+    // and the one box that draws them. Outside the lane for the same reason:
+    // every branch driven by `refusal.test.ts` and the switches' tests, and
+    // mutation-checked by hand.
+    // 143 with three modules moved out of `layout/` ahead of its deletion
+    // (S18h1): the TypeScript edge rules' containment predicate and
+    // `comment-geometry.ts` (`nearestPointOnPolyline` out of
+    // the comment-bubble placement, with `commentAnchor` and the bubble constants)
+    // join the lane, since both files they left were in it and leaving them
+    // out would shrink what it sees; `paint-order.ts` (`paintOrderOf`, out of
+    // `spatial-canvas.ts`, which never was) stays outside, its three branches
+    // driven by `paint-order.test.ts`.
+    // 111 and 23 since the TypeScript composer and typesetter were deleted
+    // (S18h2): the layout is the Rust core's, so `layout/` keeps only the
+    // request builders and queries over it, and the four mutated modules that
+    // went with it (the truncation, the longest-fit search, the
+    // inline-junction rule and the comment-bubble placement) are the Rust
+    // ports' to hold now, by cargo-mutants over the frozen recordings.
+    // Nothing that remained left the lane.
+    // 107 since the dead exports they left were deleted (S18h3): the
+    // tokeniser budget, the line jumps, the edge-label placement, and the
+    // line-jump narrow phase, which moved to `test-utils/wasm/` as the
+    // reference its Rust port is held to. None was in the lane.
+    // 88 and 16 since the TypeScript edge routing was deleted (S18h3b): the
+    // twenty-one modules and the bench under `layout/edges/` went, and three
+    // root modules took what outlives them — `edge-routing.ts` (the sides,
+    // anchors and budget a caller hands the core), `layout-core.ts` (the core
+    // as a root hands it, and `routeLayout`, one call into it) and
+    // `stroke-weight.ts`, the stroke-weight table, moved as it stood. None of the three joins the lane:
+    // types, a constant table and a one-line forward, with nothing a mutant
+    // could change that a test could see. The seven mutated routing modules
+    // (the cost model, the ink terms, the diagonal clip, the crossing sweep,
+    // the grid router, its heap and the corner search) are the Rust ports' to
+    // hold now, by cargo-mutants over the frozen recording.
+    // 88 and 15 since the digest moved to the core: the derivations and
+    // their mutation residue are the Rust port's to hold, by cargo-mutants over
+    // the frozen recording. `scene-digest-schema.ts` took its Zod contract and
+    // stays outside the lane: a schema has no heuristic for a mutant to weaken.
+    // 85 and 11 since tidy moved (84 and 10 with its last helper, the containment predicate, gone with it) to the core: the passes and their mutation
+    // residue are the Rust port's to hold, by cargo-mutants over the frozen
+    // recording, and `tidy.ts` kept the boxes a canvas gives it and the one
+    // adapter call, which leaves nothing for a mutant to weaken that a test
+    // could not see.
+    // 85 and 10 with `core-picture.ts` (ADR-0054 A2), a server picture's one
+    // core call: an envelope handed through and a refusal drawn by the
+    // backend, held byte for byte by `core-picture.rust.test.ts`, which is the
+    // stronger check; nothing in it is a heuristic for a mutant to weaken.
+    // 88 and 10 when the refusal moved to the core's notice (A3.5): the
+    // switches' shared helpers left them as leaf modules (`layout/asked-picture.ts`,
+    // `layout/core-query.ts`) beside `layout/notice-switch.ts`, each an adapter call whose
+    // answer the core's parity tests hold.
+    //
+    // 73 and 8 since the TypeScript SVG backend (`svg/`, sixteen modules) and
+    // the TypeScript refusal drawing were deleted (A3.6): the core draws every
+    // picture, held by the recorded `svg.jsonl`/`svg-edge-cases.jsonl` and the
+    // crate's own tests. Two mutated modules went with it (the SVG backend's format module,
+    // the SVG backend's hoist module), as did their equivalents; the decoder of a scene's
+    // document link (the document-href module) outlives the backend as a root leaf, its table
+    // test pinning every branch, and stays outside the lane.
+    //
+    // 69 and 7 since the TypeScript sketch ink (in the lane), the silhouette
+    // producer and the finite-box predicate were deleted with no shipped
+    // caller left: the core's sketch ink holds the reach, determinism and
+    // translation properties itself (its `sketch_properties.rs` test). The
+    // scene-entry keying moved under `test-utils/`, its one reader being a
+    // scoreboard, and `xml-escape.ts` kept only the character-legality strip.
     expect({ mutated: MUTATED.length, production: production.length }).toEqual({
-      mutated: 23,
-      production: 116,
+      mutated: 7,
+      production: 69,
     })
   })
 
@@ -399,7 +552,7 @@ describe('the mutation lane covers what it says it covers', () => {
   it('names an expression that is still in the file it names', () => {
     // The way this ledger actually decays. The two guards above catch a moved
     // FILE; nothing catches a moved EXPRESSION, and that is the common edit —
-    // rewrite a condition in `edge-crossing-sweep.ts` and its entries match no
+    // rewrite a condition in the TypeScript crossing sweep and its entries match no
     // mutant ever again, while the ledger goes on claiming 23 settled findings
     // and the report goes on being read as if they were still true.
     //
@@ -421,6 +574,6 @@ describe('the mutation lane covers what it says it covers', () => {
     // Pinned rather than left to the comment beside it: this exclusion is the
     // one that would look like an oversight to the next reader, and re-adding
     // it puts known-wrong rows in front of an author.
-    expect(MUTATED).not.toContain('src/layout/seed.ts')
+    expect(MUTATED).not.toContain('src/ink/seed.ts')
   })
 })

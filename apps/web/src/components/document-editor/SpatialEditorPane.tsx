@@ -1,10 +1,12 @@
 import { referenceSeamsFromWire } from '@kamiazya/whiteboard-canvas-render'
 import { type ReactNode, type Ref, useMemo } from 'react'
 import type { DocumentFileSeams } from '../../hooks/use-document-file-seams.js'
-import { readLastTool, resolveInitialTool, writeLastTool } from '../../lib/initial-tool.js'
+import { useRememberedTool } from '../../hooks/use-remembered-tool.js'
+import { readLastTool, resolveInitialTool } from '../../lib/initial-tool.js'
 import type { SpatialEditorHandle } from '../../lib/spatial/editor-handle.js'
 import { HistoryCluster } from '../history-cluster/HistoryCluster.js'
 import { SpatialEditor, type SpatialEditorProps } from '../spatial-editor/index.js'
+import { CanvasAnnouncerRegion } from './CanvasAnnouncerRegion.js'
 import { CanvasVerbBar } from './CanvasVerbBar.js'
 import { NodeTextEditorOverlay, type NodeTextEditorOverlayProps } from './NodeTextEditorOverlay.js'
 import type { NodeInEditor } from './use-node-in-editor.js'
@@ -51,12 +53,6 @@ export type SpatialEditorPassedThrough = Pick<
 export interface SpatialEditorPaneProps extends SpatialEditorPassedThrough {
   /** Keys the editor on canvas identity — see the comment at the render. */
   editorKey: string
-  /**
-   * Whether the document behind `canvas` has loaded. The initial tool is
-   * decided from the canvas's own shape, but only then — at mount every
-   * canvas still looks empty.
-   */
-  canvasLoaded: boolean
   /** From `useDocumentFileSeams`; spread onto the editor here, once. */
   fileSeams: DocumentFileSeams
   /** From `useNodeInEditor`; wires the editor and the overlay coherently. */
@@ -84,7 +80,6 @@ export interface SpatialEditorPaneProps extends SpatialEditorPassedThrough {
 
 export function SpatialEditorPane({
   editorKey,
-  canvasLoaded,
   fileSeams,
   nodeInEditor,
   onOpenDocument,
@@ -100,17 +95,23 @@ export function SpatialEditorPane({
   // picked, typed and silently dropped.
   ...editorProps
 }: SpatialEditorPaneProps) {
-  const { canvas, theme, tagLibrary } = editorProps
+  const { theme, tagLibrary } = editorProps
   // The overlay's markdown editor reads the seams as functions; it builds
   // them from the same wire the canvas posts to its worker.
   const overlaySeams = useMemo(
     () => referenceSeamsFromWire(fileSeams.references),
     [fileSeams.references],
   )
+  const initialTool = useMemo(
+    () => resolveInitialTool({ lastTool: readLastTool(editorKey) }),
+    [editorKey],
+  )
+  const rememberTool = useRememberedTool(editorKey, initialTool)
   return (
     <div data-testid="spatial-editor-container" className={className}>
       {children}
       <CanvasVerbBar />
+      <CanvasAnnouncerRegion />
       {/* Keyed on canvas identity: the editor's pan/zoom, in-flight gesture
           and open text editor all describe ONE canvas, and `SpatialCanvas`
           carries no id for the editor to notice a switch by. Without the
@@ -118,15 +119,9 @@ export function SpatialEditorPane({
           viewport. */}
       <SpatialEditor
         key={editorKey}
-        initialTool={
-          canvasLoaded
-            ? resolveInitialTool({
-                isEmpty: canvas.nodes.length === 0,
-                lastTool: readLastTool(editorKey),
-              })
-            : undefined
-        }
-        onToolChosen={(tool) => writeLastTool(editorKey, tool)}
+        defaultTool={initialTool}
+        onToolChosen={rememberTool}
+        viewportKey={editorKey}
         ref={editorRef}
         {...editorProps}
         onOpenDocument={onOpenDocument}

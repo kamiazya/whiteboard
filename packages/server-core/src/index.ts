@@ -1,3 +1,6 @@
+// A daemon installs the one core its search answers through, beside the facet write's, so a root
+// that reaches search by this package takes no dependency on the search package itself.
+export { installSearchCore, searchCoreInstalled } from '@kamiazya/whiteboard-search'
 export type { ApiErrorBody } from './api-errors.js'
 export {
   apiErrorBodySchema,
@@ -8,16 +11,15 @@ export {
 } from './api-errors.js'
 export { answerUnhandled, createServer } from './create-server.js'
 export { DocumentEngineTrapError } from './document-io.js'
+export { readRestoringRefusal } from './document-session.js'
+export { facetWriteCoreInstalled, installFacetWriteCore } from './facet-write-core.js'
 export { setLogSink } from './log.js'
-export {
-  applyDocumentUpdate,
-  DocumentCreationRefusedError,
-} from './operations/apply-document-update.js'
 export { applyWorkspaceDocumentUpdate } from './operations/apply-workspace-document-update.js'
 export { promoteWorkspace } from './operations/promote-workspace.js'
 export type { RestoreProgress } from './operations/restore-version.js'
 export { restoreVersion } from './operations/restore-version.js'
 export { syncWriteAnswer } from './operations/sync-write-refusals.js'
+export { REFUSAL_NOTE } from './render/refusal-note.js'
 export { unknownStyleRefusal } from './render/unknown-style.js'
 export type { Embedder } from './search/embedder.js'
 export type { Judgments } from './search/eval.js'
@@ -48,6 +50,7 @@ export type {
 } from './server-deps.js'
 export { createCanvasEditTool } from './tools/canvas-edit.js'
 export { createCanvasRenderSvgTool } from './tools/canvas-render-svg.js'
+export { canvasViewPicture } from './tools/canvas-view-picture.js'
 export { WorkspaceNotFoundForCallerError } from './tools/document-crud.errors.js'
 export {
   wbDocumentCreate,

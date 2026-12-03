@@ -1,9 +1,9 @@
 import type { BoundingBox, Scene, SceneInk, SceneNode } from '@kamiazya/whiteboard-scene'
 import { edgeArrowPolygons } from './edge-arrows.js'
-import { glowReachPx } from './layout/ink/glow.js'
-import { SKETCH_INK_REACH_PX } from './layout/ink/sketch.js'
+import { glowReachPx } from './ink/glow.js'
 import { LEGEND_MARGIN_PX, legendPanelSize } from './legend/legend-geometry.js'
-import { type SceneWalkNode, sceneChildrenOf } from './scene-children.js'
+import { type SceneWalkNode, sceneChildrenOf, subtreeOffsetX } from './scene-children.js'
+import { TEXT_HALO_PAD_PX } from './theme/text-halo.js'
 
 /**
  * The minimum extent (px) any axis of a `sceneBounds` result is clamped to.
@@ -58,18 +58,11 @@ function bboxEdges(bbox: BoundingBox): { x0: number; y0: number; x1: number; y1:
 }
 
 /**
- * The x-shift a node applies to its own subtree. `renderListItem` and
- * `renderTableCell` are the only renderers that emit a transform, and both
- * translate by their own `bbox.x` on the x axis only — so their descendants
- * are stored in wrapper-relative coordinates and must be re-offset here to
- * land where they are actually drawn. Every other wrapper emits a plain
- * `<g>`, leaving its children absolute. A non-finite `bbox.x` contributes no
- * shift rather than poisoning the whole subtree with NaN.
+ * How far (px) sketch ink may leave the semantic geometry it draws: the core's
+ * `SKETCH_INK_REACH_PX`, which `sketch_properties.rs` holds every stroke
+ * to.
  */
-function subtreeOffsetX(node: SceneWalkNode): number {
-  if (node.kind !== 'listItem' && node.kind !== 'tableCell') return 0
-  return Number.isFinite(node.bbox.x) ? node.bbox.x : 0
-}
+const SKETCH_INK_REACH_PX = 8
 
 const inkReach = (ink: SceneInk | undefined): number =>
   ink?.style === 'sketch' ? SKETCH_INK_REACH_PX : 0
@@ -77,13 +70,17 @@ const inkReach = (ink: SceneInk | undefined): number =>
 /**
  * How far a node's DECORATION reaches beyond its own geometry: ink is
  * bounded by a declared constant (ADR-0038 decision #10) and a glow by its
- * radius, so an inked or glowing node widens the envelope by exactly that
- * much and a derived viewBox never clips either. Nothing else moves.
+ * radius, and a text run's halo pill by its pad, so an inked, glowing or
+ * haloed node widens the envelope by exactly that much and a derived viewBox
+ * never clips it. Nothing else moves.
  */
 function decorationReachPx(node: SceneWalkNode): number {
+  // Only an edge or a shape carries `ink`, so the kind test is equivalent to
+  // reading `node.ink` alone; it stays so the type narrows to the two.
   return Math.max(
     node.kind === 'edge' || node.kind === 'shape' ? inkReach(node.ink) : 0,
     'appearance' in node ? glowReachPx(node.appearance?.glow?.radiusPx ?? 0) : 0,
+    node.kind === 'textRun' && (node.appearance?.halo?.length ?? 0) > 0 ? TEXT_HALO_PAD_PX : 0,
   )
 }
 
@@ -181,24 +178,40 @@ export function sceneBounds(scene: Scene): BoundingBox {
 }
 
 /**
- * The box a DOCUMENT of this scene is drawn in: the scene's bounds, plus a
- * band on the left for the legend when the scene carries one (ADR-0040
- * decision 6), so the legend the backend draws in the top-left corner
- * covers no content. Without the band the legend sat over the first box of
- * every tagged board. The band is the legend's estimated panel plus its
- * margins; the scene's own bounds — what the digest, the drawing score and
- * the editor read — are untouched, so a legend never moves an instrument.
+ * The box a DOCUMENT of this scene is drawn in: the scene's bounds, plus room
+ * BELOW the content for the legend when the scene carries one (ADR-0040
+ * decision 6), and `padding` on every side. The legend sits at the content's
+ * left edge under the drawing rather than in a band beside it, so it never
+ * widens a picture by the width of its longest value, and the backend draws
+ * it at the bottom-left of the box, covering no content. The scene's own
+ * bounds — what the digest, the drawing score and the editor read — are
+ * untouched, so a legend never moves an instrument.
+ *
+ * `padding` defaults to none: a host that sizes by these bounds (the
+ * rendering tool reports them) keeps the drawing flush, while a saved
+ * picture asks for a margin so a border drawn at the edge is not clipped.
  */
-export function sceneDocumentBounds(scene: Scene): BoundingBox {
-  const bounds = sceneBounds(scene)
+export function sceneDocumentBounds(scene: Scene, padding = 0): BoundingBox {
+  const bounds = withLegendRoom(scene, sceneBounds(scene))
+  // A zero padding returns the bounds either way, so `< 0` here would answer
+  // the same; `<= 0` skips building a copy.
+  if (!Number.isFinite(padding) || padding <= 0) return bounds
+  return {
+    x: bounds.x - padding,
+    y: bounds.y - padding,
+    w: bounds.w + padding * 2,
+    h: bounds.h + padding * 2,
+  }
+}
+
+function withLegendRoom(scene: Scene, bounds: BoundingBox): BoundingBox {
   if (scene.legend === undefined) return bounds
   const panel = legendPanelSize(scene.legend)
   if (panel.w === 0) return bounds
-  const band = panel.w + LEGEND_MARGIN_PX * 2
   return {
-    x: bounds.x - band,
+    x: bounds.x,
     y: bounds.y,
-    w: bounds.w + band,
-    h: Math.max(bounds.h, panel.h + LEGEND_MARGIN_PX * 2),
+    w: Math.max(bounds.w, panel.w + LEGEND_MARGIN_PX * 2),
+    h: bounds.h + panel.h + LEGEND_MARGIN_PX * 2,
   }
 }

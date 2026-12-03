@@ -17,6 +17,7 @@ import { useStencilRegistry } from '../hooks/use-stencil-library.js'
 import { useTagVocabulary } from '../hooks/use-tag-vocabulary.js'
 import { useDocumentSync } from '../hooks/useDocumentSync.js'
 import { useStorageHealth } from '../hooks/useStorageHealth.js'
+import { getAppLogger } from '../lib/app-logger.js'
 import {
   documentPath as documentRoutePath,
   indexPath,
@@ -24,23 +25,24 @@ import {
   workspacePath,
 } from '../lib/app-routes.js'
 import { BrowserBackend } from '../lib/browser-backend.js'
+import { sharedBrowserDocumentIndex } from '../lib/browser-document-index.js'
 import type { ContentClock, DefaultDocumentPointer } from '../lib/browser-document-summary.js'
 import { createBrowserFilesSource } from '../lib/browser-files-source.js'
 import { BrowserVersionStore } from '../lib/browser-version-store.js'
 import { createBrowserVersionsBackend } from '../lib/browser-versions-backend.js'
-import { BrowserWorkspaceDocs } from '../lib/browser-workspace-docs.js'
 import {
   browserWorkspaceHandleOrNull,
   browserWorkspaceIdOrNull,
   getBrowserWorkspaceId,
 } from '../lib/browser-workspace-id.js'
+import { BrowserWorkspaceRecords } from '../lib/browser-workspace-records.js'
 import type { ConnectionState } from '../lib/connection-state.js'
 import { BROWSER_FILE_ADAPTER } from '../lib/document-embed-content.js'
 import { documentLabel } from '../lib/document-label.js'
-import { isDocumentReadFailure } from '../lib/document-read-failure.js'
+import { documentReadFailureOf } from '../lib/document-read-failure.js'
 import { resolveOpenDocumentSymbol } from '../lib/document-symbol.js'
+import { documentHeading } from '../lib/document-title.js'
 import { faviconStatusOf } from '../lib/favicon.js'
-import { sharedFoldingBrowserIndex } from '../lib/folding-browser-index.js'
 import { sessionBodyBinding } from '../lib/loro-codemirror-sync.js'
 import { ensurePersistentStorage } from '../lib/persistent-storage.js'
 import { setShellConnection } from '../lib/shell-status-store.js'
@@ -56,7 +58,7 @@ import {
   loadedSnapshotOf,
   withLiveSnapshot,
 } from './browser-document-slots.js'
-import { derivePageState, refineForContentReadFailure } from './browser-page-state.js'
+import { derivePageState } from './browser-page-state.js'
 import { DocumentPage } from './DocumentPage.js'
 import type {
   DocumentKeeper,
@@ -64,18 +66,17 @@ import type {
   DocumentKeeperEvents,
 } from './document-keeper.js'
 import type { DocumentPageModel } from './document-page-model.js'
+import { refineForContentReadFailure } from './document-page-state.js'
 import { mergePersistence } from './merge-persistence.js'
 import { useAutoCheckpoint } from './use-auto-checkpoint.js'
 import { useBrowserConnections } from './use-browser-connections.js'
-import {
-  type LoroStoreLike,
-  useBrowserDocumentController,
-} from './use-browser-document-controller.js'
+import { useBrowserDocumentController } from './use-browser-document-controller.js'
 import { useBrowserRouteSync } from './use-browser-route-sync.js'
 import { connectionsStamp } from './use-connections.js'
 import { useDocumentActions } from './use-document-actions.js'
 import { useDocumentListRefresh } from './use-document-list-refresh.js'
 import { useBrowserOwnEditBaseline } from './use-own-edit-baseline.js'
+import { useBrowserRememberOpen } from './use-remember-open.js'
 import { versionsSlot } from './versions-slot.js'
 
 export interface BrowserDocumentPageProps {
@@ -88,15 +89,13 @@ export interface BrowserDocumentPageProps {
    */
   pointer?: DefaultDocumentPointer
   clock?: ContentClock
-  // Injectable so tests can avoid the real LoroStore's IndexedDB dependency
-  // (jsdom does not implement IndexedDB); production callers rely on the
-  // controller hook's own default.
-  loro?: LoroStoreLike
   // A document path requested by the URL at mount (e.g. a bookmarked
   // /local/:path deep link), read once — see
   // useBrowserDocumentController's own contract for the same parameter.
   initialPath?: string
 }
+
+const log = getAppLogger('browser-document-page')
 
 /**
  * The browser keeper: the controller over IndexedDB, the spatial sync session
@@ -110,8 +109,7 @@ function useBrowserDocument(
     // Stable across renders (the shared accessor memoizes). Living here rather
     // than in App keeps loro-crdt off the entry chunk
     // (entry-graph-loro-free.test.ts).
-    store = sharedFoldingBrowserIndex(),
-    loro,
+    store = sharedBrowserDocumentIndex(),
     initialPath,
     pointer,
     clock,
@@ -119,7 +117,6 @@ function useBrowserDocument(
   events: DocumentKeeperEvents,
 ): DocumentKeeperAnswer {
   const {
-    loro: resolvedLoro,
     snapshot,
     workspaceEmpty,
     persistence,
@@ -127,10 +124,12 @@ function useBrowserDocument(
     startFresh,
     renameDocument,
     followRecordedName,
+    placeByName,
+    movePath,
     listDocuments,
     switchDocument,
     duplicateDocument,
-  } = useBrowserDocumentController(store, { loro, initialPath, pointer, clock })
+  } = useBrowserDocumentController(store, { initialPath, pointer, clock })
   const location = useLocation()
   const navigate = useNavigate()
 
@@ -160,10 +159,7 @@ function useBrowserDocument(
   // The workspace's tag vocabulary (ADR-0040 decision 5), read through the
   // same files source the document browser uses over the same stores, once
   // per page — the browser keeper answers it by opening every document.
-  const tagsSource = useMemo(
-    () => createBrowserFilesSource({ index: store, loro: resolvedLoro }),
-    [store, resolvedLoro],
-  )
+  const tagsSource = useMemo(() => createBrowserFilesSource({ index: store }), [store])
   const tagVocabulary = useTagVocabulary(tagsSource)
   const facetRegistry = useStencilRegistry(tagsSource)
   const currentUpdatedAt = loaded.updatedAt
@@ -239,6 +235,10 @@ function useBrowserDocument(
   // by the time navigate() below lands, location.pathname already equals
   // path — so the other effect sees no drift left to act on.
   const isFirstDocumentUrlSyncRef = useRef(true)
+  // The document this effect last wrote the address for. The same document at
+  // a new path is a move (the first rename giving it its name's address), not
+  // a step to somewhere else, so it replaces.
+  const urlSyncedDocumentRef = useRef<string | null>(null)
   useEffect(() => {
     if (documentPath === null) return
     const handle = browserWorkspaceHandleOrNull()
@@ -246,12 +246,14 @@ function useBrowserDocument(
     const path = documentRoutePath(handle, documentPath)
     const isFirstSync = isFirstDocumentUrlSyncRef.current
     isFirstDocumentUrlSyncRef.current = false
+    const moved = documentId !== null && urlSyncedDocumentRef.current === documentId
+    urlSyncedDocumentRef.current = documentId
     if (location.pathname === path) return
     // The SEARCH rides along: this writes the address of the document already
     // loaded, so a bare pathname drops a query the reader arrived with — which
     // is how `?v=` never survived to be read here (ADR-0022's note).
-    navigate({ pathname: path, search: location.search }, { replace: isFirstSync })
-  }, [documentPath, navigate, location.search])
+    navigate({ pathname: path, search: location.search }, { replace: isFirstSync || moved })
+  }, [documentPath, documentId, navigate, location.search])
 
   useBrowserRouteSync({
     documentId,
@@ -290,7 +292,7 @@ function useBrowserDocument(
   // `save` carries a label and nothing else, while a checkpoint has to say it
   // is automatic. So it is built once here and handed to both.
   const versionStore = useMemo(
-    () => new BrowserVersionStore({ docs: new BrowserWorkspaceDocs(), index: store }),
+    () => new BrowserVersionStore({ docs: new BrowserWorkspaceRecords(), index: store }),
     [store],
   )
 
@@ -304,6 +306,7 @@ function useBrowserDocument(
   // whenever the backend identity changes, so the not-yet-loaded state is
   // represented as null instead of a throwaway placeholder canvas id.
   const ownEditBaseline = useBrowserOwnEditBaseline(documentId)
+  useBrowserRememberOpen(store, documentId)
   const sync = useDocumentSync(backend, {
     ...ownEditBaseline,
     // The backend delivers the WORKSPACE document; this scopes the session's
@@ -346,18 +349,16 @@ function useBrowserDocument(
         : createBrowserVersionsBackend({
             record: versionsRecord,
             store: versionStore,
+            index: store,
             kind: documentKind,
           }),
-    [versionsRecord, versionStore, documentKind],
+    [versionsRecord, versionStore, store, documentKind],
   )
 
   // The second phase of the page state. `pageState` above is derived from what
   // the INDEX knows; this is what reading the CONTENT said, which can only
   // arrive after the id it needed came out of that first phase.
-  const renderState = refineForContentReadFailure(
-    pageState,
-    isDocumentReadFailure(backendError) ? backendError : null,
-  )
+  const renderState = refineForContentReadFailure(pageState, documentReadFailureOf(backendError))
 
   // This document's conversations and the rail's write door, both through the
   // session for either kind: a note's threads plane is a peer of its body on
@@ -466,13 +467,13 @@ function useBrowserDocument(
       const handle = browserWorkspaceHandleOrNull()
       navigate(handle === null ? indexPath() : workspaceFolderPath(handle, snapshot?.path ?? ''))
     },
+    move: { source: tagsSource, path: documentPath, moveTo: movePath },
   })
 
-  const resolved = browserTerminalAnswer(renderState, backendError, startFresh)
+  const resolved = browserTerminalAnswer(renderState, backendError, startFresh, persistence)
   const openDocumentId = documentId ?? undefined
   const { connections, linkify } = useBrowserConnections({
     index: store,
-    loro: resolvedLoro,
     documentId: openDocumentId,
     path: documentPath,
     stamp: connectionsStamp(documents, openDocumentId),
@@ -502,7 +503,7 @@ function useBrowserDocument(
   const model: DocumentPageModel = {
     scopeKey: documentId,
     documentKind,
-    srTitle: label,
+    srTitle: documentHeading(title, loadedPath),
     sync,
     markdown: {
       body: markdownBody,
@@ -516,6 +517,9 @@ function useBrowserDocument(
       hydrating: documentKind === 'markdown' && !sync.loaded,
     },
     title: { value: title, onChange: onTitleChange },
+    onNameSettled: () => {
+      placeByName().catch((err: unknown) => log.warn('placing a document by its name failed', err))
+    },
     properties: {
       ...documentPropertiesSlot(documentKind, sync),
       status: persistenceFact,
@@ -528,7 +532,9 @@ function useBrowserDocument(
       resolveTitle,
       missingFileRef,
       pickerTargets,
-      createLinkTarget: (path: string) => tagsSource.createDocument(path, 'markdown'),
+      createLinkTarget: async (path: string, name: string) => {
+        await tagsSource.createDocument(path, 'markdown', name)
+      },
       loadReference: browserReferenceLoader,
     },
     openDocument: navigateToDocument,
@@ -541,7 +547,7 @@ function useBrowserDocument(
     versions: versionsSlot({
       backend: versionsBackend,
       workspaceId,
-      path: loadedPath,
+      documentId: openDocumentId,
       // The browser keeper's history column reads its own store, so a save
       // has nothing to announce.
       announceRefresh: () => {},
@@ -552,13 +558,15 @@ function useBrowserDocument(
       // the daemon's `/names`, so `title`/`onTitleChange` stay the source.
       workspaceId,
       path: loadedPath,
+      documentId: openDocumentId,
       keeper: 'browser',
+      saveState: { persistence: writes, connection },
       // The way out of the editor. This page had none until now — the
       // app-shell brand mark was the only exit, and it says nothing about
       // where it goes.
       onNavigateBack: () => {
         const handle = browserWorkspaceHandleOrNull()
-        navigate(handle === null ? indexPath() : workspacePath(handle))
+        navigate(handle === null ? indexPath() : workspaceFolderPath(handle, snapshot?.path ?? ''))
       },
     },
     spatial: {},

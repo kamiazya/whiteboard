@@ -46,6 +46,7 @@ const sources = import.meta.glob(
     './components/workspace-files/use-browser-columns.ts',
     './components/workspace-files/use-debounced-document-search.ts',
     './components/workspace-files/use-device-memory.ts',
+    './components/workspace-files/use-panel-opener.ts',
     './components/workspace-files/use-rename-document.ts',
     './components/workspace-files/use-write-outcome.ts',
     './components/workspace-files/use-document-pointers.ts',
@@ -98,6 +99,8 @@ const PANEL_SEARCH_HOOK = './components/workspace-files/use-debounced-document-s
 // lane and the changed-dot baselines. Extracted from the panel when its
 // file-size budget said so; same SCREEN by the same rule as the two above.
 const PANEL_DEVICE_MEMORY_HOOK = './components/workspace-files/use-device-memory.ts'
+// Every open from the panel, with the ref that mirrors the host's handler.
+const PANEL_OPENER_HOOK = './components/workspace-files/use-panel-opener.ts'
 // The rename dialog's target and its form's in-flight/refusal state; what
 // the panel has to SAY about its last write; the four things it points AT;
 // and the tag vocabulary in use. Same SCREEN by the same rule as the three
@@ -165,6 +168,16 @@ const PANEL_STATE: Record<string, ScopeCoverage> = {
   // delete, which is the worst place for that class of mistake.
   selection: 'cleared on switch',
   renaming: 'cleared on switch',
+  // Where a saved rename landed, spent by the dialog's close; the reset's
+  // cancel drops it too, so a switch never focuses the departed card's path.
+  landing: 'cleared on switch',
+  // Which control opened the rename dialog, and the path it was opened for.
+  // The reset's cancel closes the dialog and the close spends it, but the
+  // close runs AFTER the switch, so a dismissed dialog can focus a card at
+  // the same path in the new workspace. A fix needs the reset to drop it
+  // without the dismiss path doing so (cancel is also the Escape handler).
+  openedFor:
+    'survives: spent by the dialog close, which runs after the switch; the reset needs its own drop, since cancel is also what Escape calls',
   // The rename form's refusal and in-flight flag, named from inside its own
   // hook. Cleared with the dialog, which the reset closes.
   error: 'cleared on switch',
@@ -173,8 +186,8 @@ const PANEL_STATE: Record<string, ScopeCoverage> = {
   // above the hook) can close a dialog left open across a switch.
   renameRef: 'no subject: mirrors the current flow, reassigned every render',
   openRef: 'no subject: mirrors the host’s open handler, reassigned every render',
-  hits: 'cleared on switch',
-  searchDegraded: 'cleared on switch',
+  answer: 'cleared on switch',
+  elapsed: 'cleared on switch',
   staleList: 'cleared on switch',
   pinRefusal: 'cleared on switch',
   // The keeper's vocabulary names the departed workspace's tags; until the
@@ -193,6 +206,8 @@ const PANEL_STATE: Record<string, ScopeCoverage> = {
   columns: 'no subject: how you look, not what at; deliberately persisted across everything',
   rootRef: 'no subject: the panel’s own DOM node',
   onFolderChangeRef: 'no subject: mirrors the callback prop, reassigned every render',
+  flushFolderNamesIntoRef:
+    'no subject: mirrors the folder actions’ `flushInto`, reassigned every render — it exists because document creation sits above the hook that owns pending folder names',
   scopeRef: 'no subject: mirrors the device-memory scope argument, reassigned every render',
   // Mirrors `documents`, which the reset clears, and is reassigned every
   // render, so a switch empties it on the render that follows.
@@ -228,7 +243,9 @@ const DAEMON_INDEX_STATE: Record<string, ScopeCoverage> = {
   loaded: 'cleared on switch',
   loadError: 'cleared on switch',
   createError: 'no subject: a refused create; no path of its own',
-  duplicateError: 'no subject: a refused duplicate; the path it was about is `duplicatingPath`',
+  // A refusal names the workspace it happened in, and the browser keeper's
+  // page drops its own on a switch too.
+  duplicateError: 'cleared on switch',
   creating: 'no subject: an in-flight flag for this screen’s own submit',
   deleting: 'no subject: an in-flight flag; the path it is about is `pendingDelete`',
   generation:
@@ -437,9 +454,17 @@ const DOCUMENT_PAGE_STATE: Record<string, ScopeCoverage> = {
   // discard the live handle instead of a stale one.
   spatialHandle:
     'no subject: the mounted editor’s imperative handle, and the editor is keyed per document — React swaps the handle on a switch without anything here clearing it',
+  selectionSource:
+    'no subject: the mounted editor’s selection source as state, so the Display panel follows it; set by the editor’s callback ref, which React re-runs with the new instance on a switch',
+  showResolvedSource:
+    'no subject: the mounted editor’s resolved-comments view state as state, so the comments panel follows it; set by the editor’s callback ref like the selection source',
+  keeperEditorRefLatest:
+    'no subject: the keeper’s own editor ref, read through a ref so the callback ref stays identity-stable; it names no document',
 }
 
 const BROWSER_DOCUMENT_PAGE_STATE: Record<string, ScopeCoverage> = {
+  urlSyncedDocumentRef:
+    'no subject: remembers which document the address last followed, so a rename moves the URL once; it names the current document by construction',
   // The one that bit: a bare boolean over the keeper's `deleteDocument()`,
   // which acts on whatever document the controller currently holds.
   // Confirmed after a switch, it deleted the document that had arrived.
@@ -456,6 +481,8 @@ const BROWSER_DOCUMENT_PAGE_STATE: Record<string, ScopeCoverage> = {
   // supplies the "list" the old prefixes carried.
   generationRef:
     'no subject: a monotonic stamp ordering list loads — resetting it would revive the stale-resolution race it exists to close',
+  openMovePickerRef:
+    'no subject: the Move to folder picker’s opener, reassigned by MoveOpenDocument on every render from the path it is given — it holds no document of its own, so a switch re-renders it with the new path',
   currentDocumentIdRef:
     'no subject: mirrors the document on screen, reassigned every render — it exists so a duplicate that started under one document can tell, after its awaits, whether it is still the one being looked at. Clearing it on a switch would remove the only thing that knows a switch happened',
   isFirstDocumentUrlSyncRef:
@@ -500,6 +527,8 @@ const DAEMON_DOCUMENT_PAGE_STATE: Record<string, ScopeCoverage> = {
   // same rule, same wording as the browser page's entries for them.
   duplicateError: 'cleared on switch',
   isDuplicating: 'cleared on switch',
+  openMovePickerRef:
+    'no subject: the Move to folder picker’s opener, reassigned by MoveOpenDocument on every render from the path it is given — it holds no document of its own, so a switch re-renders it with the new path',
   currentDocumentIdRef:
     'no subject: mirrors the document on screen, reassigned every render — it exists so a duplicate that started under one document can tell, after its awaits, whether it is still the one being looked at. Clearing it on a switch would remove the only thing that knows a switch happened',
 }
@@ -511,6 +540,7 @@ const CASES = [
       PANEL_COLUMNS_HOOK,
       PANEL_SEARCH_HOOK,
       PANEL_DEVICE_MEMORY_HOOK,
+      PANEL_OPENER_HOOK,
       PANEL_RENAME_HOOK,
       PANEL_WRITE_OUTCOME_HOOK,
       PANEL_POINTERS_HOOK,

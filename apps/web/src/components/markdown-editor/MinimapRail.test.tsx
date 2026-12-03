@@ -112,6 +112,21 @@ describe('MinimapRail', () => {
     expect(getByTestId('markdown-minimap-rail').getAttribute('aria-hidden')).toBe('true')
   })
 
+  // The strip of grey bars beside a note read as a rendering glitch; hovering
+  // it says what it is for.
+  // Hover alone left the strip unexplained to a reader who never hovers it:
+  // it carries a visible label, and a name for a screen reader that meets it.
+  it('is labelled on screen and named for assistive technology', () => {
+    const { getByText, getByRole } = renderRail()
+    expect(getByText('Map')).toBeTruthy()
+    expect(getByRole('img', { name: /document map/i })).toBeTruthy()
+  })
+
+  it('says on hover that it is the document map', () => {
+    const { getByTestId } = renderRail()
+    expect(getByTestId('markdown-minimap-rail').getAttribute('title')).toMatch(/document map/i)
+  })
+
   it('renders nothing but the marker for an empty document', () => {
     const { container } = renderRail({ blocks: [] })
     const rail = container.querySelector('[data-testid="markdown-minimap-rail"]')

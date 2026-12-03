@@ -1,8 +1,12 @@
 import {
   constantRatioMeasureText,
+  refusalCopy,
   SPATIAL_THEME_FONT_FAMILY,
 } from '@kamiazya/whiteboard-canvas-render'
+import { fakeLayoutCore } from '@kamiazya/whiteboard-canvas-render/test-utils'
+import { testLayoutCore } from '@kamiazya/whiteboard-canvas-render/test-utils/node-core'
 import {
+  writeCommentThread,
   writeDocumentKind,
   writeFacets,
   writeMarkdownBody,
@@ -12,6 +16,7 @@ import { fileNode, groupNode, textNode } from '@kamiazya/whiteboard-model/test-u
 import { VISUAL_TAGS_KEY } from '@kamiazya/whiteboard-plugin-visual'
 import { describe, expect, test } from 'vitest'
 import { SnapshotNotFoundError } from '../document-io.js'
+import { REFUSAL_NOTE, refusalNote } from '../render/refusal-note.js'
 import type { ServerDeps } from '../server-deps.js'
 import {
   FakeDocumentStore,
@@ -50,6 +55,7 @@ describe('wb_scene_render tool', () => {
       workspaceId: WORKSPACE_ID,
       documentId: DOCUMENT_ID,
       embedReferences: false,
+      comments: false,
       style: 'clean',
     })
 
@@ -86,6 +92,7 @@ describe('wb_scene_render tool', () => {
       workspaceId: WORKSPACE_ID,
       documentId: DOCUMENT_ID,
       embedReferences: false,
+      comments: false,
       style: 'clean',
     })
 
@@ -106,6 +113,7 @@ describe('wb_scene_render tool', () => {
         workspaceId: WORKSPACE_ID,
         documentId: DOCUMENT_ID,
         embedReferences: false,
+        comments: false,
         style: 'clean',
       }),
     ).rejects.toThrow(SnapshotNotFoundError)
@@ -123,6 +131,7 @@ describe('wb_scene_render tool', () => {
       workspaceId: WORKSPACE_ID,
       documentId: DOCUMENT_ID,
       embedReferences: false,
+      comments: false,
       style: 'clean',
     })
 
@@ -151,6 +160,7 @@ describe('wb_scene_render tool', () => {
       workspaceId: WORKSPACE_ID,
       documentId: DOCUMENT_ID,
       embedReferences: false,
+      comments: false,
       style: 'clean',
     })
 
@@ -185,6 +195,7 @@ describe('wb_scene_render measurer injection', () => {
       workspaceId: WORKSPACE_ID,
       documentId: DOCUMENT_ID,
       embedReferences: false,
+      comments: false,
       style: 'clean',
     })
 
@@ -221,6 +232,7 @@ describe('wb_scene_render style (ADR-0030 decision 6)', () => {
       workspaceId: WORKSPACE_ID,
       documentId: DOCUMENT_ID,
       embedReferences: false,
+      comments: false,
       style: 'clean',
     })
     expect(result.svg).not.toContain('wb-glow')
@@ -232,6 +244,7 @@ describe('wb_scene_render style (ADR-0030 decision 6)', () => {
       workspaceId: WORKSPACE_ID,
       documentId: DOCUMENT_ID,
       embedReferences: false,
+      comments: false,
       style: 'document',
     })
     expect(result.svg).toContain('filterUnits="userSpaceOnUse"')
@@ -243,6 +256,7 @@ describe('wb_scene_render style (ADR-0030 decision 6)', () => {
       workspaceId: WORKSPACE_ID,
       documentId: DOCUMENT_ID,
       embedReferences: false,
+      comments: false,
       style: 'visual.sketch',
     })
     expect(result.svg).toContain('stroke-linecap="round"')
@@ -258,6 +272,7 @@ describe('wb_scene_render style (ADR-0030 decision 6)', () => {
       workspaceId: WORKSPACE_ID,
       documentId: DOCUMENT_ID,
       embedReferences: false,
+      comments: false,
       style: 'visual.sktech',
     })
     await expect(refused).rejects.toThrow(/visual\.sktech/)
@@ -271,6 +286,7 @@ describe('wb_scene_render style (ADR-0030 decision 6)', () => {
         workspaceId: WORKSPACE_ID,
         documentId: DOCUMENT_ID,
         embedReferences: false,
+        comments: false,
         style: 'visual.nope',
       }),
     ).rejects.toThrow(/no theme "visual\.nope" is registered/)
@@ -318,6 +334,7 @@ describe('wb_scene_render declares a theme family only where the measurer holds 
       workspaceId: WORKSPACE_ID,
       documentId: DOCUMENT_ID,
       embedReferences: false,
+      comments: false,
       style: 'document',
     })
     expect(result.svg).toContain('font-family="Yomogi"')
@@ -329,10 +346,13 @@ describe('wb_scene_render declares a theme family only where the measurer holds 
       workspaceId: WORKSPACE_ID,
       documentId: DOCUMENT_ID,
       embedReferences: false,
+      comments: false,
       style: 'document',
     })
     expect(result.svg).not.toContain('Yomogi')
-    expect(result.svg).toContain(`font-family="${SPATIAL_THEME_FONT_FAMILY}"`)
+    // The bundled family leads the declared stack; the generic fallbacks after
+    // the comma are the SVG's own, not a family the measurer answered for.
+    expect(result.svg).toContain(`font-family="${SPATIAL_THEME_FONT_FAMILY},`)
   })
 
   test('with no measurer supplied, only the bundled family is ever declared', async () => {
@@ -341,6 +361,7 @@ describe('wb_scene_render declares a theme family only where the measurer holds 
       workspaceId: WORKSPACE_ID,
       documentId: DOCUMENT_ID,
       embedReferences: false,
+      comments: false,
       style: 'document',
     })
     expect(result.svg).not.toContain('Yomogi')
@@ -382,6 +403,7 @@ describe('wb_scene_render draws the legend (ADR-0040 decision 6)', () => {
       workspaceId: WORKSPACE_ID,
       documentId: DOCUMENT_ID,
       embedReferences: false,
+      comments: false,
       style: 'clean',
     })
     const legend = result.svg.slice(result.svg.indexOf('data-wb-legend'))
@@ -437,6 +459,7 @@ describe('wb_scene_render and a workspace tag library (ADR-0040 decision 5)', ()
       workspaceId: WORKSPACE_ID,
       documentId: DOCUMENT_ID,
       embedReferences: false,
+      comments: false,
       style: 'clean',
     })
 
@@ -524,6 +547,7 @@ describe('wb_scene_render colours a board it draws inside another document', () 
       workspaceId: WORKSPACE_ID,
       documentId: DOCUMENT_ID,
       embedReferences,
+      comments: false,
       style: 'clean',
     })
 
@@ -550,5 +574,153 @@ describe('wb_scene_render colours a board it draws inside another document', () 
     const { svg } = await render(store, true)
     expect(svg).toContain('>db<')
     expect(svg).toContain(FAILING_FILL)
+  })
+})
+
+describe('wb_scene_render comments', () => {
+  const NOTE = textNode({ id: 'n1', x: 0, y: 0, width: 200, height: 50, text: 'ship the plan' })
+
+  async function renderWith(withThread: boolean, comments?: boolean) {
+    const store = new FakeDocumentStore()
+    await seedDoc(store, DOCUMENT_ID, (doc) => {
+      writeSpatialCanvas(doc, { nodes: [NOTE], edges: [] })
+      if (withThread) {
+        writeCommentThread(doc, {
+          id: 't1',
+          anchor: { kind: 'text', nodeId: 'n1', quote: { exact: 'plan' }, start: 0, end: 1 },
+          status: 'open',
+          messages: [{ id: 'm1', body: 'about it' }],
+        })
+      }
+    })
+    const tool = createCanvasRenderSvgTool(await makeDeps(store))
+    const input = canvasRenderSvgInputSchema.parse({
+      workspaceId: WORKSPACE_ID,
+      documentId: DOCUMENT_ID,
+      ...(comments === undefined ? {} : { comments }),
+    })
+    return (await tool.execute(input)).svg
+  }
+
+  test('defaults to leaving the conversation out', async () => {
+    expect(
+      canvasRenderSvgInputSchema.parse({ workspaceId: WORKSPACE_ID, documentId: DOCUMENT_ID })
+        .comments,
+    ).toBe(false)
+    expect(await renderWith(true)).toBe(await renderWith(false))
+  })
+
+  test('draws the conversation when asked to', async () => {
+    expect(await renderWith(true, true)).not.toBe(await renderWith(false))
+  })
+})
+
+describe('wb_scene_render and the core', () => {
+  test('lays the board out through the core ServerDeps hands it', async () => {
+    const store = new FakeDocumentStore()
+    await seedDoc(store, DOCUMENT_ID, (doc) => {
+      writeSpatialCanvas(doc, {
+        nodes: [textNode({ id: 'a', x: 0, y: 0, width: 100, height: 50, text: 'a' })],
+        edges: [],
+      })
+    })
+    // An SVG no layout of this board would draw: the output carries it only
+    // if the core answered it, in the one call that laid the board out.
+    const marked = {
+      kind: 'textRun',
+      text: 'marked',
+      bbox: { x: 0, y: 0, w: 100, h: 20 },
+      baseline: 16,
+      font: { family: 'Roboto', weight: 400, style: 'normal', sizePx: 16 },
+    } as const
+    let asked = 0
+    const svgAsks: unknown[] = []
+    const deps = {
+      ...(await makeDeps(store)),
+      layoutCore: async () => {
+        asked += 1
+        return fakeLayoutCore({
+          layout: {
+            layoutSpatialCanvas: (request) => {
+              svgAsks.push(request.svg)
+              return {
+                scene: { nodes: [marked] },
+                anchors: new Map(),
+                degradations: [],
+                svg: '<svg>from the core</svg>',
+              }
+            },
+          },
+        })
+      },
+    }
+    const result = await createCanvasRenderSvgTool(deps).execute({
+      workspaceId: WORKSPACE_ID,
+      documentId: DOCUMENT_ID,
+      embedReferences: false,
+      comments: false,
+      style: 'clean',
+    })
+    expect(asked).toBe(1)
+    expect(result.svg).toBe('<svg>from the core</svg>')
+    // Drawn in the scene's own envelope, which the output's size reports.
+    expect(svgAsks).toEqual([{ viewBox: 'document' }])
+    expect([result.width, result.height]).toEqual([100, 20])
+  })
+})
+
+describe('wb_scene_render of a board the core refuses', () => {
+  test('draws the notice in place of the board and says why beside the SVG', async () => {
+    const store = new FakeDocumentStore()
+    await seedDoc(store, DOCUMENT_ID, (doc) => {
+      writeSpatialCanvas(doc, {
+        nodes: [textNode({ id: 'a', x: 0, y: 0, width: 100, height: 50, text: 'kept out' })],
+        edges: [],
+      })
+    })
+    const refused = { code: 'input-too-large', reason: 'too-many-elements' } as const
+    const deps = {
+      ...(await makeDeps(store)),
+      layoutCore: async () =>
+        fakeLayoutCore({
+          layout: { layoutSpatialCanvas: () => ({ refused }) },
+          // The notice is drawn by the core that refused the board.
+          query: testLayoutCore().query,
+        }),
+    }
+    const input = {
+      workspaceId: WORKSPACE_ID,
+      documentId: DOCUMENT_ID,
+      embedReferences: false,
+      comments: false,
+      style: 'clean' as const,
+    }
+    const { [REFUSAL_NOTE]: note, ...output } = await createCanvasRenderSvgTool(deps).execute(input)
+    expect(output.svg).toContain(refusalCopy(refused).title)
+    expect(output.svg).not.toContain('kept out')
+    expect(note).toBe(refusalNote(refused))
+    expect(note).toContain('too-many-elements')
+    // The words ride a symbol key: the structured output keeps its one shape.
+    expect(Object.keys(output).sort()).toEqual(['height', 'svg', 'width'])
+  })
+
+  test('says nothing beside an SVG the core drew', async () => {
+    const store = new FakeDocumentStore()
+    await seedDoc(store, DOCUMENT_ID, (doc) => {
+      writeSpatialCanvas(doc, {
+        nodes: [textNode({ id: 'a', x: 0, y: 0, width: 100, height: 50, text: 'a' })],
+        edges: [],
+      })
+    })
+    const { [REFUSAL_NOTE]: note } = await createCanvasRenderSvgTool(await makeDeps(store)).execute(
+      {
+        workspaceId: WORKSPACE_ID,
+        documentId: DOCUMENT_ID,
+        embedReferences: false,
+        comments: false,
+        style: 'clean',
+      },
+    )
+    expect(note).toBeUndefined()
   })
 })

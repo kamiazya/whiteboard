@@ -4,6 +4,7 @@ import { ConnectionsPanel } from '../components/connections/ConnectionsPanel.js'
 import { documentRemoved } from '../components/document-editor/EditorLock.js'
 import { InspectorSegment } from '../components/document-editor/InspectorSegment.js'
 import { DocumentFacetsEditor } from '../components/document-properties/DocumentProperties.js'
+import { requestNotePrint } from '../components/markdown-editor/note-print.js'
 import { ProposalsPanel } from '../components/proposals/ProposalsPanel.js'
 import { CanvasDisplaySettings } from '../components/spatial-editor/CanvasDisplaySettings.js'
 import { InspectorPanel } from '../components/ui/InspectorPanel.js'
@@ -16,7 +17,11 @@ import { VersionPanel } from '../components/workspace-top-bar/VersionPanel.js'
 import type { useCommentsRail } from '../hooks/use-comments-rail.js'
 import type { InspectorKind } from '../lib/inspector.js'
 import { openProposals } from '../lib/open-proposals.js'
-import type { SpatialEditorHandle } from '../lib/spatial/editor-handle.js'
+import type {
+  SelectionSource,
+  ShowResolvedSource,
+  SpatialEditorHandle,
+} from '../lib/spatial/editor-handle.js'
 import type { DocumentPageModel } from './document-page-model.js'
 
 /**
@@ -93,14 +98,17 @@ export function DocumentRowActions({
   onExport,
   onBookmark,
   versionsEnabled,
+  selection,
 }: {
   inspectorSegment: ReactNode
   model: DocumentPageModel
   exportError: string | null | undefined
   notice: string | null
   onExport: (
-    format: Parameters<ReturnType<typeof useSceneExport>['handleExport']>[0],
+    ...args: Parameters<ReturnType<typeof useSceneExport>['handleExport']>
   ) => void | Promise<void>
+  /** The canvas's selection, so a picture can be of it alone. */
+  selection?: SelectionSource | undefined
   onBookmark: () => void
   versionsEnabled: boolean
 }) {
@@ -124,9 +132,12 @@ export function DocumentRowActions({
         </div>
       )}
       <DocumentMenu
-        onExport={(format) => void onExport(format)}
+        onExport={(format, scope) => void onExport(format, scope)}
+        {...(selection === undefined ? {} : { selection })}
+        kind={model.documentKind}
         notice={notice}
         {...(versionsEnabled && !removed ? { onBookmark } : {})}
+        {...(model.documentKind === 'markdown' && !removed ? { onPrint: requestNotePrint } : {})}
         {...(model.slots.menuTriggerRef === undefined
           ? {}
           : { triggerRef: model.slots.menuTriggerRef })}
@@ -159,6 +170,10 @@ export function inspectorPanelsFor(deps: {
   documentKind: DocumentPageModel['documentKind']
   model: DocumentPageModel
   spatialHandle: { current: SpatialEditorHandle | null }
+  /** The attached editor's selection source, as state, so the Display panel follows it. */
+  selectionSource: SelectionSource | undefined
+  /** The attached editor's resolved-conversations view state, for the comments panel's toggle. */
+  showResolvedSource: ShowResolvedSource | undefined
 }): Record<InspectorKind, () => ReactNode> {
   const {
     versions,
@@ -176,13 +191,15 @@ export function inspectorPanelsFor(deps: {
     documentKind,
     model,
     spatialHandle,
+    selectionSource,
+    showResolvedSource,
   } = deps
   return {
     history: () =>
       versions.enabled ? (
         <VersionPanel
           workspaceId={versions.workspaceId}
-          path={versions.path}
+          documentId={versions.documentId}
           documentKind={documentKind}
           onRestored={sync.clearLocalUndo}
           onPreview={setPreview}
@@ -211,6 +228,12 @@ export function inspectorPanelsFor(deps: {
         rail={commentsRail}
         threads={threads.annotations}
         writable={preview === null}
+        {...(showResolvedSource === undefined
+          ? {}
+          : {
+              showResolved: showResolvedSource,
+              onShowResolvedChange: (show: boolean) => spatialHandle.current?.setShowResolved(show),
+            })}
       />
     ),
     proposals: () => (
@@ -280,6 +303,7 @@ export function inspectorPanelsFor(deps: {
             <CanvasDisplaySettings
               canvas={sync.canvas}
               onChange={sync.onChange}
+              {...(selectionSource === undefined ? {} : { selectionSource })}
               {...(model.tags === undefined
                 ? {}
                 : { tagSuggestions: model.tags.inUse, tagLibrary: model.tags.library })}

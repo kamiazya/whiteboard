@@ -132,7 +132,9 @@ const ALWAYS_ON_BUDGET: Record<string, number> = {
   // `package-canvas-render.md` already said. What stays is the rule a session
   // placing code needs and the NAMES (`background-work.ts`, `cycle-check.ts`,
   // `web-app-boundary.test.ts`) a doc-sync guard and a grep look for.
-  '.claude/rules/architecture-map.md': 14,
+  // 15 since the map gained its six-line pointer at the Rust workspace
+  // (`crates.md`, path-scoped, carries the crate table), at 15331 characters.
+  '.claude/rules/architecture-map.md': 15,
   // 27 since `ci-gate` — the one required check ci.yml's jobs aggregate into.
   // It belongs here rather than in a skill because it changes what a session
   // must do when it shards a job: nothing, where before it had to ask a human
@@ -265,8 +267,14 @@ const ALWAYS_ON_BUDGET: Record<string, number> = {
  * total is the reading most likely to be stale, and the four `it`s below
  * separate the cases — a per-file failure names the file that grew, this
  * one names only the corpus.
+ *
+ * 21 when architecture-map.md gained its pointer at the Rust workspace: the
+ * crate table itself went to the path-scoped `crates.md`, so the always-on
+ * set grew by six lines rather than a layer. The room above was spent one
+ * sentence at a time first (CI scoping, 2026-11-06), which this entry
+ * records rather than approves.
  */
-const ALWAYS_ON_TOTAL_BUDGET = 20
+const ALWAYS_ON_TOTAL_BUDGET = 21
 
 /**
  * The largest path-scoped file, tracked separately because it is not paid by
@@ -450,13 +458,11 @@ const ALWAYS_ON_TOTAL_BUDGET = 20
 // importing it would close a cycle. A file list would go stale; the rule
 // that decides where the next overlay goes does not.
 //
-// 142 -> 143 (the tidy decomposition): `tidy.ts` gave up `tidy-axis.ts` and
-// `tidy-bands.ts`, and what a session here has to be told is again the
-// DIRECTION rather than the file list — an axis is a THING, four passes read
-// it, so it is its own module and not filed beside the band pass it was
-// introduced for. The measurements that justified the split are in the PR;
-// what stays is the rule, plus which instrument re-reads it
-// (`tidy-quality.test.ts`, whose columns are pinned exactly).
+// 142 -> 143 (the tidy decomposition): what a session here has to be told is
+// the DIRECTION rather than the file list — an axis is a THING, four passes
+// read it, so it is its own module and not filed beside the band pass it was
+// introduced for (those passes are the core's now; `tidy-quality.test.ts` pins
+// the columns exactly).
 //
 // 143 -> 144 (node composition leaves `spatial-canvas.ts`): the file sat 38
 // characters under the boundary, so ANY accurate update crossed it. What a
@@ -470,7 +476,20 @@ const ALWAYS_ON_TOTAL_BUDGET = 20
 // (~36 KB). The rule keeps each decision's standing statement, the invariants
 // and the names of the guards that hold them; a passage is in one file or the
 // other, never both. Pins only go down on a cut.
-const CANVAS_RENDER_BUDGET = 108
+//
+// 108 -> 107: the contributed edge-router seam was deleted, and the three
+// paragraphs that argued for keeping it went with it.
+//
+// 107 -> 106: the composer and typesetter were deleted (ADR-0054 S18h2); the
+// intro that mapped their files became a page on the switch that asks the core.
+//
+// 106 -> 96: the decisions whose TypeScript went with the layout (the embed
+// contract, the builder, the reference seam, line breaking, the cut) are a
+// line each here, their text moved to the decisions page (ADR-0054 S18j).
+//
+// 96 -> 95: tidy's passes moved to the core (ADR-0054 A4b); the decomposition
+// paragraphs for the three TypeScript modules that held them went.
+const CANVAS_RENDER_BUDGET = 95
 
 // The rule that loads for every edit under `tools/arch-lint/**` — 119-odd test
 // files, so every session that adds a guard reads it, and it grows in exactly
@@ -489,7 +508,14 @@ const CANVAS_RENDER_BUDGET = 108
 // 45 -> 46: one paragraph naming the shared AST helpers, the worker-URL edge,
 // the comparator ban and the v1 refusal coverage guard, each a guard a reader
 // of this directory now meets.
-const TOOL_ARCH_LINT_BUDGET = 46
+//
+// 46 -> 47: the paragraph on the Rust arms — the `.rs` comment lexer and
+// function measure the size, vocabulary and comment guards read through, and
+// the crate-map guard — a new source language, not a new sentence.
+//
+// 47 -> 48: the two guards the determinism and ADR-status work added
+// (`intl-default-locale-ban`, `adr-index-status`), named in one sentence each.
+const TOOL_ARCH_LINT_BUDGET = 48
 
 describe('always-on rule context budget', () => {
   it('charges every session exactly the files this budget names', () => {

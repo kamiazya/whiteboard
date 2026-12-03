@@ -1,7 +1,8 @@
 import {
   okfActorSchema,
+  PATH_SAFE_ID_PATTERN,
+  utf16Max,
   versionLabelSchema,
-  WORKSPACE_ID_PATTERN,
 } from '@kamiazya/whiteboard-model'
 import { z } from 'zod'
 
@@ -103,7 +104,7 @@ export const promotedTrashBytesRequestSchema = z
 export type PromotedTrashBytes = z.infer<typeof promotedTrashBytesRequestSchema>
 
 /** A version id the daemon can key a row by — the character class its validator admits. */
-const promotedVersionIdSchema = z.string().max(64).regex(WORKSPACE_ID_PATTERN)
+const promotedVersionIdSchema = utf16Max(z.string(), 64).regex(PATH_SAFE_ID_PATTERN)
 
 /**
  * One saved version of a promoted document, as the browser keeper recorded
@@ -178,7 +179,7 @@ export const PROMOTE_MAX_JUDGED_SIZE = 1_000_000_000
  * documents a workspace holds. A browser past it leaves the rest behind and
  * names them, as it does a trashed document too large for the body.
  */
-export { WORKSPACE_MAX_DOCUMENTS as PROMOTE_MAX_TRASH } from '@kamiazya/whiteboard-ports'
+export { WORKSPACE_MAX_DOCUMENTS as PROMOTE_MAX_TRASH } from '@kamiazya/whiteboard-model'
 
 /**
  * The evidence a person was present when a row was written (ADR-0039).

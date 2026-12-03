@@ -32,7 +32,7 @@ const { LibsqlDocumentStore } = await import('../store/libsql/libsql-document-st
 const { createIsolatedDb } = await import('../store/db/test-helpers.js')
 const { makeSpatialDocWithImage } = await import('../../shared/test-utils/spatial-doc.js')
 
-const WORKSPACE = 'ws_purge_route'
+const WORKSPACE = '01ZVMBX373EJEQTXN7RWC87R6P'
 
 let handle: Awaited<ReturnType<typeof createIsolatedDb>>
 
@@ -65,12 +65,7 @@ function purge() {
 describe('POST purge-dangling against the real store', () => {
   it('answers 503 and deletes nothing when a saved version is corrupt', async () => {
     await saveDocument(WORKSPACE, 'page', makeSpatialDocWithImage('only-then'))
-    const saved = await new FileVersionStore().save(
-      WORKSPACE,
-      'page',
-      makeSpatialDocWithImage('only-then'),
-      { auto: false },
-    )
+    const saved = await new FileVersionStore().save(WORKSPACE, 'page', { auto: false })
     await saveDocument(WORKSPACE, 'page', makeSpatialDocWithImage('now'), { overwrite: true })
     await handle.db
       .updateTable('versions')

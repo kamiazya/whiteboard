@@ -2,7 +2,6 @@
  * The empty-canvas branch: paste-with-fragment, creation entries, the
  * conditional document/image entries, and Tidy at >=2 nodes.
  */
-import { tidyBoxes, tidyNodes } from '@kamiazya/whiteboard-canvas-render'
 import type { SpatialCanvas } from '@kamiazya/whiteboard-model'
 import {
   ClipboardPaste,
@@ -22,6 +21,7 @@ import type { CanvasCommands } from '../canvas-commands.js'
 import { CREATION_LABELS } from '../creation-labels.js'
 import { type ImagePicker, openImagePicker } from '../ImageIntake.js'
 import { commentHereItem, resolvedCommentsItem } from './annotation-verbs.js'
+import { tidyAndAnnounce } from './arrange-bands.js'
 
 export interface CanvasMenuItemsInput {
   readonly point: Point
@@ -113,13 +113,7 @@ export function canvasMenuItems({
     emptyItems.push({
       label: 'Tidy canvas',
       icon: <Sparkles />,
-      onSelect: () =>
-        applyBoxMoves(
-          tidyNodes(tidyBoxes(canvasRef.current.nodes), {
-            locked: isLocked,
-            edges: canvasRef.current.edges,
-          }),
-        ),
+      onSelect: () => tidyAndAnnounce({ canvas: canvasRef.current, isLocked, applyBoxMoves }),
     })
   }
   // Its own band: a comment is not content, so it sits apart from the

@@ -21,8 +21,14 @@
  * display — at zoom 0.25 the same wobble covers four times the document.
  */
 
-import { type CanvasLine, MAX_BENDS } from '@kamiazya/whiteboard-model'
-import { VISUAL_EDGES_KEY, VISUAL_INK_KEY } from '@kamiazya/whiteboard-plugin-visual'
+import { type CanvasEdge, type CanvasLine, MAX_BENDS } from '@kamiazya/whiteboard-model'
+import {
+  resolveEdgeOwnStyle,
+  VISUAL_EDGES_KEY,
+  VISUAL_INK_KEY,
+  VISUAL_STROKE_KEY,
+} from '@kamiazya/whiteboard-plugin-visual'
+import type { PenStyle } from './pen-style.js'
 import type { Point } from './viewport.js'
 
 /**
@@ -210,4 +216,38 @@ export function freehandLine(
       ...(group === undefined ? {} : { [VISUAL_INK_KEY]: { group } }),
     },
   }
+}
+
+/**
+ * The stroke as the pen it was drawn with paints it: the pen's colour as the
+ * line's own `color`, and its weight as `visual.stroke/v0`. The default pen
+ * writes neither — no colour is the theme's ink and `thin` is the absent
+ * weight — so ink drawn with an untouched pen stays bare.
+ */
+export function withPen(line: CanvasLine, pen: PenStyle): CanvasLine {
+  const color = pen.color === undefined ? {} : { color: pen.color }
+  if (pen.width === 'thin') return { ...line, ...color }
+  return {
+    ...line,
+    ...color,
+    facets: { ...line.facets, [VISUAL_STROKE_KEY]: { width: pen.width } },
+  }
+}
+
+/**
+ * Whether an element is a stroke somebody DREW rather than a line ruled
+ * between two points: both ends free, and drawn as the curve `freehandLine`
+ * asks for. Its bends are the samples the hand left, not points anyone
+ * placed, so offering each as a grab point turns a drawing into a fence of
+ * handles that a press on the stroke can only ever bend.
+ */
+export function isFreehandStroke(element: CanvasEdge | CanvasLine): boolean {
+  if (!('kind' in element.from) || !('kind' in element.to)) return false
+  if (element.from.kind !== 'point' || element.to.kind !== 'point') return false
+  return isCurvedLine(element)
+}
+
+/** Whether the renderer rounds this element's corners into a curve. */
+export function isCurvedLine(element: CanvasEdge | CanvasLine): boolean {
+  return resolveEdgeOwnStyle(element).routing === 'curved'
 }

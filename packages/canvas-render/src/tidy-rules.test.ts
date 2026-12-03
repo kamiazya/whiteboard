@@ -2,8 +2,10 @@
 // open: which frames scope lets grow, every anchor the margin's yield reads
 // on both axes, what makes a hub swap, and who a unit's root claims.
 import { describe, expect, it } from 'vitest'
+import { tidyNodes } from './test-utils/tidy-core.js'
 import type { TidyNode } from './tidy.js'
-import { tidyNodes } from './tidy.js'
+
+const TIDY_MARGIN_PX = 32
 
 const box = (
   id: string,
@@ -14,8 +16,38 @@ const box = (
   frame: TidyNode['frame'] = false,
 ): TidyNode => ({ id, frame, x, y, width, height })
 
+const holds = (frame: TidyNode, node: TidyNode) =>
+  node.x >= frame.x &&
+  node.y >= frame.y &&
+  node.x + node.width <= frame.x + frame.width &&
+  node.y + node.height <= frame.y + frame.height
+
+const applyMoves = (
+  nodes: readonly TidyNode[],
+  moves: readonly { id: string; x: number; y: number; width?: number; height?: number }[],
+) =>
+  nodes.map((n) => {
+    const m = moves.find((mv) => mv.id === n.id)
+    return m === undefined
+      ? n
+      : { ...n, x: m.x, y: m.y, width: m.width ?? n.width, height: m.height ?? n.height }
+  })
+
 const edges = (pairs: readonly (readonly [string, string])[]) =>
   pairs.map(([fromNode, toNode]) => ({ from: { node: fromNode }, to: { node: toNode } }))
+
+describe('what counts as clear', () => {
+  it('a box exactly one margin from its neighbour is already clear of it', () => {
+    // The margin is the clearance tidy KEEPS, so a gap of exactly that much
+    // is a gap it is done with: `b` stays where it is while `a` lines its
+    // centre up with `c`'s and lands one margin short of `b`.
+    const nodes = [box('c', 0, 200, 200, 80), box('a', 44, 0, 120, 80), box('b', 192, 0, 200, 80)]
+    const moves = tidyNodes(nodes)
+    expect(moves.find((m) => m.id === 'b')).toBeUndefined()
+    const a = moves.find((m) => m.id === 'a')
+    expect(a === undefined ? undefined : a.x + 120 + TIDY_MARGIN_PX).toBe(192)
+  })
+})
 
 describe('scope and the frames it lets grow', () => {
   it('a frame neither in scope nor holding anything in scope is not grown', () => {
@@ -130,6 +162,53 @@ describe('what makes a hub swap', () => {
     expect(moves).toEqual(hubSwapped)
   })
 
+  it('a hub between its partners stays put, however wide the far one is', () => {
+    // Lying to the left means ending left of the hub: `right` is wider than
+    // the hub and its gap together, which says nothing about which side it
+    // lies on.
+    const nodes = [box('left', 0, 0), box('hub', 160, 0), box('right', 304, 0, 200)]
+    const moves = tidyNodes(nodes, {
+      edges: edges([
+        ['hub', 'left'],
+        ['hub', 'right'],
+      ]),
+    })
+    expect(moves).toEqual([])
+  })
+
+  it('a box a whole band off the hub row is not along it', () => {
+    const nodes = [
+      box('hub', 40, 0, 160, 60),
+      box('near', 264, 24, 160, 60),
+      box('far', 488, 0, 160, 60),
+    ]
+    const moves = tidyNodes(nodes, {
+      edges: edges([
+        ['hub', 'near'],
+        ['hub', 'far'],
+      ]),
+    })
+    expect(moves).toEqual([])
+  })
+
+  it('a frame is never a partner, even when its member is listed first', () => {
+    // A frame's order is its members' business, whichever of a unit's
+    // members comes first in the document.
+    const nodes = [
+      box('m', 280, 32, 160, 60),
+      box('hub', 40, 0, 160, 60),
+      box('near', 264, 0, 208, 124, true),
+      box('far', 520, 0, 160, 60),
+    ]
+    const moves = tidyNodes(nodes, {
+      edges: edges([
+        ['hub', 'near'],
+        ['hub', 'far'],
+      ]),
+    })
+    expect(moves.find((m) => m.id === 'hub')).toBeUndefined()
+  })
+
   it('a self-loop does not stop a hub from swapping', () => {
     const moves = tidyNodes(fanRow(), {
       edges: edges([
@@ -182,19 +261,50 @@ describe('what makes a hub swap', () => {
 })
 
 describe('who a unit root claims', () => {
-  it('a frame another frame claims is its member, not a second unit for the boxes past it', () => {
-    // `inner` is no group's full contents, so it is a root by the rule, but
-    // `outer` claimed it first. The box inside `inner` and past `outer`'s
-    // edge is then a singleton; scooping it under the claimed frame grows a
-    // frame that is somebody else's member and carries the box off its row.
+  it('a frame claimed by another brings the boxes it holds past that frame', () => {
+    // `inner` is mostly inside `outer`, so it nests there; `n` is inside
+    // `inner` and past `outer`'s edge. Left a singleton, `n` would be a
+    // unit beside `outer` and the overlap pass would carry it out of the
+    // frame it was drawn in. Claimed with `inner`, it is tidied inside it,
+    // and each frame grows to hold what it holds.
     const nodes = [
       box('outer', 0, 0, 400, 200, true),
       box('inner', 200, 0, 300, 200, true),
       box('n', 420, 50, 60, 60),
     ]
-    const moves = tidyNodes(nodes)
-    // It rides with its owner, ungrown.
-    expect(moves.find((m) => m.id === 'inner')).toEqual({ id: 'inner', x: 200, y: 32 })
-    expect(moves.find((m) => m.id === 'n')?.y).toBe(48)
+    const after = applyMoves(nodes, [...tidyNodes(nodes)])
+    const at = (id: string) => after.find((b) => b.id === id) as TidyNode
+    expect(holds(at('inner'), at('n'))).toBe(true)
+    expect(holds(at('outer'), at('inner'))).toBe(true)
+  })
+
+  it('of two equal frames the earlier holds the later, wherever their container is listed', () => {
+    // Equal areas go to the earlier frame in document order. `twin` is the
+    // same size as `straddler` and mostly inside it, and less than half of
+    // it is inside `outer` — so it is in `outer` only through `straddler`,
+    // and listing `outer` last must not hand `twin` the claim instead.
+    const nodes = [
+      box('straddler', 704, 104, 504, 104, true),
+      box('twin', 800, 104, 504, 104, true),
+      box('outer', 0, 0, 1000, 400, true),
+    ]
+    const after = applyMoves(nodes, [...tidyNodes(nodes)])
+    const at = (id: string) => after.find((b) => b.id === id) as TidyNode
+    expect(holds(at('straddler'), at('twin'))).toBe(true)
+    expect(holds(at('outer'), at('straddler'))).toBe(true)
+  })
+
+  it('a box that is not a frame never holds one, however much of it covers', () => {
+    // Only a frame collects what lies over it. A text box drawn across a
+    // whole frame is a neighbour, so the frame still roots its own unit and
+    // carries its member wherever the overlap pass sends it.
+    const nodes = [
+      box('note', 0, 0, 600, 400),
+      box('grp', 100, 100, 200, 100, true),
+      box('m', 116, 116, 100, 60),
+    ]
+    const after = applyMoves(nodes, [...tidyNodes(nodes)])
+    const at = (id: string) => after.find((b) => b.id === id) as TidyNode
+    expect(holds(at('grp'), at('m'))).toBe(true)
   })
 })

@@ -1,13 +1,10 @@
-import { documentContainers, readDocumentKind } from '@kamiazya/whiteboard-loro-adapter'
+import { type DocumentContent, documentEditWrites, lease } from '@kamiazya/whiteboard-loro-adapter'
 import type { DocumentIndex } from '@kamiazya/whiteboard-ports'
-import { linkifyMentionsIn } from '@kamiazya/whiteboard-reference-graph'
-import {
-  BrowserWorkspaceDocs,
-  openWorkspaceOrNull,
-  saveAndAnnounce,
-} from './browser-workspace-docs.js'
+import { planLinkifyMentions } from '@kamiazya/whiteboard-reference-graph'
+import { z } from 'zod'
+import { editWorkspaceRecord } from './browser-record-edit.js'
 import { getBrowserWorkspaceId } from './browser-workspace-id.js'
-import { touchContentTimestamp } from './loro-store.js'
+import { touchContentTimestamp } from './content-timestamp.js'
 
 /**
  * The browser keeper's half of the Connections panel's **Link**: turn the
@@ -15,7 +12,7 @@ import { touchContentTimestamp } from './loro-store.js'
  * and answer how many.
  *
  * What a link is written as, which spans count, and what a board keeps are
- * the shared `linkifyMentionsIn`'s — the daemon runs the same function. What
+ * the shared `planLinkifyMentions`'s — the daemon runs the same function. What
  * is the browser's is WHERE the source lives: a node of this browser's
  * workspace record, edited in place and saved as an incremental update, so the
  * edit is an ordinary CRDT edit that merges with anyone else's rather than a
@@ -35,23 +32,30 @@ export async function linkifyBrowserMentions(
   if (source === undefined) throw new Error(`No document ${sourceDocumentId} to link from.`)
   if (target === undefined) throw new Error(`No document ${targetDocumentId} to link to.`)
   // Nothing names a document with no display name, so there is no prose to find.
-  if (target.name === undefined) return 0
+  const name = target.name
+  if (name === undefined) return 0
 
-  const docs = new BrowserWorkspaceDocs(dbName)
-  const workspace = await openWorkspaceOrNull(docs)
-  if (workspace === null) throw new Error('The workspace could not be opened to add the links.')
-  const containers = documentContainers(workspace, sourceDocumentId)
-  const linked = linkifyMentionsIn(
-    containers,
-    source.kind ?? readDocumentKind(containers) ?? 'spatial',
-    {
-      documentId: target.documentId,
-      path: target.path,
-      name: target.name,
+  const linked = await editWorkspaceRecord(
+    'The workspace could not be opened to add the links.',
+    dbName,
+    async (record) => {
+      const content = await lease.read(
+        record,
+        { query: 'documentContent', args: { documentId: sourceDocumentId, kind: source.kind } },
+        z.custom<DocumentContent>(),
+      )
+      const plan = planLinkifyMentions(content, {
+        documentId: target.documentId,
+        path: target.path,
+        name,
+      })
+      return {
+        value: plan.edit === null ? 0 : plan.linked,
+        writes: plan.edit === null ? [] : documentEditWrites(plan.edit, sourceDocumentId),
+      }
     },
   )
   if (linked === 0) return 0
-  await saveAndAnnounce(docs, workspaceId, workspace)
   await touchContentTimestamp(sourceDocumentId, dbName)
   return linked
 }

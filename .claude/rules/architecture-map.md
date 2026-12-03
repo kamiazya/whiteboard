@@ -5,37 +5,45 @@ Package boundaries are cut by **runtime requirements**, not by feature. The shar
 | Package | Role | Checked dependencies |
 |---|---|---|
 | `packages/model` | Zod schemas for the whiteboard document model (single source of truth) | zod only |
-| `packages/codec` | OKF Markdown / JSON Canvas serialize+parse, remark pipeline | model, remark, unified, yaml, zod |
+| `packages/codec` | OKF Markdown / JSON Canvas serialize+parse, the reference grammar | model, yaml, zod |
 | `packages/scene` | the scene VOCABULARY and the renderer/plugin contract — what a laid-out document is, and the shape a plugin contributes. Types only; it exists for its position, below both sides | model, facet-engine |
-| `packages/canvas-render` | layout, SVG backend, sceneDigest, and the render theme layer (ADR-0030) — the scene vocabulary it produces is `scene`'s | model, codec, scene, plugin-visual, facet-engine, zod, css-line-break, lowlight, highlight.js |
+| `packages/canvas-render` | the SVG backend, sceneDigest, tidy, hit testing and the render theme layer (ADR-0030), plus the requests a root asks the Rust layout core and the answers it reads back (ADR-0054) — the scene vocabulary is `scene`'s | model, codec, scene, plugin-visual, facet-engine, zod, lowlight, highlight.js |
 | `packages/ports` | store/sync port contracts + Symbol `TOKENS` | model, zod |
 | `packages/facet-engine` | the facet engine (ADR-0013): definePlugin/defineFacet, registry, write validation, compat resolution. Knows no plugin | zod only |
-| `packages/search` | lexical search: dictionary-free tokenizer (latin words, CJK bigrams), BM25 ranking, snippets, and the one definition of a document's searchable text | model |
+| `packages/core-wasm` | the Rust core's wasm artifact behind a thin shim: init from bytes or a module a root hands it, an ABI check, one typed call per operation (ADR-0054) | model, scene |
+| `packages/search` | lexical search as a dispatch to the Rust core a realm installs (`installSearchCore`, declared structurally like codec's): the dictionary-free tokenizer (latin words, CJK bigrams), BM25 ranking, snippets and the one definition of a document's searchable text are the core's | model |
 | `packages/loro-adapter` | LoroDoc<->model bridge, and which uploaded files a workspace still names (`scanFileReferences`, both keepers' file collection) | model, loro-crdt, zod |
-| `packages/reference-graph` | what documents point at: per-document facts, the backlink/mention aggregate, and the digest-validated cache over one keeper port | model, codec, ports, loro-adapter, search, loro-crdt, zod |
+| `packages/reference-graph` | what documents point at: per-document facts, the backlink/mention aggregate, and the digest-validated cache over one keeper port | model, codec, ports, loro-adapter, search, zod |
 | `packages/workspace-index` | the `DocumentIndex` port over a workspace's Loro tree — one implementation for both roots, since a tree-backed index differs between them in nothing | model, ports, loro-adapter, loro-crdt |
-| `packages/history` | a document's history as pure mechanics over the workspace record: the checkpoint scheduler, version retention, and frontier encoding. Both keepers run them; where the rows live stays in each root. Branch operations and merge planning lived here until ADR-0029 retired the branch | model, loro-crdt |
+| `packages/history` | a document's history as pure mechanics over the workspace record: the checkpoint scheduler, version retention, and frontier encoding. Both keepers run them; where the rows live stays in each root. Branch operations and merge planning lived here until ADR-0029 retired the branch | model |
 | `packages/server-core` | `/api/v1` Hono routes + MCP tool definitions, exposed as `createServer(deps)` | model, codec, canvas-render, ports, loro-adapter, facet-engine, plugin-visual, search, reference-graph, hono, zod, loro-crdt |
 | `packages/facet-ui` | the facet system's React half, as a LIBRARY: primitives, the validated writer, the derived form. Knows no plugin | facet-engine, react, lucide-react |
 | `packages/plugin-visual` | the bundled `visual` plugin as an ordinary plugin package — data half at `.`, render contribution at `/render`, React half at `/ui`, shortcode tables at `/emoji*` and `/icons/shortcode` | facet-engine, facet-ui, model, scene, react, zod |
 | `packages/daemon-client` | the daemon's browser-safe client half: the `/api` Zod contracts the web app parses, the SSE backend and stream hub, `api-client`, the extension bridge, the read-plane and replica-key helpers, and the shared backend contract suites. Extracted from mcp-server so browser-safety is structural (this table scans it); consumed by both roots | model, server-core, zod, @opentelemetry/api, multiformats |
-| `packages/canvas-viewer` | Read-only spatial-canvas scene viewer UI (renders canvas-render SVG), shared between `apps/web` and the MCP Apps widget | model, codec, canvas-render, `@modelcontextprotocol/ext-apps`, react, zod |
-| `packages/mcp-server` | Node composition root: CLI, stdio, local store impls, resvg, Inversify container | model, codec, canvas-render, canvas-viewer, ports, loro-adapter, facet-engine, plugin-visual, server-core, workspace-index, daemon-client, history |
+| `packages/canvas-viewer` | Read-only spatial-canvas scene viewer UI (renders canvas-render SVG), shared between `apps/web` and the MCP Apps widget | model, canvas-render, `@modelcontextprotocol/ext-apps`, react, zod |
+| `packages/mcp-server` | Node composition root: CLI, stdio, local store impls, resvg, Inversify container | model, codec, canvas-render, canvas-viewer, core-wasm, ports, loro-adapter, facet-engine, plugin-visual, server-core, workspace-index, daemon-client, history |
 | `apps/extension` | the browser extension (ADR-0050): relays the hosted app to the native host | daemon-client |
-| `apps/web` | Browser composition root: Canvas API backend, IndexedDB store impls, read-write spatial canvas editor, markdown editor | loro-adapter, model, codec, canvas-render, canvas-viewer, ports, facet-engine, facet-ui, plugin-visual, search, reference-graph, workspace-index, daemon-client, history + port impls |
+| `apps/web` | Browser composition root: Canvas API backend, IndexedDB store impls, read-write spatial canvas editor, markdown editor | loro-adapter, model, codec, canvas-render, canvas-viewer, core-wasm, ports, facet-engine, facet-ui, plugin-visual, search, reference-graph, workspace-index, daemon-client, history + port impls |
+
+**The Rust workspace under `crates/` is a second map with the same shape**
+(ADR-0054): layers core < ports < ops < adapters < mechanics < bindings, every
+target crate declared before it exists, checked both ways by `cargo xtask
+arch-map`. Its table, gates and mechanics are the path-scoped
+`.claude/rules/crates.md`; the requirements are
+`docs/contributing/quality-requirements.md`.
 
 **A third-party dependency is judged by that criterion, not by a quota.** The
 `allowedThirdParty` lists in `architecture-map.ts` are a RECORD of what has
 been checked against it — not a cap, and not a statement that the shared layer
 is closed. A package that runs unchanged on all three runtimes and does not
 break the published build may be added; say in the entry what you checked, the
-way `css-line-break`'s does ("Pure and DOM-free, so it holds in Node, the
-browser and a worker alike — verified before adopting").
+way `lowlight`'s does ("Pure JS, no DOM and no `node:*`, so it holds on Node,
+the browser and a Worker alike").
 
 What the criterion actually rejects is worth reading, because it is not
-weight: BudouX is *vendored* rather than depended on because depending on it
-drags in linkedom and the native canvas package and breaks the published
-build. Nothing here has ever been refused for being one dependency too many.
+weight: BudouX was *vendored* rather than depended on (until the Rust core
+took line breaking over) because depending on it drags in linkedom and the
+native canvas package and breaks the published build. Nothing here has ever been refused for being one dependency too many.
 A shared package's SOURCE is also read against this table: `source-direction-check.test.ts` fails a workspace import the row does not allow, even one declared as a devDependency.
 
 This is worded explicitly because the list-shaped enforcement teaches the
@@ -46,7 +54,7 @@ no DOM and no `node:*`, and met the criterion on sight.
 
 Absolute rules:
 
-1. Shared-layer packages (`scan-packages.ts`'s `SHARED_LAYER_PACKAGES`: model, codec, canvas-render, ports, facet-engine, loro-adapter, search, reference-graph, workspace-index, history, scene, daemon-client, server-core) must not import `node:*`, DOM globals, or `inversify`. `plugin-visual` is held to the `node:*`/`inversify` half only: its `/ui` half is React by design, while its DEFAULT entry must stay react-free because `canvas-render` imports it — a split no dependency list can see; `plugin-visual-default-entry-react-free.test.ts` holds it. `canvas-viewer` is a browser-runtime UI package, so DOM globals are its normal job — it is held only to the `node:*`/`inversify` half of this rule (plus one exempted build-time `Buffer` use in `widget/build-fonts-module.ts`; see its `exemptBoundaryFiles` entry in `architecture-map.ts`).
+1. Shared-layer packages (`scan-packages.ts`'s `SHARED_LAYER_PACKAGES`: model, codec, canvas-render, ports, facet-engine, loro-adapter, search, reference-graph, workspace-index, history, scene, daemon-client, server-core, core-wasm) must not import `node:*`, DOM globals, or `inversify`. `plugin-visual` is held to the `node:*`/`inversify` half only: its `/ui` half is React by design, while its DEFAULT entry must stay react-free because `canvas-render` imports it — a split no dependency list can see; `plugin-visual-default-entry-react-free.test.ts` holds it. `canvas-viewer` is a browser-runtime UI package, so DOM globals are its normal job — it is held only to the `node:*`/`inversify` half of this rule (plus one exempted build-time `Buffer` use in `widget/build-fonts-module.ts`; see its `exemptBoundaryFiles` entry in `architecture-map.ts`).
 2. Dependencies flow only in the table's direction. Composition roots (`mcp-server`, `apps/web`) are never imported by shared packages or by `canvas-viewer` — BOTH are registered in `architecture-map.ts` so `direction-check.ts` catches a reverse import, and both have their own manifest direction-checked via `scan-packages.ts`'s `COMPOSITION_ROOTS` (`mcp-server`'s and `apps/web`'s SOURCE stays out of the boundary scan — they are the packages allowed `node:*`/DOM/inversify; `apps/extension`'s is scanned like a shared package's, with `dom-global` exempt in `content.ts` alone, the page script; the background service worker has no DOM). The daemon's browser-safe client half is `daemon-client`, a shared-layer package both roots may consume — apps/web reads it directly, and `mcp-server` inlines it into its published dist via tsdown `noExternal`. Neither root depends on the other; `web-app-boundary.test.ts` pins that apps/web has no `@kamiazya/whiteboard-mcp` import at all. `apps/web` was absent from the table until this guard was added, so a shared package taking a dependency on it would have passed.
 3. Unsure where code goes → the table above and the path-scoped `.claude/rules/package-<name>.md` of the nearest package; DI wiring is `package-mcp-server.md`.
 4. What to CALL the thing you are placing is `.claude/rules/vocabulary.md` (always-on): ADR-0009's Document model, plus the standing rule that a session fixes vocabulary violations in whatever it already touches, without preserving backward compatibility for internal names.
@@ -138,12 +146,14 @@ which is now EMPTY.
 It carried one entry: a source-level loop between `plugin-visual` and `canvas-render` closed only by type-only imports, which no manifest can see. The dissolution landed as `packages/scene`; the history, with a correction, is `package-scene.md`. The guard did not retire with the cycle: `plugin-visual/src/renderer-independence.test.ts` pins that there is no import of the renderer AT ALL, type-only or otherwise.
 
 
-`lowlight` is a DEFAULT, not an opt-in: `layoutSpatialCanvas` supplies this
-package's own tokeniser the way it supplies codec's markdown parser, because
-every surface that lays a body out wants it. It shipped opt-in first, behind a
-subpath, and a step repeated at four call sites got missed — export drew every
-fence plain while the editor coloured it. `highlightCode` remains an option, so a
-caller can substitute a tokeniser or pass a no-op.
+`lowlight` is the HOST's tokeniser, and a DEFAULT, not an opt-in: the Rust
+layout core asks its host for a code fence's tokens rather than holding a
+highlighter (owner decision q75), and every request canvas-render builds hands
+it the one host module, `highlight/lowlight.ts`'s `highlightCode`. It shipped
+opt-in first, behind a subpath, and a step repeated at four call sites got
+missed — export drew every fence plain while the editor coloured it. No caller
+substitutes a tokeniser any more: the option went with the TypeScript layout,
+so every surface colours a fence alike.
 
 
 **What a document points at is resolved in ONE place, and passed as a

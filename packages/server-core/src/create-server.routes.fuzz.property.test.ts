@@ -17,7 +17,11 @@
  * at all, and as text that is not JSON — because the parse that answers
  * 400 for the last two is a branch the schema-drawn body never reaches.
  */
-import { documentIdSchema, documentPathSchema, workspaceIdSchema } from '@kamiazya/whiteboard-model'
+import {
+  documentIdSchema,
+  documentPathSchema,
+  workspaceCanonicalIdSchema,
+} from '@kamiazya/whiteboard-model'
 import {
   afterAllFloor,
   arbitraryForSchema,
@@ -55,6 +59,7 @@ import {
   linkifyMentionsInputSchema,
   linkifyMentionsOutputSchema,
 } from './tools/linkify-mentions.js'
+import { setTagLibraryInputSchema, setTagLibraryOutputSchema } from './tools/tag-library-write.js'
 
 /**
  * A path segment the URL parser leaves alone. `.` and `..` are resolved
@@ -84,7 +89,7 @@ const OKF_NOTE = '---\ntype: note\ntags: [a]\n---\n# Title\n\nA body.\n'
 
 /** Ids and paths inside a body follow the seeded workspace the way the tool lane's do. */
 const override = (path: string, schema: z.ZodTypeAny): fc.Arbitrary<unknown> | undefined => {
-  if (sameSchema(schema, workspaceIdSchema)) return fc.constant(SEEDED_WORKSPACE_ID)
+  if (sameSchema(schema, workspaceCanonicalIdSchema)) return fc.constant(SEEDED_WORKSPACE_ID)
   if (sameSchema(schema, documentIdSchema)) {
     return fc.constantFrom(SEEDED_SPATIAL_ID, SEEDED_MARKDOWN_ID, MISSING_DOCUMENT_ID)
   }
@@ -147,7 +152,7 @@ const searchQueryArb = arbitraryForSchema(documentSearchInputSchema, { override 
 
 interface Route {
   readonly name: string
-  readonly method: 'GET' | 'POST' | 'DELETE'
+  readonly method: 'GET' | 'POST' | 'PUT' | 'DELETE'
   /** The pattern Hono registers, so the table is checked against what the app actually serves. */
   readonly pattern: string
   /** The schema the route parses with — one per row, and the row's own generator draws from it. */
@@ -235,6 +240,20 @@ const ROUTES: readonly Route[] = [
       path: `${ws(w)}/document-tags`,
       seeded: w === SEEDED_WORKSPACE_ID,
     })),
+  },
+  {
+    name: 'PUT tag-library',
+    method: 'PUT',
+    pattern: '/api/v1/workspaces/:workspaceId/tag-library',
+    schema: setTagLibraryInputSchema,
+    response: setTagLibraryOutputSchema,
+    request: fc
+      .tuple(workspaceArb, bodyArb(setTagLibraryInputSchema, ['workspaceId']))
+      .map(([w, body]) => ({
+        path: `${ws(w)}/tag-library`,
+        body,
+        seeded: w === SEEDED_WORKSPACE_ID,
+      })),
   },
   {
     name: 'POST documents/:id/linkify-mentions',

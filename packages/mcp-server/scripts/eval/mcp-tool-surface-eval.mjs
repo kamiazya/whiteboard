@@ -37,6 +37,7 @@ import {
   trackChild,
 } from './lib/live-children.mjs'
 import { facetLine } from './lib/report-line.mjs'
+import { loadSpatialReader } from './lib/spatial-reader.mjs'
 import { connectWhiteboard, LAUNCHER } from './lib/whiteboard-client.mjs'
 import { TASKS, tagLibrary } from './tasks.mjs'
 
@@ -66,7 +67,8 @@ const { constantRatioMeasureText, createSpatialTheme, layoutSpatialCanvas, withD
 const { scoreComposition, scoreDrawing, scoreFacets } = await import(
   '@kamiazya/whiteboard-canvas-render/scoring'
 )
-const { parseSpatial } = await import('@kamiazya/whiteboard-codec')
+// What a model drew is read through the Rust core, as the daemon reads it.
+const parseSpatial = await loadSpatialReader()
 
 const arg = (name, fallback) => valued.get(name) ?? fallback
 
@@ -452,7 +454,10 @@ async function runOnce(task, trial) {
           type: 'stdio',
           command: process.execPath,
           args: [LAUNCHER],
-          env: { WHITEBOARD_DATA_DIR: join(dir, 'data'), WHITEBOARD_NO_WATCH: '1' },
+          env: {
+            WHITEBOARD_DATA_DIR: join(dir, 'data'),
+            WHITEBOARD_NO_WATCH: '1',
+          },
         },
       },
     }),

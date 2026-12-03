@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronRight } from 'lucide-react'
-import { type ReactNode, useState } from 'react'
+import { type HTMLAttributes, type ReactNode, useState } from 'react'
 
 function ExpandToggle({
   name,
@@ -36,10 +36,15 @@ interface TreeItemShellProps {
   /** The treeitem's own accessible name. */
   label: string
   hasChildren: boolean
-  /** What the row shows beside the toggle. */
-  row: ReactNode
+  /**
+   * What the row shows beside the toggle. A function receives the group's
+   * toggle, for a row that is itself the control that opens and closes it.
+   */
+  row: ReactNode | ((group: { toggle: () => void; expanded: boolean }) => ReactNode)
   /** The nested items, rendered while expanded. */
   children: ReactNode
+  /** What the item itself answers to while it, rather than a control in it, has focus. */
+  itemProps?: HTMLAttributes<HTMLDivElement>
 }
 
 export function TreeItemShell({
@@ -48,8 +53,10 @@ export function TreeItemShell({
   hasChildren,
   row,
   children,
+  itemProps,
 }: Readonly<TreeItemShellProps>) {
   const [expanded, setExpanded] = useState(true)
+  const toggle = () => setExpanded((prev) => !prev)
 
   return (
     // Generic containers carry the ARIA tree roles (APG tree pattern):
@@ -57,22 +64,19 @@ export function TreeItemShell({
     // tabIndex satisfies useFocusableInteractive; actual keyboard operation
     // happens through the nested native buttons, which are tabbable.
     <div
+      {...itemProps}
       role="treeitem"
       tabIndex={-1}
       aria-expanded={hasChildren ? expanded : undefined}
       aria-label={label}
     >
-      <div className="flex items-center gap-1">
+      <div className="group/row flex items-center gap-1">
         {hasChildren ? (
-          <ExpandToggle
-            name={name}
-            expanded={expanded}
-            onToggle={() => setExpanded((prev) => !prev)}
-          />
+          <ExpandToggle name={name} expanded={expanded} onToggle={toggle} />
         ) : (
           <span className="w-[1.125rem]" aria-hidden="true" />
         )}
-        {row}
+        {typeof row === 'function' ? row({ toggle, expanded }) : row}
       </div>
       {hasChildren && expanded && (
         // biome-ignore lint/a11y/useSemanticElements: role="group" inside a role="tree" is the APG tree pattern; the suggested semantic elements (fieldset/optgroup) are invalid tree children

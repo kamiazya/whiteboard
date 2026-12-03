@@ -8,6 +8,7 @@
  */
 
 import {
+  writeCommentThread,
   writeCoreFacets,
   writeDocumentKind,
   writeFacets,
@@ -15,7 +16,6 @@ import {
   writeSpatialCanvas,
 } from '@kamiazya/whiteboard-loro-adapter'
 import { groupNode, textNode } from '@kamiazya/whiteboard-model/test-utils'
-import type { LoroDoc } from 'loro-crdt'
 import { createServer } from '../create-server.js'
 import { FakeDocumentStore, seedDoc } from './fake-document-store.js'
 import { FakeLiveDocuments } from './fake-live-documents.js'
@@ -23,7 +23,7 @@ import { FakeVersionHistory } from './fake-version-history.js'
 import { makeTestDeps } from './make-test-deps.js'
 import { inMemoryDocumentTeardown } from './unused-document-teardown.js'
 
-export const SEEDED_WORKSPACE_ID = 'ws-1'
+export const SEEDED_WORKSPACE_ID = '01ZVM89A4A1V9FS03Z9J64KEK1'
 export const SEEDED_SPATIAL_ID = '01H8XJZ9K5N4M3P2Q1R0S9T8V7'
 export const SEEDED_MARKDOWN_ID = '01H8XJZ9K5N4M3P2Q1R0S9T8V8'
 /** A well-formed id that names nothing. */
@@ -33,9 +33,7 @@ export const SEEDED_MARKDOWN_PATH = 'notes/plan'
 
 export async function seededServer(): Promise<ReturnType<typeof createServer>> {
   const store = new FakeDocumentStore()
-  let board: LoroDoc | undefined
   await seedDoc(store, SEEDED_SPATIAL_ID, (doc) => {
-    board = doc
     writeDocumentKind(doc, 'spatial')
     writeSpatialCanvas(doc, {
       nodes: [
@@ -61,7 +59,12 @@ export async function seededServer(): Promise<ReturnType<typeof createServer>> {
           to: { kind: 'point', point: { x: 700, y: 300 } },
         },
       ],
-      comments: [{ id: 'c1', x: 10, y: 10, text: 'why?', targetNodeId: 'n1' }],
+    })
+    writeCommentThread(doc, {
+      id: 'c1',
+      anchor: { kind: 'spatial', x: 10, y: 10, nodeId: 'n1' },
+      status: 'open',
+      messages: [{ id: 'c1', body: 'why?' }],
     })
   })
   await seedDoc(store, SEEDED_MARKDOWN_ID, (doc) => {
@@ -88,10 +91,9 @@ export async function seededServer(): Promise<ReturnType<typeof createServer>> {
     kind: 'markdown',
     name: 'Plan',
   })
-  const versions = new FakeVersionHistory()
-  if (board === undefined) throw new Error('seedDoc did not configure the board')
+  const versions = new FakeVersionHistory(store)
   // One saved version, so restore and list have something to name ('v1').
-  await versions.save(SEEDED_WORKSPACE_ID, SEEDED_SPATIAL_PATH, board, {
+  await versions.save(SEEDED_WORKSPACE_ID, SEEDED_SPATIAL_PATH, {
     auto: false,
     label: 'seed',
   })

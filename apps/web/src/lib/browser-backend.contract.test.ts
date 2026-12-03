@@ -23,79 +23,25 @@ import {
   writeSpatialNode,
 } from '@kamiazya/whiteboard-loro-adapter'
 import { textNode } from '@kamiazya/whiteboard-model/test-utils'
-import type { WorkspaceDocs } from '@kamiazya/whiteboard-workspace-index'
 import { LoroDoc } from 'loro-crdt'
-import { describe, vi } from 'vitest'
+import { describe } from 'vitest'
+import { InMemoryRecordDocs } from '../test-utils/in-memory-record-docs.js'
 import { BrowserBackend } from './browser-backend.js'
-import type { LoroStore } from './loro-store.js'
-
-// jsdom has no IndexedDB, so the startup fold cannot run here: it throws, the
-// production path catches it and continues, and that guarded continue is
-// exactly what these tests already run under. Mocked to the same outcome
-// rather than left to throw, because the warn it logs on the way is noise in a
-// channel that has to stay readable — `vitest.setup.ts`'s act guard and
-// `web-browser`'s wider one both live there. Measured: 36 of the project's 78
-// console records were this one line.
-vi.mock('./fold-workspace.js', () => ({
-  foldOrServeTheTree: async () => ({ folded: 0, skipped: 0 }),
-}))
 
 const DOC_ID = '01ARZ3NDEKTSV4RRFFQ69G5FAV'
 
-class InMemoryWorkspaceDocs implements WorkspaceDocs {
-  private stored: Uint8Array | null = null
-
-  async open(_workspaceId: string): Promise<LoroDoc | null> {
-    if (this.stored === null) return null
-    const doc = new LoroDoc()
-    doc.import(this.stored)
-    return doc
-  }
-
-  async create(workspaceId: string): Promise<LoroDoc> {
-    const existing = await this.open(workspaceId)
-    if (existing !== null) return existing
-    const doc = new LoroDoc()
-    await this.save(workspaceId, doc)
-    return doc
-  }
-
-  async save(_workspaceId: string, doc: LoroDoc): Promise<Uint8Array | null> {
-    this.stored = new Uint8Array(doc.export({ mode: 'snapshot' }))
-    return this.stored
-  }
-
-  // This double keeps one snapshot and no log, so there is no position to
-  // hold and nothing to tail. Rejecting rather than answering an empty
-  // cursor: a silent no-op would let a tailing test pass against a double
-  // that cannot tail.
-  async readCursor(): Promise<never> {
-    throw new Error('not implemented')
-  }
-
-  async catchUp(): Promise<never> {
-    throw new Error('not implemented')
-  }
-}
-
 function createStores() {
-  const docs = new InMemoryWorkspaceDocs()
+  const docs = new InMemoryRecordDocs()
 
-  // No legacy per-document records in this harness — every load is a miss.
-  const legacy = {
-    load: async (_documentId: string) => ({ kind: 'not-found' }) as const,
-  } as unknown as LoroStore
-
-  return { docs, legacy }
+  return { docs }
 }
 
 describe('DocumentBackend contract: BrowserBackend', () => {
   documentBackendContract((): DocumentBackendHarness => {
-    const { docs, legacy } = createStores()
+    const { docs } = createStores()
     const backend = new BrowserBackend(
       { documentId: DOC_ID, path: 'design', kind: 'spatial' },
       docs,
-      legacy,
     )
     return {
       backend,
@@ -110,7 +56,7 @@ describe('DocumentBackend contract: BrowserBackend', () => {
         return {
           bytes: doc.export({ mode: 'update', from }),
           landed: async () => {
-            const stored = await docs.open(DOC_ID)
+            const stored = docs.openDoc()
             if (stored === null) return false
             const canvas = readSpatialCanvas(documentContainers(stored, DOC_ID))
             return canvas.nodes.some((n) => n.id === 'n-last')

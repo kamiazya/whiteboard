@@ -1,9 +1,22 @@
-import { documentPathSchema, workspaceIdSchema } from '@kamiazya/whiteboard-model'
+import {
+  CannotPlaceCopyNoRoom,
+  documentPathSchema,
+  workspaceCanonicalIdSchema,
+} from '@kamiazya/whiteboard-model'
 import { z } from 'zod'
 import type { DocumentEntry, DocumentIndex } from './document-index.js'
 
 export const duplicateDocumentInputSchema = z
-  .object({ workspaceId: workspaceIdSchema, path: documentPathSchema })
+  .object({
+    workspaceId: workspaceCanonicalIdSchema,
+    path: documentPathSchema,
+    /**
+     * Copy the content alone: the copy starts with no comment threads and no
+     * open proposals (the annotation layer, ADR-0026 / ADR-0029), while the
+     * source keeps all of them. Absent copies the whole document.
+     */
+    withoutAnnotations: z.boolean().optional(),
+  })
   .strict()
 export type DuplicateDocumentInput = z.infer<typeof duplicateDocumentInputSchema>
 
@@ -45,7 +58,7 @@ export function hasDocumentDuplicates(
  */
 export class NoRoomForCopyError extends Error {
   constructor(readonly path: string) {
-    super(`There is no room beside "${path}" for a copy: its folder's path is too long.`)
+    super(CannotPlaceCopyNoRoom(path))
     this.name = 'NoRoomForCopyError'
   }
 }

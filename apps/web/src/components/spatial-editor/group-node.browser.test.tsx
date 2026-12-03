@@ -1,5 +1,5 @@
 // Group nodes (JSON Canvas `type: 'group'`): an empty frame from the
-// palette, "Group selection" framing a multi-selection, geometric
+// palette, "Frame selection" framing a multi-selection, geometric
 // containment moves (the frame carries fully-contained nodes), label
 // editing, and frame deletion that keeps members. Real pointer input for
 // the drag/double-press paths.
@@ -39,7 +39,7 @@ it('the palette Add group button creates an empty frame at the bottom of the z-o
   render(<Host />)
 
   await userEvent.click(page.getByRole('button', { name: 'Add' }))
-  await userEvent.click(page.getByRole('menuitem', { name: 'Group' }))
+  await userEvent.click(page.getByRole('menuitem', { name: 'Frame' }))
   await vi.waitFor(() => expect(latest.canvas.nodes).toHaveLength(1))
   expect(isFrame(latest.canvas.nodes[0] as SpatialNode)).toBe(true)
   expect(latest.kinds).toContain('create-group')
@@ -50,12 +50,12 @@ it('dragging the frame moves its contained members and leaves outsiders alone', 
   const { container } = render(<Host />)
   const root = rootOf(container)
 
-  // Press inside the frame but OUTSIDE both members (frame padding area),
-  // so the hit resolves to the group, then drag it 60,40.
-  await userEvent.click(root, { position: { x: 100, y: 100 } })
-  fireEvent.pointerDown(root, { pointerId: 1, clientX: 100, clientY: 100, buttons: 1 })
-  fireEvent.pointerMove(root, { pointerId: 1, clientX: 160, clientY: 140, buttons: 1 })
-  fireEvent.pointerUp(root, { pointerId: 1, clientX: 160, clientY: 140 })
+  // Press on the frame's border band, so the hit resolves to the group
+  // (its interior sweeps a band instead), then drag it 60,40.
+  await userEvent.click(root, { position: { x: 82, y: 100 } })
+  fireEvent.pointerDown(root, { pointerId: 1, clientX: 82, clientY: 100, buttons: 1 })
+  fireEvent.pointerMove(root, { pointerId: 1, clientX: 142, clientY: 140, buttons: 1 })
+  fireEvent.pointerUp(root, { pointerId: 1, clientX: 142, clientY: 140 })
 
   await vi.waitFor(() => expect(nodeById(latest, 'g1')).toMatchObject({ x: 140, y: 120 }))
   expect(nodeById(latest, 'a')).toMatchObject({ x: 180, y: 160 })
@@ -78,12 +78,12 @@ it('dragging a member inside the frame moves only that member', async () => {
   expect(nodeById(latest, 'b')).toMatchObject({ x: 280, y: 200 })
 })
 
-it('a real double-click on the frame edits its label; empty commit removes it', async () => {
+it('a real double-click on the frame name edits it; empty commit removes it', async () => {
   const { Host, latest } = makeEditorHost({ initial: grouped })
   const { container } = render(<Host />)
   const root = rootOf(container)
 
-  await userEvent.dblClick(root, { position: { x: 100, y: 100 } })
+  await userEvent.dblClick(root, { position: { x: 100, y: 60 } })
   await vi.waitFor(() =>
     expect(container.querySelector('[data-testid="group-label-editor"]')).not.toBeNull(),
   )
@@ -100,7 +100,7 @@ it('a real double-click on the frame edits its label; empty commit removes it', 
   // Clearing the label through the SAME UI path (fill empty + blur-commit)
   // removes the field — the reducer's empty-removes rule reached from the
   // editor, not only from commands.test.ts.
-  await userEvent.dblClick(root, { position: { x: 100, y: 100 } })
+  await userEvent.dblClick(root, { position: { x: 100, y: 60 } })
   await vi.waitFor(() =>
     expect(container.querySelector('[data-testid="group-label-editor"]')).not.toBeNull(),
   )
@@ -112,7 +112,7 @@ it('a real double-click on the frame edits its label; empty commit removes it', 
   await vi.waitFor(() => expect(nodeById(latest, 'g1')).not.toHaveProperty('label'))
 })
 
-it('Group selection from a multi-selected node frames the selection with padding', async () => {
+it('Frame selection from a multi-selected node frames the selection with padding', async () => {
   const twoLoose: SpatialCanvas = {
     nodes: [
       textNode({ id: 'a', x: 120, y: 120, width: 120, height: 60, text: 'A' }),
@@ -136,12 +136,42 @@ it('Group selection from a multi-selected node frames the selection with padding
 
   rightClick(root, 180, 150)
   await expect.element(page.getByTestId('context-menu')).toBeInTheDocument()
-  await userEvent.click(page.getByRole('menuitem', { name: 'Group selection' }))
+  await userEvent.click(page.getByRole('menuitem', { name: 'Frame selection' }))
 
   await vi.waitFor(() => expect(latest.canvas.nodes).toHaveLength(3))
   const frame = latest.canvas.nodes[0]
   // Enclosing box (120,120)-(420,280) plus the 24px padding on every side.
   expect(frame).toMatchObject({ x: 96, y: 96, width: 348, height: 208 })
+  // A new frame has nothing to find it by until it is named.
+  await vi.waitFor(() =>
+    expect(document.activeElement).toBe(
+      container.querySelector('[data-testid="group-label-editor"]'),
+    ),
+  )
+})
+
+it('Frame selection from a shift-added node frames the whole selection', async () => {
+  const twoLoose: SpatialCanvas = {
+    nodes: [
+      textNode({ id: 'a', x: 120, y: 120, width: 120, height: 60, text: 'A' }),
+      textNode({ id: 'b', x: 300, y: 220, width: 120, height: 60, text: 'B' }),
+    ],
+    edges: [],
+  }
+  const { Host, latest } = makeEditorHost({ initial: twoLoose })
+  const { container } = render(<Host />)
+  const root = rootOf(container)
+  await userEvent.click(root, { position: { x: 180, y: 150 } })
+  await userEvent.keyboard('{Shift>}')
+  await userEvent.click(root, { position: { x: 360, y: 250 } })
+  await userEvent.keyboard('{/Shift}')
+
+  rightClick(root, 360, 250)
+  await expect.element(page.getByTestId('context-menu')).toBeInTheDocument()
+  await userEvent.click(page.getByRole('menuitem', { name: 'Frame selection' }))
+
+  await vi.waitFor(() => expect(latest.canvas.nodes).toHaveLength(3))
+  expect(latest.canvas.nodes[0]).toMatchObject({ x: 96, y: 96, width: 348, height: 208 })
 })
 
 // A member that paints BELOW its frame (member first, frame later in
@@ -200,7 +230,7 @@ it('a palette-created frame that lands off-screen pans the viewport to show it',
   fireEvent.click(container.querySelector('[data-testid="add-button"]') as HTMLElement)
   fireEvent.click(
     [...container.querySelectorAll('[data-testid="add-menu"] [role="menuitem"]')].find(
-      (b) => b.getAttribute('aria-label') === 'Group',
+      (b) => b.getAttribute('aria-label') === 'Frame',
     ) as HTMLElement,
   )
   await vi.waitFor(() => expect(latest.canvas.nodes.some((n) => isFrame(n))).toBe(true))
@@ -222,7 +252,7 @@ it('a palette-created frame that lands off-screen pans the viewport to show it',
   })
 })
 
-it('Group selection can frame a selection that includes a group frame', async () => {
+it('Frame selection can frame a selection that includes a group frame', async () => {
   const mixed: SpatialCanvas = {
     nodes: [
       groupNode({ id: 'g1', x: 80, y: 80, width: 200, height: 140 }),
@@ -247,7 +277,7 @@ it('Group selection can frame a selection that includes a group frame', async ()
 
   rightClick(root, 450, 150)
   await expect.element(page.getByTestId('context-menu')).toBeInTheDocument()
-  await userEvent.click(page.getByRole('menuitem', { name: 'Group selection' }))
+  await userEvent.click(page.getByRole('menuitem', { name: 'Frame selection' }))
 
   // A new OUTER frame prepends, enclosing the inner frame and both nodes
   // (min corner 80,80 / max corner 520,220, plus 24px padding).

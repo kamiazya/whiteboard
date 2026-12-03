@@ -109,17 +109,15 @@ describe('the editor draws the theme the document names (ADR-0030 decision 6)', 
     // The neon dark palette, since the paper follows the UI mode.
     expect(svg).toContain('#7dd3fc')
   })
-
-  it("style: 'clean' is the session override that draws the bundled look instead", () => {
-    const { svg } = renderCanvasToSvg(themed, { measure: fakeMeasure, style: 'clean' })
-    expect(svg).not.toContain('wb-glow')
-  })
 })
 
 // ADR-0040 decision 6: the editor's string is the keyed projection's bytes
 // and carries no legend (the editor draws it as an overlay); the SAVED
 // document carries it, in the band reserved for it, so an export shows what
 // the screen showed.
+/** The margin a saved picture keeps on every side; the product's number, pinned here. */
+const EXPORT_MARGIN_PX = 16
+
 describe('renderCanvasForExport', () => {
   const tagged: SpatialCanvas = {
     nodes: [
@@ -152,10 +150,28 @@ describe('renderCanvasForExport', () => {
     expect(editor.svg).not.toContain('data-wb-legend')
     expect(exported.svg).toContain('data-wb-legend')
     expect(exported.svg).toContain('>health<')
-    expect(exported.bounds.x).toBeLessThan(editor.bounds.x)
-    expect(exported.bounds.w).toBeGreaterThan(editor.bounds.w)
+    // The legend's band is reserved UNDER the drawing, so it adds height, not width.
+    expect(exported.bounds.x).toBe(editor.bounds.x - EXPORT_MARGIN_PX)
+    expect(exported.bounds.h).toBeGreaterThan(editor.bounds.h + EXPORT_MARGIN_PX * 2)
   })
-  it("draws the highlight behind a thread's passage, as the editor does", () => {
+  it('fills the whole document with the paper first when asked, and is otherwise untouched', () => {
+    const plain = renderCanvasForExport(tagged, { measure: fakeMeasure })
+    const paper = renderCanvasForExport(tagged, {
+      measure: fakeMeasure,
+      picture: { scale: 1, background: true },
+    })
+    expect(paper.scale).toBe(1)
+    expect(plain.scale).toBeUndefined()
+    const { x, y, w, h } = paper.bounds
+    expect(paper.svg).toContain(`viewBox="${x} ${y} ${w} ${h}"`)
+    const body = paper.svg.slice(paper.svg.indexOf('>') + 1)
+    expect(
+      body.startsWith(`<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="#ffffff"`),
+    ).toBe(true)
+    expect(plain.svg).not.toContain('role="presentation"')
+    expect(paper.svg.replace(/<rect[^>]*role="presentation"[^>]*\/>/, '')).toBe(plain.svg)
+  })
+  it("draws the highlight behind a thread's passage when comments are asked for", () => {
     const board: SpatialCanvas = {
       nodes: [textNode({ id: 'a', x: 0, y: 0, width: 200, height: 50, text: 'ship the plan' })],
       edges: [],
@@ -168,16 +184,50 @@ describe('renderCanvasForExport', () => {
     }
     const rects = (svg: string) => svg.match(/<rect /g)?.length ?? 0
     const plain = renderCanvasForExport(board, { measure: fakeMeasure })
-    const threaded = renderCanvasForExport(board, { measure: fakeMeasure, threads: [thread] })
+    const threaded = renderCanvasForExport(board, {
+      measure: fakeMeasure,
+      threads: [thread],
+      comments: true,
+    })
     expect(rects(threaded.svg)).toBeGreaterThan(rects(plain.svg))
+    // Left out by default: the same call without the flag draws the plain board.
+    const defaulted = renderCanvasForExport(board, { measure: fakeMeasure, threads: [thread] })
+    expect(defaulted.svg).toBe(plain.svg)
   })
-  it('an untagged board exports the same envelope the editor draws', () => {
+  it('leaves a board its comments sit on exactly as the board alone, unless asked', () => {
+    const bare: SpatialCanvas = {
+      nodes: [textNode({ id: 'a', x: 0, y: 0, width: 100, height: 50, text: 'A' })],
+      edges: [],
+    }
+    const threads: CommentThread[] = [
+      {
+        id: 'c1',
+        anchor: { kind: 'spatial', x: 150, y: 20 },
+        status: 'open',
+        messages: [{ id: 'c1', body: 'check this' }],
+      },
+    ]
+    const plain = renderCanvasForExport(bare, { measure: fakeMeasure })
+    expect(renderCanvasForExport(bare, { measure: fakeMeasure, threads }).svg).toBe(plain.svg)
+    expect(
+      renderCanvasForExport(bare, { measure: fakeMeasure, threads, comments: true }).svg,
+    ).not.toBe(plain.svg)
+    // The editor's own render keeps drawing them.
+    expect(renderCanvasToSvg(bare, { measure: fakeMeasure, threads }).svg).not.toBe(
+      renderCanvasToSvg(bare, { measure: fakeMeasure }).svg,
+    )
+  })
+  it("an untagged board exports the editor's envelope with the margin on every side", () => {
     const plain: SpatialCanvas = {
       nodes: [textNode({ id: 'a', x: 0, y: 0, width: 100, height: 50, text: 'A' })],
       edges: [],
     }
-    expect(renderCanvasForExport(plain, { measure: fakeMeasure }).bounds).toEqual(
-      renderCanvasToSvg(plain, { measure: fakeMeasure }).bounds,
-    )
+    const editor = renderCanvasToSvg(plain, { measure: fakeMeasure }).bounds
+    expect(renderCanvasForExport(plain, { measure: fakeMeasure }).bounds).toEqual({
+      x: editor.x - EXPORT_MARGIN_PX,
+      y: editor.y - EXPORT_MARGIN_PX,
+      w: editor.w + EXPORT_MARGIN_PX * 2,
+      h: editor.h + EXPORT_MARGIN_PX * 2,
+    })
   })
 })

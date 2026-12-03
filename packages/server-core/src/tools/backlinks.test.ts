@@ -8,7 +8,7 @@ import { createCanvasEditTool } from './canvas-edit.js'
 import { wbDocumentCreate } from './document-crud.js'
 import { createDocumentSetOperation } from './document-set.js'
 
-const WS = 'ws-1'
+const WS = '01ZVM89A4A1V9FS03Z9J64KEK1'
 
 function makeDeps(): ServerDeps {
   return makeTestDeps()
@@ -87,7 +87,9 @@ describe('GET /backlinks', () => {
     const one = await backlinksOf(deps, target.documentId)
     expect(one.backlinks).toHaveLength(1)
     expect(one.backlinks[0]?.contexts).toHaveLength(1)
-    expect(one.backlinks[0]?.contexts[0]).toContain('[[target]]')
+    // The excerpt reads each link as the preview does: [[target]] by the
+    // target's name, the unresolved [[Release plan]] as its own words.
+    expect(one.backlinks[0]?.contexts[0]).toBe('see Release plan and Release plan')
   })
 
   it('reports spatial references: embed node, file-node path ref, text-node wikilink', async () => {
@@ -125,7 +127,9 @@ describe('GET /backlinks', () => {
     // truth is that NO rename can create or kill a link.
     const deps = makeDeps()
     const { create, writeBody } = await seed(deps)
-    const other = await create('gamma', 'spatial', 'Note')
+    // In another folder: siblings may not share a name, and this test is
+    // about a name shared across the workspace.
+    const other = await create('elsewhere/gamma', 'spatial', 'Note')
     const author = await create('alpha', 'markdown', 'Plan')
     await writeBody(author.documentId, 'see [[Plan]]')
     expect((await backlinksOf(deps, author.documentId)).backlinks).toHaveLength(0)

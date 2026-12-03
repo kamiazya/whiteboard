@@ -52,7 +52,7 @@ const AS_NODE_KIND = { kind: 'degraded', to: "the format's node kind" } as const
  *
  * `projection.test.ts` holds it in the four directions of
  * `.claude/rules/coverage-ledger.md` against the census's own path list, and
- * checks the `extension` half against what `strictDegrade` really drops — a
+ * checks the `extension` half against what the strict write really drops — a
  * declaration nothing compares to behaviour is a claim, not a guard.
  */
 export const JSON_CANVAS_PROJECTION: Readonly<Record<string, FieldProjection>> = {
@@ -119,18 +119,6 @@ export const JSON_CANVAS_PROJECTION: Readonly<Record<string, FieldProjection>> =
   'nodes[].embed.documentId': EXTENSION,
   'nodes[].embed.versionRef': EXTENSION,
 
-  // The annotation layer (ADR-0024). A strict reader keeps the whole content
-  // and loses the conversation about it, which is what an annotation is.
-  'comments[].id': EXTENSION,
-  'comments[].x': EXTENSION,
-  'comments[].y': EXTENSION,
-  'comments[].text': EXTENSION,
-  'comments[].author': EXTENSION,
-  'comments[].createdAt': EXTENSION,
-  'comments[].targetNodeId': EXTENSION,
-  'comments[].targetEdgeId': EXTENSION,
-  'comments[].resolved': EXTENSION,
-
   // The facet buckets (ADR-0013). Counted as buckets rather than descended:
   // the format can say one is present and nothing about what is in it, and a
   // plugin's payloads are not this table's to enumerate.
@@ -176,7 +164,6 @@ export const JSON_CANVAS_PROJECTION: Readonly<Record<string, FieldProjection>> =
  */
 export function toJsonCanvas(canvas: SpatialCanvas): JsonCanvasDocument {
   const extension = {
-    ...(canvas.comments !== undefined && { comments: canvas.comments }),
     ...(canvas.lines !== undefined && { lines: canvas.lines.map(projectLine) }),
     ...(canvas.facets !== undefined && { facets: canvas.facets }),
     ...(canvas.tags !== undefined && { tags: canvas.tags }),
@@ -205,11 +192,21 @@ export function fromJsonCanvas(wire: JsonCanvasDocument): SpatialCanvas {
   return {
     nodes: wire.nodes.map(liftNode),
     edges: wire.edges.map(liftEdge),
-    ...(extension?.comments !== undefined && { comments: extension.comments }),
-    ...(extension?.lines !== undefined && { lines: extension.lines }),
+    ...(extension?.lines !== undefined && { lines: extension.lines.map(liftLine) }),
     ...(extension?.facets !== undefined && { facets: extension.facets }),
     ...(extension?.tags !== undefined && { tags: extension.tags }),
   }
+}
+
+/**
+ * A line as the wire schema parsed it, without a `facets` key the schema's
+ * `.catch(undefined)` left holding `undefined`: every other element is lifted
+ * with its absent fields absent, and a canvas that holds a key set to nothing
+ * differs from one that does not under a strict comparison.
+ */
+function liftLine(line: CanvasLine): CanvasLine {
+  const { facets, ...rest } = line
+  return facets === undefined ? rest : line
 }
 
 function liftNode(node: JsonCanvasNode): SpatialNode {

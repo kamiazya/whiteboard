@@ -1,10 +1,8 @@
-import type { FacetRegistry, IconAsset } from '@kamiazya/whiteboard-facet-engine'
+import type { FacetRegistry, IconAsset, PluginHost } from '@kamiazya/whiteboard-facet-engine'
 import {
   createFacetRegistry,
-  defineFacet,
-  definePlugin,
-  FACET_KEY_PATTERN,
-  namespacedIdSchema,
+  iconAssetSchema,
+  pluginFromManifest,
 } from '@kamiazya/whiteboard-facet-engine'
 import type {
   EdgeRoutingStyle,
@@ -12,27 +10,38 @@ import type {
   LineJumps,
   SpatialCanvas,
 } from '@kamiazya/whiteboard-model'
-import {
-  type edgeRoutingSchema,
-  edgeRoutingStyleSchema,
-  lineJumpsSchema,
-} from '@kamiazya/whiteboard-model'
+import { type edgeRoutingSchema, edgeRoutingStyleSchema } from '@kamiazya/whiteboard-model'
 import type { RoutableElement } from '@kamiazya/whiteboard-scene'
-import { z } from 'zod'
+import type { z } from 'zod'
+import { assetTable } from './asset-table.js'
+import glyphs from './assets/icons-glyphs.json' with { type: 'json' }
+import { symbolCatalogLoad } from './editors.js'
+import type {
+  VisualEdgesFacet,
+  VisualShapeFacet,
+  VisualSymbolFacet,
+} from './generated/visual.zod.js'
 import {
-  EDGE_ROUTING_OPTIONS,
-  LINE_JUMP_OPTIONS,
-  SYMBOL_CATALOG,
-  SYMBOL_PICKER_OPTIONS,
-} from './editors.js'
-import { CATEGORY_GLYPHS } from './icons/category-glyphs.js'
-import { EDGE_GLYPHS } from './icons/edge-glyphs.js'
-import { BUILT_IN_ICON_NAMES, LUCIDE_ICONS } from './icons/icons.js'
-import { SIGNATURE_GEOMETRY, SIGNATURE_VIEWBOX } from './icons/signature.js'
+  visualAxesFacetSchema,
+  visualEdgesFacetSchema,
+  visualInkFacetSchema,
+  visualShapeFacetSchema,
+  visualStencilFacetSchema,
+  visualSymbolFacetSchema,
+  visualTextFacetSchema,
+  visualThemeFacetSchema,
+} from './generated/visual.zod.js'
+import { LUCIDE_ASSETS } from './icons/icons.js'
 import { visualStencilsFacetSchema } from './stencil-library.js'
 import { VISUAL_STENCILS } from './stencils.js'
+import { type StrokeWidth, VISUAL_STROKE_KEY, visualStrokeFacetSchema } from './stroke.js'
 import { visualTagsFacetSchema } from './tag-library.js'
 import { VISUAL_THEMES } from './themes.js'
+import manifest from './visual.manifest.json' with { type: 'json' }
+
+// The payloads of the simple facets below are generated from
+// `contracts/facets/visual`; what each one MEANS stays documented here.
+export type { VisualEdgesFacet, VisualShapeFacet }
 
 /**
  * `visual.edges/v0` — how this canvas's edges are drawn: the routing and
@@ -40,13 +49,6 @@ import { VISUAL_THEMES } from './themes.js'
  * both answer the same question. `v0`: unstable, payload may still change
  * shape.
  */
-const visualEdgesFacetSchema = z.object({
-  routing: edgeRoutingStyleSchema.optional(),
-  lineJumps: lineJumpsSchema.optional(),
-})
-
-export type VisualEdgesFacet = z.infer<typeof visualEdgesFacetSchema>
-
 export const VISUAL_EDGES_KEY = 'visual.edges/v0'
 
 /**
@@ -56,11 +58,7 @@ export const VISUAL_EDGES_KEY = 'visual.edges/v0'
  * IS choosing rect). canvas-render asserts the alignment in its own tests,
  * since this package cannot depend on it.
  */
-export const visualShapeFacetSchema = z.object({
-  kind: z.enum(['ellipse', 'diamond', 'hexagon', 'parallelogram', 'cylinder', 'octagon']),
-})
-
-export type VisualShapeFacet = z.infer<typeof visualShapeFacetSchema>
+export { visualShapeFacetSchema }
 
 export const VISUAL_SHAPE_KEY = 'visual.shape/v0'
 
@@ -79,25 +77,7 @@ export const VISUAL_SHAPE_KEY = 'visual.shape/v0'
  * none is one object by itself, which is what ink from an import or an
  * agent's write is.
  */
-const visualInkFacetSchema = z.object({
-  group: z.string().min(1),
-})
-
 export const VISUAL_INK_KEY = 'visual.ink/v0'
-
-/**
- * The most semantic axes one board may declare when it is written.
- *
- * A board declares a handful — the two-axis case above is the one the
- * design names, and colour and silhouette are the only two channels an axis
- * competes for — so 64 is an order of magnitude over any board a reader
- * could follow, and still small. What it bounds is a payload: every layout
- * scores the declaration for the legend, and an unbounded list let one
- * write of a few megabytes cost a render tens of seconds. A stored
- * declaration past it still reads, because the scorer reads the stored
- * payload itself and skips a key no box carries.
- */
-export const VISUAL_AXES_MAX = 64
 
 /**
  * `visual.axes/v0` — which of its own facets a canvas treats as SEMANTIC
@@ -120,98 +100,40 @@ export const VISUAL_AXES_MAX = 64
  * axis carried by a facet a later build registers, or one this deployment
  * disabled, and losing the whole declaration to that would cost more than
  * the stray key does. A key no box carries simply contributes no partition.
+ *
+ * A board declares a handful, and colour and silhouette are the only two
+ * channels an axis competes for, so the write bound of 64 axes (the
+ * contract's `maxItems`) is an order of magnitude over any board a reader
+ * could follow. What it bounds is a payload: every layout scores the
+ * declaration for the legend, and an unbounded list let one write of a few
+ * megabytes cost a render tens of seconds. A stored declaration past it still
+ * reads, because the scorer reads the stored payload itself and skips a key no
+ * box carries.
  */
-const visualAxesFacetSchema = z.object({
-  axes: z
-    .array(z.string().regex(FACET_KEY_PATTERN, 'must be a facet key like "visual.shape/v0"'))
-    .max(VISUAL_AXES_MAX, `more axes than the ${VISUAL_AXES_MAX}-axis limit for one board`),
-})
-
 export const VISUAL_AXES_KEY = 'visual.axes/v0'
 
 /**
  * A node's badge: a named icon from the renderer's vendored set, or a
- * single emoji/character. A union on purpose — the two arms render through
- * different scene nodes (icon geometry vs a text glyph) and future arms
- * (an image symbol, say) extend the union rather than overloading one
- * field. An icon NAME is validated only for non-emptiness here: the vendored
- * set is canvas-render's, and this package cannot depend on it — a name the
- * renderer does not carry degrades to no badge at draw time.
+ * single emoji/character, generated from `contracts/facets/visual`. A union
+ * on purpose — the two arms render through different scene nodes (icon
+ * geometry vs a text glyph) and future arms (an image symbol, say) extend the
+ * union rather than overloading one field. An icon NAME is validated only for
+ * non-emptiness: the vendored set is canvas-render's, and this package cannot
+ * depend on it — a name the renderer does not carry degrades to no badge at
+ * draw time.
+ *
+ * The description `wb_facet_list` serves says WHERE the badge is drawn
+ * (surfaces too small to read the object, not the canvas) and names the
+ * channel that does work on a board, a declared scoped tag, because the name
+ * alone is the closest word in the table to "show it" and a caller acted on
+ * exactly that. Its example is deliberately a word no eval task uses: a
+ * description that quotes the task it is measured on measures the quote. It
+ * names the LIBRARY because an undeclared tag value carries no colour, and a
+ * description is a promise the product has to keep.
  */
-const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
-
-/**
- * ONE grapheme cluster — what "a badge" means. A cluster may be many code
- * points (a variation selector, a ZWJ family, a flag pair), which is why
- * this counts graphemes rather than length. Deliberately NOT emoji-only:
- * the scene node this draws through names a CJK character or a dingbat as
- * intended badge content, and a facet must not be narrower than the
- * substrate that renders it.
- */
-const isSingleGrapheme = (value: string): boolean => [...graphemes.segment(value)].length === 1
-
-export const visualSymbolFacetSchema = z
-  .union([
-    z.object({ kind: z.literal('icon'), name: z.string().min(1) }),
-    z.object({
-      kind: z.literal('emoji'),
-      char: z
-        .string()
-        .min(1)
-        .refine(isSingleGrapheme, 'must be a single character or emoji, not a string'),
-    }),
-  ])
-  /**
-   * WHERE the badge is drawn, said in the answer `wb_facet_list` gives,
-   * because the name alone is the closest word in the table to "show it"
-   * and a caller acted on exactly that: asked to record health, it wrote a
-   * check and a cross on all five boxes and spent no colour, so a person
-   * looking at the board saw no health at all.
-   *
-   * The badge is for a surface too small to read its own content — a
-   * minimap, a row in the document browser, the tab's favicon — and a node
-   * at full size is not that, which is why the canvas stopped drawing it.
-   * So the sentence names both halves, and the channel that would have
-   * worked: a scoped tag, which colours the box and appears in the legend.
-   *
-   * Its EXAMPLE is deliberately a word no eval task uses. A description
-   * that quotes the task it is measured on measures the quote: the first
-   * draft said `health:failing`, which is the very distinction the
-   * two-axis task grades — and measured, that wording passed a trial the
-   * neutral one did not, so the quote was buying the pass.
-   *
-   * It names the LIBRARY because the first wording promised what the
-   * product does not do by default. "It colours the box" was read and
-   * acted on — three trials of three tagged every node, where the same
-   * task had never produced a single tag write before — and the board
-   * still showed nothing, because an undeclared value carries no colour.
-   * A description is a promise the product has to keep.
-   */
-  .describe(
-    'What SYMBOLISES this object, for surfaces too small to read it: the minimap, a row in the document browser, the tab favicon. NOT drawn on a canvas \u2014 a node at full size already shows its own content \u2014 so a badge written to say what a box IS or how it is DOING is invisible to anyone reading the board. To record state or kind on a board, write a scoped tag instead (`priority:high`) AND declare its key in the workspace tag library: a declared value carries a colour, so the boxes wearing it are drawn in it and the board legend names it. A tag nobody declared is recorded and drawn in nothing.',
-  )
-
-export type VisualSymbolFacet = z.infer<typeof visualSymbolFacetSchema>
+export { type VisualSymbolFacet, visualSymbolFacetSchema }
 
 export const VISUAL_SYMBOL_KEY = 'visual.symbol/v0'
-
-/**
- * Where a node's text sits inside the space it has. Separate from
- * `visual.shape` on purpose: a plain rect may want centred text, and a
- * shaped node may want its text at the top — tying placement to the
- * silhouette would make one choice unreachable from the other.
- *
- * ABSENT means "however this node would place text anyway" (a shaped node
- * centres what fits, a rect starts at the top). The facet overrides that
- * default; it does not restate it, which is why there is no third value.
- */
-const visualTextFacetSchema = z.object({
-  align: z.enum(['start', 'center']),
-})
-
-export type VisualTextFacet = z.infer<typeof visualTextFacetSchema>
-
-export const VISUAL_TEXT_KEY = 'visual.text/v0'
 
 /**
  * `visual.theme/v0` — how this canvas is DRAWN, as the id of a registered
@@ -221,327 +143,63 @@ export const VISUAL_TEXT_KEY = 'visual.text/v0'
  * registered at write time. ABSENT is the bundled look, which is why the
  * picker's first segment is `null` rather than a stored `'default'`.
  */
-const visualThemeFacetSchema = z.object({
-  theme: namespacedIdSchema,
-})
-
 export const VISUAL_THEME_KEY = 'visual.theme/v0'
 
 /**
- * `visual.stencil/v0` — which registered STENCIL this node wears
- * ([ADR-0034](../../../docs/contributing/adr/0034-stencil-and-recipe.md)
- * decision 5), by id. The payload carries NO appearance: applying a stencil
- * expands its colour and facets onto the node itself, and this records where
- * they came from.
+ * Every registered icon, keyed by bare name — the registry composes
+ * `visual.<name>`, the way it does for themes. The vendored lucide set comes
+ * first, then the glyphs (`assets/icons-glyphs.json`).
  *
- * The record is what makes a dressed board legible rather than merely
- * decorated. ADR-0033 scores the distinctions a drawing SHOWS against the
- * ones its document DECLARES, and a stencil id is a declaration — so a board
- * dressed by kind reads as carrying its constructs. Without it the identical
- * drawing reads as `excess`, and the axis scores a real improvement as a
- * defect.
- *
- * `assetRefs` does the same job it does for a theme: a write naming a
- * stencil nobody registered is refused, with the registered ids listed.
- */
-const visualStencilFacetSchema = z.object({
-  stencil: namespacedIdSchema,
-})
-
-/**
- * The vendored geometry as registered assets, keyed by bare name — the
- * registry composes `visual.<name>`, the way it does for themes.
- *
- * `iconAssetSchema` parses these at `definePlugin` time, so a malformed
- * entry stops the plugin rather than reaching a picker. The spread is what
- * the schema's inferred (mutable) array wants; the source table stays
- * readonly.
- */
-const VISUAL_ICON_ASSETS: Readonly<Record<string, IconAsset>> = Object.fromEntries(
-  [
-    ...BUILT_IN_ICON_NAMES.map((name) => [name, LUCIDE_ICONS[name] ?? []] as const),
-    // Beside the vendored set, not inside it: `BUILT_IN_ICON_NAMES` is what
-    // a NODE may wear as a badge, and the symbol picker derives its options
-    // from that list. A picture of a routing style is not a badge, so it is
-    // registered geometry without being a symbol anyone can choose. Nor is
-    // a picture of an emoji CATEGORY — that one is chrome, drawn in the
-    // panel's own stroke language so the row that browses does not read as
-    // a spilled sample of what it browses.
-    ...Object.entries(EDGE_GLYPHS),
-    ...Object.entries(CATEGORY_GLYPHS),
-  ].map(([name, geometry]) => [name, { geometry: [...geometry] }]),
-)
-
-/**
- * Everything above shares the lucide 24-grid; the signature does not, so it
- * is registered separately with its own box rather than squeezed into one
- * the path was never drawn for.
+ * The glyphs sit beside the vendored set, not inside it: `BUILT_IN_ICON_NAMES`
+ * is what a NODE may wear as a badge, and the symbol picker derives its
+ * options from that list. A picture of a routing style or of an emoji
+ * category is registered geometry without being a symbol anyone can choose.
+ * The signature carries its own box, since it does not share the lucide
+ * 24-grid. `iconAssetSchema` judges every entry when the tables are read, so
+ * a malformed one stops the plugin rather than reaching a picker.
  */
 const VISUAL_ASSET_ICONS: Readonly<Record<string, IconAsset>> = {
-  ...VISUAL_ICON_ASSETS,
-  signature: { viewBox: SIGNATURE_VIEWBOX, geometry: [...SIGNATURE_GEOMETRY] },
+  ...LUCIDE_ASSETS,
+  ...assetTable('icon', glyphs, iconAssetSchema),
 }
 
 /**
- * The bundled plugin. Deliberately ordinary (ADR-0013 decision 3): it goes
- * through the same registry, validation and ordering as any deployment's
- * added plugins, and a deployment may disable it.
+ * What the manifest NAMES and only code can be: each facet's payload schema
+ * by the pointer at its contract definition, the symbol catalog's loader and
+ * the three asset tables. The tables stay TypeScript; the manifest refers to
+ * them by name.
  */
-export const visualPlugin = definePlugin({
-  id: 'visual',
-  displayName: 'Visual style',
-  facets: [
-    defineFacet({
-      name: 'axes',
-      displayName: 'Semantic axes',
-      version: 'v0',
-      // CANVAS only. An axis is a statement about the whole drawing — "on
-      // this board, colour means health" — and the same sentence attached to
-      // one node would say nothing a reader could act on.
-      targets: ['canvas'],
-      schema: visualAxesFacetSchema,
-      // No editor spec, deliberately: there is no control for this yet, and
-      // a derived form over a free list of facet keys would be a text box
-      // that writes a key nobody can verify. Written today through
-      // `wb_facet_set`, which is what a model reaches for, and the UI comes
-      // when there is a second axis worth picking from a list.
-    }),
-    defineFacet({
-      name: 'edges',
-      displayName: 'Edges',
-      version: 'v0',
-      // Both scopes, one facet: the question ("how is this drawn") is the
-      // same asked of a canvas and of one edge, and ADR-0013 decision 1's
-      // growth rule says that is one facet, not two. `visual.symbol` was
-      // widened the same way. The key stays `v0`: `targets` declares where a
-      // payload may attach and is not itself payload, so no stored value
-      // changes meaning and there is no migration to write.
-      targets: ['canvas', 'edge'],
-      schema: visualEdgesFacetSchema,
-      // FIELDS, not a picker: the two axes are independent — a person
-      // changing the routing is not restating the jumps — so a control
-      // writing whole payloads would make every pick a statement about
-      // both. The labels and glyphs live here so the vessel drawing this
-      // row names neither; it reads the declaration like any other.
-      editor: {
-        fields: {
-          // CARDS: three named routings and an on/off, whose words carry
-          // meaning the line alone does not — a curve is a curve, but which
-          // of them the board is FOLLOWING is a word. Same shape Settings
-          // gives theme and tab icon.
-          routing: {
-            widget: 'segmented',
-            label: 'Edge routing',
-            options: EDGE_ROUTING_OPTIONS,
-            layout: 'cards',
-          },
-          lineJumps: {
-            widget: 'segmented',
-            label: 'Line jumps',
-            options: LINE_JUMP_OPTIONS,
-            layout: 'cards',
-          },
-        },
-      },
-    }),
-    defineFacet({
-      name: 'ink',
-      displayName: 'Ink',
-      version: 'v0',
-      // EDGE target, which is where a LINE's facets live — the same bucket
-      // `visual.edges/v0` reads. Only ink is grouped today; the target says
-      // where a payload may attach, not what may use it.
-      targets: ['edge'],
-      schema: visualInkFacetSchema,
-      // No editor spec, deliberately, and for a sharper reason than
-      // `visual.axes` has: a group id is an identity, not a preference. A
-      // text box over it would let somebody type a group that does not
-      // exist, or break one apart by a typo. Grouping is made and unmade by
-      // the gesture that draws — and by the menu's Ungroup, which removes
-      // the facet rather than editing it.
-    }),
-    defineFacet({
-      name: 'shape',
-      displayName: 'Shape',
-      version: 'v0',
-      targets: ['node'],
-      schema: visualShapeFacetSchema,
-      // Declared, not hand-written: the bundled plugin goes through the
-      // same catalog a third-party plugin would, so the mechanism is
-      // exercised by its first customer. `null` is the Rectangle option —
-      // rect is the ABSENT facet, not a stored value.
-      editor: {
-        picker: {
-          options: [
-            { payload: null, label: 'Rectangle', glyph: { kind: 'shape', name: 'square' } },
-            {
-              payload: { kind: 'ellipse' },
-              label: 'Ellipse',
-              glyph: { kind: 'shape', name: 'circle' },
-            },
-            {
-              payload: { kind: 'diamond' },
-              label: 'Diamond',
-              glyph: { kind: 'shape', name: 'diamond' },
-            },
-            {
-              payload: { kind: 'hexagon' },
-              label: 'Hexagon',
-              glyph: { kind: 'shape', name: 'hexagon' },
-            },
-            {
-              payload: { kind: 'octagon' },
-              label: 'Octagon',
-              glyph: { kind: 'shape', name: 'octagon' },
-            },
-            {
-              payload: { kind: 'parallelogram' },
-              label: 'Parallelogram',
-              glyph: { kind: 'shape', name: 'parallelogram' },
-            },
-            {
-              payload: { kind: 'cylinder' },
-              label: 'Cylinder',
-              glyph: { kind: 'shape', name: 'cylinder' },
-            },
-          ],
-        },
-      },
-    }),
-    defineFacet({
-      name: 'text',
-      displayName: 'Text placement',
-      version: 'v0',
-      targets: ['node'],
-      schema: visualTextFacetSchema,
-      editor: {
-        picker: {
-          options: [
-            {
-              payload: null,
-              label: 'Default placement',
-              glyph: { kind: 'shape', name: 'none' },
-            },
-            { payload: { align: 'start' }, label: 'Top' },
-            { payload: { align: 'center' }, label: 'Middle' },
-          ],
-        },
-      },
-    }),
-    defineFacet({
-      name: 'theme',
-      displayName: 'Theme',
-      version: 'v0',
-      targets: ['canvas'],
-      schema: visualThemeFacetSchema,
-      assetRefs: { theme: 'themes' },
-      editor: {
-        picker: {
-          // CARDS: a look has a NAME a person says out loud, and three cells
-          // give the specimen room to be seen. A chip-sized swatch of the
-          // same mark reads as a smudge.
-          layout: 'cards',
-          // The SAME mark once per registered theme, drawn through that
-          // theme's own `ink` and `glow`, plus a plain one for the bundled
-          // look. The mark is named here because it belongs to this plugin;
-          // the IDS come from the registry, so a deployment registering a
-          // third theme gets a third card and this file does not change.
-          // That is ADR-0030 decision 2's promise, and it was prose until
-          // 足場3b (user decision, 2026-09-12) — this list was written out
-          // by hand, so a registered theme was applicable and unselectable.
-          specimenIcon: 'visual.signature',
-        },
-      },
-    }),
-    defineFacet({
-      name: 'symbol',
-      displayName: 'Symbol',
-      version: 'v0',
-      // All three: a symbol answers "what symbolises this object", and the
-      // object may be a node, a spatial document's canvas, or a markdown
-      // document. Widening `targets` is a change to WHERE a payload may
-      // attach, never to the payload — so the version does not move.
-      targets: ['node', 'canvas', 'document'],
-      schema: visualSymbolFacetSchema,
-      // The facet that broke the ladder, now declared like the rest — and
-      // the one that then broke it a second way.
-      //
-      // Its choices straddle both schema arms, which a field-level control
-      // cannot express, so this facet had a hand-written React component
-      // and a hand-written component has no styling contract. The picker
-      // writes whole payloads, so the arms stop mattering, and the icon
-      // options name REGISTERED GEOMETRY rather than shipping a drawing.
-      //
-      // What that still could not say was "and anything else": a listed
-      // option is a listed option, so the emoji arm — open by schema since
-      // day one — was five characters wide. The catalog and its free entry
-      // are the vocabulary widened again rather than the escape hatch
-      // reopened.
-      editor: { picker: { options: SYMBOL_PICKER_OPTIONS, catalog: SYMBOL_CATALOG } },
-    }),
-    defineFacet({
-      name: 'stencil',
-      displayName: 'Stencil',
-      version: 'v0',
-      // A node only. A stencil dresses ONE box; a canvas-wide appearance is
-      // what `visual.theme` already is, and the two answer different
-      // questions — a theme says how the whole board is drawn, a stencil
-      // says what one box IS.
-      targets: ['node'],
-      schema: visualStencilFacetSchema,
-      assetRefs: { stencil: 'stencils' },
-      // A PICKER, declared, rather than the text box the derived form would
-      // give a regex-validated string. Caught by `facet-panel.browser.test`
-      // the first time this facet shipped without it: the panel offered a
-      // free-entry field and a Save button for a value that must name a
-      // registered asset, so the one id a user could type by hand was a
-      // wrong one.
-      //
-      // The WIDGET is declared and the OPTIONS are not: `assetRefs` above
-      // says this field names a stencil, and the registry fills the choices
-      // from what it actually holds. That is what makes a pack this repo did
-      // not ship SELECTABLE and not merely applicable — the state it shipped
-      // in first, where `wb_facet_list` reported a stencil, `wb_canvas_edit`
-      // applied it, and the panel did not offer it.
-      editor: { fields: { stencil: { widget: 'segmented', label: 'Stencil' } } },
-    }),
-    defineFacet({
-      name: 'stencils',
-      displayName: 'Stencil library',
-      version: 'v0',
-      // A DOCUMENT only, and the singular/plural pair is the distinction:
-      // `visual.stencil` says which stencil one box WEARS, `visual.stencils`
-      // says which stencils a document DEFINES. One is worn, the other is
-      // drawn from.
-      targets: ['document'],
-      schema: visualStencilsFacetSchema,
-      // No `editor`, so the derived form answers `unsupported` — a record of
-      // records is outside the control vocabulary, and that is the honest
-      // signal rather than a half-rendered payload. The affordance for
-      // growing a vocabulary is editing the document, which is the whole
-      // reason a library is one.
-    }),
-    defineFacet({
-      name: 'tags',
-      displayName: 'Tag library',
-      version: 'v0',
-      // A DOCUMENT only, for the reason `stencils` is: this facet says which
-      // tags a document DECLARES for a workspace, not which tags anything
-      // wears — those are core OKF and no facet's (ADR-0040 decision 2).
-      targets: ['document'],
-      schema: visualTagsFacetSchema,
-      // No `editor`: a record of records is outside the derived form's
-      // vocabulary, and the affordance for growing a vocabulary is editing
-      // the document, which is what a library is.
-    }),
-  ],
-  // The vendored set, registered as ADR-0013 decision 3 assets so a
-  // declared picker — and any other realm holding the registry — can draw
-  // it from data. The kind existed and no plugin used it; the symbol
-  // picker is its first customer, and the reason the escape hatch is no
-  // longer needed.
-  assets: { themes: VISUAL_THEMES, icons: VISUAL_ASSET_ICONS, stencils: VISUAL_STENCILS },
-})
+export const VISUAL_HOST: PluginHost = {
+  schemas: {
+    'facets/visual/visual.schema.json#/$defs/VisualAxesFacet': visualAxesFacetSchema,
+    'facets/visual/visual.schema.json#/$defs/VisualEdgesFacet': visualEdgesFacetSchema,
+    'facets/visual/visual.schema.json#/$defs/VisualInkFacet': visualInkFacetSchema,
+    'facets/visual/visual.schema.json#/$defs/VisualStrokeFacet': visualStrokeFacetSchema,
+    'facets/visual/visual.schema.json#/$defs/VisualShapeFacet': visualShapeFacetSchema,
+    // `visual.text/v0`: where a node's text sits. Separate from `visual.shape`
+    // on purpose, so placement is reachable whatever the silhouette; ABSENT is
+    // the placement the node would choose anyway, so there is no third value.
+    'facets/visual/visual.schema.json#/$defs/VisualTextFacet': visualTextFacetSchema,
+    'facets/visual/visual.schema.json#/$defs/VisualThemeFacet': visualThemeFacetSchema,
+    'facets/visual/visual.schema.json#/$defs/VisualSymbolFacet': visualSymbolFacetSchema,
+    'facets/visual/visual.schema.json#/$defs/VisualStencilFacet': visualStencilFacetSchema,
+    'facets/visual/visual.schema.json#/$defs/VisualStencilsFacet': visualStencilsFacetSchema,
+    'facets/visual/visual.schema.json#/$defs/VisualTagsFacet': visualTagsFacetSchema,
+  },
+  catalogs: { 'visual.symbols': symbolCatalogLoad },
+  assets: {
+    'visual.themes': VISUAL_THEMES,
+    'visual.icons': VISUAL_ASSET_ICONS,
+    'visual.stencils': VISUAL_STENCILS,
+  },
+}
+
+/**
+ * The bundled plugin, built from its manifest. Deliberately ordinary
+ * (ADR-0013 decision 3): it goes through the same registry, validation and
+ * ordering as any deployment's added plugins, and a deployment may disable it.
+ */
+export const visualPlugin = pluginFromManifest(manifest, VISUAL_HOST)
 
 export const bundledPlugins = [visualPlugin]
 
@@ -670,6 +328,19 @@ export function resolveInkGroup(
   return parsed.success ? parsed.data.group : undefined
 }
 
+/** The weight a stroke draws at: `thin` when it carries none, or none this build can read. */
+export function resolveStrokeWidth(
+  element: RoutableElement,
+  registry: FacetRegistry = bundledFacetRegistry,
+): StrokeWidth {
+  const stored = element.facets?.[VISUAL_STROKE_KEY]
+  if (stored === undefined) return 'thin'
+  const resolution = registry.resolveFacetPayload(VISUAL_STROKE_KEY, stored)
+  if (resolution.kind !== 'resolved') return 'thin'
+  const parsed = visualStrokeFacetSchema.safeParse(resolution.value)
+  return parsed.success ? parsed.data.width : 'thin'
+}
+
 /**
  * The one read path for "which theme does this canvas name": the
  * `visual.theme/v0` facet when it resolves, else undefined — the bundled
@@ -752,20 +423,4 @@ export function resolveDocumentSymbol(
   registry: FacetRegistry = bundledFacetRegistry,
 ): VisualSymbolFacet | undefined {
   return readSymbol(facets, registry)
-}
-
-/**
- * The one read path for "where does this node's text sit": the
- * `visual.text/v0` facet when it resolves, else undefined — which every
- * consumer treats as the placement it would have chosen anyway.
- */
-export function resolveNodeTextAlign(
-  node: SpatialCanvas['nodes'][number],
-  registry: FacetRegistry = bundledFacetRegistry,
-): VisualTextFacet['align'] | undefined {
-  const stored = node.facets?.[VISUAL_TEXT_KEY]
-  if (stored === undefined) return undefined
-  const resolution = registry.resolveFacetPayload(VISUAL_TEXT_KEY, stored)
-  if (resolution.kind !== 'resolved') return undefined
-  return visualTextFacetSchema.parse(resolution.value).align
 }

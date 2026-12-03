@@ -1,7 +1,7 @@
 // Contract tests for the server-mode Docker artifact.
 //
 // These tests read Dockerfile.server, docker-compose.server.yml,
-// .env.server.example, and docs/how-to/self-host-with-docker.md and assert that the
+// .env.server.example, and docs/how-to-guides/self-host-with-docker.md and assert that the
 // published contracts are met without running Docker:
 //
 //   - Entrypoint uses `whiteboard server run --json`, not daemon run or --token.
@@ -48,7 +48,7 @@ const dockerfile = readText('Dockerfile.server')
 const GLIBC_BASE = /^FROM node:\$\{NODE_VERSION\}-slim/m
 const compose = readText('docker-compose.server.yml')
 const envExample = readText('.env.server.example')
-const docs = readText('docs/how-to/self-host-with-docker.md')
+const docs = readText('docs/how-to-guides/self-host-with-docker.md')
 
 describe('Dockerfile.server contracts', () => {
   it('gives the fetch stage every file pnpm fetch resolves from', () => {
@@ -293,7 +293,7 @@ describe('.env.server.example contracts', () => {
   })
 })
 
-describe('docs/how-to/self-host-with-docker.md contracts', () => {
+describe('docs/how-to-guides/self-host-with-docker.md contracts', () => {
   it('references whiteboard server run, not daemon run', () => {
     expect(docs).toMatch(/whiteboard server run/)
     expect(docs).not.toMatch(/whiteboard daemon run/)
@@ -362,6 +362,10 @@ const DOCKERFILE_USES = {
   'tools/checks/src/docker-build-inputs.mjs': {
     builds: false,
     reason: 'reads the Dockerfile to derive which diffs can affect a build; never runs one',
+  },
+  'tools/checks/src/affected-replay.mjs': {
+    builds: false,
+    reason: "prices dry-run-docker's skip through docker-build-inputs.mjs; never runs a build",
   },
   'tools/arch-lint/src/repo-root-files.test.ts': {
     builds: false,

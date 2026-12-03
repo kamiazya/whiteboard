@@ -2,6 +2,8 @@ import {
   documentIdSchema,
   documentKindSchema,
   documentNameSchema,
+  documentPathSchema,
+  folderNameSchema,
   namespaceHandleSchema,
   spatialCanvasSchema,
   versionLabelSchema,
@@ -37,6 +39,19 @@ export const setPinnedRequestSchema = z
     pinned: z.boolean(),
   })
   .strict()
+
+// PUT /api/workspaces/:workspaceId/folders/name — names the folder at `path`,
+// or clears its name when `name` is absent. The folder's path never changes:
+// its address is fixed when it is made. Held to model's `folderNameSchema`
+// (non-blank, no "/", bounded), the rule every folder-name writer shares.
+export const setFolderNameRequestSchema = z
+  .object({
+    path: documentPathSchema,
+    name: folderNameSchema.optional(),
+  })
+  .strict()
+
+export const setFolderNameResponseSchema = z.object({ ok: z.literal(true) })
 
 // OperatorInfo is declared in server-core beside the VersionHistory seam
 // and re-exported here so this barrel stays the one place apps/web reads a
@@ -178,7 +193,7 @@ const saveVersionRefusalSchema = z.object({
 })
 export type SaveVersionRefusal = z.infer<typeof saveVersionRefusalSchema>
 
-// POST /api/w/:workspaceId/document/<path>/update — success body.
+// POST /api/w/:workspaceId/workspace-document/update — success body.
 export const updateDocumentResponseSchema = z.object({
   ok: z.literal(true),
 })
@@ -186,12 +201,23 @@ export const updateDocumentResponseSchema = z.object({
 // The trash: what a delete evacuated, listed for a human and restorable by
 // documentId. Metadata only — blob digests are the store's business and
 // never cross this boundary.
+// One named folder: what a reader shows for the folder at `path` instead of
+// its segment. An unnamed folder is not listed.
+export const folderNameSummarySchema = z.object({
+  path: z.string().min(1),
+  name: z.string().min(1),
+})
+
 export const trashEntrySummarySchema = z.object({
   documentId: z.string().min(1),
   path: z.string().min(1),
   // Absent for a document that had no display name, and on rows recorded
   // before names were kept: the path is then all a listing has to show.
   name: z.string().min(1).optional(),
+  // The folders above it as they were named when it went, which an emptied
+  // folder can no longer say; read as absent when malformed, so the row costs
+  // a reader the names, never the entry.
+  folderNames: unknownIsAbsent(z.array(folderNameSummarySchema)),
   deletedAt: z.number().int().nonnegative(),
 })
 
@@ -224,19 +250,24 @@ export const purgeTrashEntryResponseSchema = z.object({
 export function trashRestoreRefusal(
   documentId: string,
   placedPath: string | null,
-): { status: 404 | 409; title: string } {
+): { status: 404 | 409; code: 'already_placed' | 'not_found'; message: string } {
   if (placedPath !== null) {
     return {
       status: 409,
-      title: `"${placedPath}" is already in this workspace, so there is nothing to restore`,
+      code: 'already_placed',
+      message: `"${placedPath}" is already in this workspace, so there is nothing to restore`,
     }
   }
-  return { status: 404, title: `Nothing restorable for "${documentId}"` }
+  return { status: 404, code: 'not_found', message: `Nothing restorable for "${documentId}"` }
 }
 
 /** What a purge of an id the trash does not hold answers, for both keepers. */
-export function trashPurgeRefusal(documentId: string): { status: 404; title: string } {
-  return { status: 404, title: `Nothing in the trash for "${documentId}"` }
+export function trashPurgeRefusal(documentId: string): {
+  status: 404
+  code: 'not_found'
+  message: string
+} {
+  return { status: 404, code: 'not_found', message: `Nothing in the trash for "${documentId}"` }
 }
 
 // DELETE /api/workspaces/:workspaceId/documents/:path — success body.
@@ -427,13 +458,29 @@ export const documentSummarySchema = z.object({
 
 export const listDocumentsResponseSchema = z.object({
   documents: z.array(documentSummarySchema),
+  // ABSENT when the keeper names no folders, as `pinned` is absent when it
+  // keeps no pins — and read as absent when malformed, so a newer keeper's
+  // folder rows can cost a reader the names, never the documents.
+  folderNames: unknownIsAbsent(z.array(folderNameSummarySchema)),
 })
 
 // POST /api/workspaces/:workspaceId/documents/<path>/duplicate — the copy the
 // keeper made BESIDE the source, as one write: its path and name are derived
 // there (model's `deriveCopyPath` / `deriveCopyName`), never by the client.
+// The body is optional: an empty request copies the whole document, its
+// comment threads and open proposals included. `withoutAnnotations` copies the
+// content alone (the port's `DuplicateDocumentInput` says what that leaves).
+export const duplicateDocumentRequestSchema = z
+  .object({ withoutAnnotations: z.boolean().optional() })
+  .strict()
+
+// `withoutAnnotations: true` is the keeper confirming it left the layer
+// behind. A daemon from before the option never read the body and copies the
+// whole document, so a client asking for less must see this echo before it
+// tells anyone the comments stayed behind.
 export const duplicateDocumentResponseSchema = z.object({
   document: documentSummarySchema.pick({ documentId: true, path: true, name: true, kind: true }),
+  withoutAnnotations: z.literal(true).optional(),
 })
 
 export type OperatorInfo = z.infer<typeof operatorInfoSchema>
@@ -446,6 +493,10 @@ export type ListWorkspacesResponse = z.infer<typeof listWorkspacesResponseSchema
 export type RenameWorkspaceRequest = z.infer<typeof renameWorkspaceRequestSchema>
 export type DocumentSummary = z.infer<typeof documentSummarySchema>
 export type ListDocumentsResponse = z.infer<typeof listDocumentsResponseSchema>
+export type FolderNameSummary = z.infer<typeof folderNameSummarySchema>
+export type SetFolderNameRequest = z.infer<typeof setFolderNameRequestSchema>
+export type SetFolderNameResponse = z.infer<typeof setFolderNameResponseSchema>
+export type DuplicateDocumentRequest = z.infer<typeof duplicateDocumentRequestSchema>
 export type DuplicateDocumentResponse = z.infer<typeof duplicateDocumentResponseSchema>
 export type UpdateDocumentResponse = z.infer<typeof updateDocumentResponseSchema>
 export type DeleteDocumentResponse = z.infer<typeof deleteDocumentResponseSchema>

@@ -4,6 +4,7 @@
  * drive this through a write; here each gate is held on its own, where
  * removing one cannot be absorbed by whatever the keeper does around it.
  */
+import { siblingDisplayNameTaken } from '@kamiazya/whiteboard-model'
 import { LoroDoc } from 'loro-crdt'
 import { describe, expect, it } from 'vitest'
 import { MARKDOWN_BODY_KEY } from './containers.js'
@@ -13,6 +14,7 @@ import {
   seedNamesFromTitles,
   writeDocumentContentAndName,
 } from './name-from-title.js'
+import { fc, fcTest, withDefaults } from './test-utils/fast-check.js'
 import { documentsTouchedSince } from './touched-documents.js'
 import {
   createWorkspaceDocumentAtPath,
@@ -311,5 +313,147 @@ describe('readWorkspaceDocumentName', () => {
     workspace.import(replica.export({ mode: 'update', from }))
 
     expect(readWorkspaceDocumentName(workspace, DOC)).toBe('Weekly review')
+  })
+})
+
+// A heading is a name nobody typed into a name field, so a duplicate the
+// keeper can see is not one it should write: the note stays unnamed rather
+// than taking the name a sibling document already shows.
+describe('a heading that names a sibling document', () => {
+  const SIBLING = '01J0000000000000000000S1B0'
+
+  function besideNamed(siblingName: string, body: string): LoroDoc {
+    const workspace = workspaceWith('class/untitled', body)
+    createWorkspaceDocumentAtPath(workspace, {
+      path: 'class/review',
+      documentId: SIBLING,
+      kind: 'markdown',
+      name: siblingName,
+    })
+    workspace.commit()
+    return workspace
+  }
+
+  it('leaves the note unnamed, whatever the case or padding of the match', () => {
+    const workspace = besideNamed('Weekly review', '# weekly REVIEW \n')
+    seedNameFromTitle(workspace, DOC)
+    expect(readWorkspaceDocumentName(workspace, DOC)).toBeNull()
+  })
+
+  it('takes back a name it seeded once the growing heading collides', () => {
+    const workspace = besideNamed('Weekly review', '# Weekly')
+    seedNameFromTitle(workspace, DOC)
+    expect(readWorkspaceDocumentName(workspace, DOC)).toBe('Weekly')
+    documentContainers(workspace, DOC).getText(MARKDOWN_BODY_KEY).insert(8, ' review')
+    workspace.commit()
+    seedNameFromTitle(workspace, DOC)
+    expect(readWorkspaceDocumentName(workspace, DOC)).toBeNull()
+  })
+
+  // Top-level documents are the tree's roots: a node there has no parent to
+  // ask for its siblings, and the live app's first notes all sit there.
+  it('leaves a top-level note unnamed beside a top-level namesake', () => {
+    const workspace = workspaceWith('untitled', '# Plan')
+    createWorkspaceDocumentAtPath(workspace, {
+      path: 'plan',
+      documentId: SIBLING,
+      kind: 'markdown',
+      name: 'Plan',
+    })
+    workspace.commit()
+    seedNameFromTitle(workspace, DOC)
+    expect(readWorkspaceDocumentName(workspace, DOC)).toBeNull()
+  })
+
+  it('still names the note after a heading a document in ANOTHER folder shows', () => {
+    const workspace = workspaceWith('class/untitled', '# Weekly review')
+    createWorkspaceDocumentAtPath(workspace, {
+      path: 'other/review',
+      documentId: SIBLING,
+      kind: 'markdown',
+      name: 'Weekly review',
+    })
+    workspace.commit()
+    seedNameFromTitle(workspace, DOC)
+    expect(readWorkspaceDocumentName(workspace, DOC)).toBe('Weekly review')
+  })
+})
+
+/** Stores `name` on `documentId`'s node as it stands, past the write rule — what a merge can leave. */
+function storeRawName(workspace: LoroDoc, documentId: string, name: string): void {
+  const node = workspace
+    .getTree(WORKSPACE_TREE_KEY)
+    .getNodes()
+    .find((each) => each.data.get('documentId') === documentId)
+  node?.data.set('name', name)
+  workspace.commit()
+}
+
+describe('a sibling whose stored name is blank', () => {
+  const SIBLING = '01J0000000000000000000S1B1'
+
+  it.each(['', '   '])('shows its segment, which the heading may not take (%j)', (blank) => {
+    const workspace = workspaceWith('class/untitled', '# Review')
+    createWorkspaceDocumentAtPath(workspace, {
+      path: 'class/review',
+      documentId: SIBLING,
+      kind: 'markdown',
+    })
+    workspace.commit()
+    storeRawName(workspace, SIBLING, blank)
+    seedNameFromTitle(workspace, DOC)
+    expect(readWorkspaceDocumentName(workspace, DOC)).toBeNull()
+  })
+})
+
+// The seeder and the keepers' write rule answer one question — does a sibling
+// document already show this name — so over any sibling set they must agree:
+// the note stays unnamed exactly when the write rule would refuse the title.
+describe('the heading seeder agrees with the sibling write rule', () => {
+  const ids = [
+    '01J0000000000000000000S1C0',
+    '01J0000000000000000000S1C1',
+    '01J0000000000000000000S1C2',
+  ]
+  const siblingArbitrary = fc.record({
+    folder: fc.constantFrom('class', 'other'),
+    segment: fc.constantFrom('plan', 'review', 'a', 'untitled-2'),
+    name: fc.option(fc.constantFrom('Plan', 'REVIEW', 'a', ' plan ', '', '  ', 'x'), {
+      nil: undefined,
+    }),
+  })
+  const siblingsArbitrary = fc.uniqueArray(siblingArbitrary, {
+    maxLength: ids.length,
+    selector: (each) => `${each.folder}/${each.segment}`,
+  })
+
+  fcTest.prop(
+    [
+      siblingsArbitrary,
+      fc.constantFrom('Plan', 'plan', 'Review', 'a', 'x', 'Elsewhere', 'Untitled 2'),
+    ],
+    withDefaults(),
+  )('leaves the note unnamed exactly when a sibling shows the title', (siblings, title) => {
+    const workspace = workspaceWith('class/untitled', `# ${title}`)
+    siblings.forEach((sibling, i) => {
+      const documentId = ids[i] as string
+      createWorkspaceDocumentAtPath(workspace, {
+        path: `${sibling.folder}/${sibling.segment}`,
+        documentId,
+        kind: 'markdown',
+      })
+      if (sibling.name !== undefined) storeRawName(workspace, documentId, sibling.name)
+    })
+    workspace.commit()
+    seedNameFromTitle(workspace, DOC)
+    const taken = siblingDisplayNameTaken(
+      'document',
+      siblings.map((sibling) => ({
+        path: `${sibling.folder}/${sibling.segment}`,
+        name: sibling.name,
+      })),
+      { path: 'class/untitled', name: title },
+    )
+    expect(readWorkspaceDocumentName(workspace, DOC)).toBe(taken === undefined ? title : null)
   })
 })

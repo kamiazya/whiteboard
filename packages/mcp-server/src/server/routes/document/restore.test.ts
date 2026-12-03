@@ -1,16 +1,23 @@
-import { writeSpatialCanvas } from '@kamiazya/whiteboard-loro-adapter'
+import {
+  writeMarkdownBody,
+  writeSpatialCanvas,
+  writeSpatialNode,
+} from '@kamiazya/whiteboard-loro-adapter'
 import { textNode } from '@kamiazya/whiteboard-model/test-utils'
 import { apiErrorReason, type ServerDeps } from '@kamiazya/whiteboard-server-core'
 import { Hono } from 'hono'
-import { LoroDoc, LoroMap } from 'loro-crdt'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { LoroDoc } from 'loro-crdt'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   createTestDocument,
+  documentIdAt,
   resolveTestServerDeps,
   testDocumentRouterOptions,
   withTempDataDir,
+  writeDocumentUpdate,
 } from '../_test-helpers.js'
 
+const SESSION1 = '01M8BBN7JS60N0ZAR13NP8SXBF'
 vi.mock('../../config.js', () => ({
   get DATA_DIR() {
     return tmp.dir
@@ -25,23 +32,25 @@ const tmp = withTempDataDir('whiteboard-restore-test-')
 // The deps a router is handed by its root; here, the test wiring over the
 // temp data dir.
 let serverDeps: ServerDeps
+/** Content behind a path in `01M8BBN7JS60N0ZAR13NP8SXBF`, written the way a fixture seeds it. */
+const seed = (path: string, update: Uint8Array) =>
+  writeDocumentUpdate(serverDeps, SESSION1, path, update)
 beforeEach(async () => {
   serverDeps = await resolveTestServerDeps(tmp.dir)
   // The page-facing document routes refuse an unknown workspace, so the
   // workspace these tests write through exists before the first update.
-  await serverDeps.documentIndex.createWorkspace({ workspaceId: 'session1' })
+  await serverDeps.documentIndex.createWorkspace({ workspaceId: SESSION1 })
 })
 
 const { createRestoreRouter } = await import('./restore.js')
-const { clearDocCacheForTests, peekDoc } = await import('../../store/doc-cache.js')
-const { getDoc, saveDocument, getDocumentKind, loadDocument, onWorkspaceDocUpdated } = await import(
+const { saveDocument, getDocumentKind, loadDocument, onWorkspaceDocUpdated } = await import(
   '../../store/document-store.js'
 )
 const { countSpatialNodes } = await import('@kamiazya/whiteboard-loro-adapter')
 const { createDocumentRouter } = await import('../document.js')
 
 const indexedIdAt = async (path: string) =>
-  (await serverDeps.documentIndex.resolveDocument({ workspaceId: 'session1', path }))?.documentId
+  (await serverDeps.documentIndex.resolveDocument({ workspaceId: SESSION1, path }))?.documentId
 
 const createRouter = () =>
   createDocumentRouter(testDocumentRouterOptions({ serverDeps, autoVersionQuietMs: 60_000 }))
@@ -50,9 +59,6 @@ const createRouter = () =>
 // dynamic import.
 await import('../../sync-audience.js')
 
-beforeEach(clearDocCacheForTests)
-afterEach(clearDocCacheForTests)
-
 describe('restore router', () => {
   it('returns a Hono instance', () => {
     const versionStore = { listVersions: vi.fn(), saveVersion: vi.fn() }
@@ -60,6 +66,8 @@ describe('restore router', () => {
     expect(app).toBeInstanceOf(Hono)
   })
 })
+
+const box = (id: string) => textNode({ id, text: id, x: 0, y: 0, width: 10, height: 10 })
 
 // Builds a doc holding one text node per id and exports its full update from
 // the empty version vector, so a caller can POST the whole doc as one update.
@@ -70,6 +78,14 @@ function nodesModelDocUpdate(nodeIds: string[]): Uint8Array<ArrayBuffer> {
     nodes: nodeIds.map((id) => textNode({ id, text: id, x: 0, y: 0, width: 10, height: 10 })),
     edges: [],
   })
+  return doc.export({ mode: 'update', from: vv0 }) as Uint8Array<ArrayBuffer>
+}
+
+// A doc holding a markdown body, exported from the empty version vector.
+function markdownBodyUpdate(body: string): Uint8Array<ArrayBuffer> {
+  const doc = new LoroDoc()
+  const vv0 = doc.version()
+  writeMarkdownBody(doc, body)
   return doc.export({ mode: 'update', from: vv0 }) as Uint8Array<ArrayBuffer>
 }
 
@@ -86,20 +102,22 @@ describe('restore router (real node counts)', () => {
       ],
       edges: [],
     })
-    await app.request('/api/w/session1/document/canvas-a/update', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: sourceDoc.export({ mode: 'update', from: svv0 }) as Uint8Array<ArrayBuffer>,
-    })
-    const saveRes = await app.request('/api/workspaces/session1/documents/canvas-a/versions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ label: 'v1' }),
-    })
+    await seed(
+      'canvas-a',
+      sourceDoc.export({ mode: 'update', from: svv0 }) as Uint8Array<ArrayBuffer>,
+    )
+    const saveRes = await app.request(
+      `/api/workspaces/01M8BBN7JS60N0ZAR13NP8SXBF/documents/${await documentIdAt(serverDeps, '01M8BBN7JS60N0ZAR13NP8SXBF', 'canvas-a')}/versions`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ label: 'v1' }),
+      },
+    )
     const saveBody = (await saveRes.json()) as { version: { id: string } }
 
     const restoreRes = await app.request(
-      `/api/workspaces/session1/documents/canvas-a/versions/${saveBody.version.id}/restore`,
+      `/api/workspaces/${SESSION1}/documents/${await documentIdAt(serverDeps, SESSION1, 'canvas-a')}/versions/${saveBody.version.id}/restore`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -115,27 +133,22 @@ describe('restore router (real node counts)', () => {
     const app = createRouter()
 
     // Source canvas with one node, saved as a version.
-    await app.request('/api/w/session1/document/canvas-a/update', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: nodesModelDocUpdate(['keep-me']),
-    })
-    const saveRes = await app.request('/api/workspaces/session1/documents/canvas-a/versions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ label: 'v1' }),
-    })
+    await seed('canvas-a', nodesModelDocUpdate(['keep-me']))
+    const saveRes = await app.request(
+      `/api/workspaces/01M8BBN7JS60N0ZAR13NP8SXBF/documents/${await documentIdAt(serverDeps, '01M8BBN7JS60N0ZAR13NP8SXBF', 'canvas-a')}/versions`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ label: 'v1' }),
+      },
+    )
     const saveBody = (await saveRes.json()) as { version: { id: string } }
 
     // Target canvas already exists with a different node.
-    await app.request('/api/w/session1/document/canvas-b/update', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: nodesModelDocUpdate(['b-only']),
-    })
+    await seed('canvas-b', nodesModelDocUpdate(['b-only']))
 
     const restoreRes = await app.request(
-      `/api/workspaces/session1/documents/canvas-a/versions/${saveBody.version.id}/restore`,
+      `/api/workspaces/${SESSION1}/documents/${await documentIdAt(serverDeps, SESSION1, 'canvas-a')}/versions/${saveBody.version.id}/restore`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -148,7 +161,7 @@ describe('restore router (real node counts)', () => {
     // Reconcile-onto-live-doc is CRDT merge, not a straight overwrite, so
     // assert the response tracks whatever the live target doc actually
     // ended up holding rather than assuming an exact merged node set.
-    const finalTargetDoc = await loadDocument('session1', 'canvas-b')
+    const finalTargetDoc = await loadDocument(SESSION1, 'canvas-b')
     expect(restoreBody.elementCount).toBe(countSpatialNodes(finalTargetDoc))
     // And it must be the real (non-zero) count, not the retired stub's 0.
     expect(restoreBody.elementCount).toBeGreaterThan(0)
@@ -158,23 +171,22 @@ describe('restore router (real node counts)', () => {
 describe('restore router (kind propagation)', () => {
   it("stamps the source's kind on a brand-new target so it opens in the right editor", async () => {
     const app = createRouter()
-    // A markdown document: its OKF body is a text node, so the restored
+    // A markdown document: its body is a text container, so the restored
     // content alone cannot say which editor should open it.
-    await saveDocument('session1', 'note-a', new LoroDoc(), { kind: 'markdown' })
-    await app.request('/api/w/session1/document/note-a/update', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: nodesModelDocUpdate(['okf-body']),
-    })
-    const saveRes = await app.request('/api/workspaces/session1/documents/note-a/versions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ label: 'v1' }),
-    })
+    await saveDocument(SESSION1, 'note-a', new LoroDoc(), { kind: 'markdown' })
+    await seed('note-a', markdownBodyUpdate('# a note'))
+    const saveRes = await app.request(
+      `/api/workspaces/01M8BBN7JS60N0ZAR13NP8SXBF/documents/${await documentIdAt(serverDeps, '01M8BBN7JS60N0ZAR13NP8SXBF', 'note-a')}/versions`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ label: 'v1' }),
+      },
+    )
     const { version } = (await saveRes.json()) as { version: { id: string } }
 
     const restoreRes = await app.request(
-      `/api/workspaces/session1/documents/note-a/versions/${version.id}/restore`,
+      `/api/workspaces/${SESSION1}/documents/${await documentIdAt(serverDeps, SESSION1, 'note-a')}/versions/${version.id}/restore`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -182,7 +194,7 @@ describe('restore router (kind propagation)', () => {
       },
     )
     expect(restoreRes.status).toBe(200)
-    expect(await getDocumentKind('session1', 'note-restored')).toBe('markdown')
+    expect(await getDocumentKind(SESSION1, 'note-restored')).toBe('markdown')
   })
 
   it("records 'spatial' for a lazy-created document, and restore copies that recorded kind", async () => {
@@ -192,22 +204,21 @@ describe('restore router (kind propagation)', () => {
     // data defect and the startup fold deletes them), and the spatial
     // editor is what opens a lazy-create — so 'spatial' is recorded, and a
     // restore-to-target copies the record rather than a guess.
-    await app.request('/api/w/session1/document/unknown-a/update', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: nodesModelDocUpdate(['n1']),
-    })
-    expect(await getDocumentKind('session1', 'unknown-a')).toBe('spatial')
+    await seed('unknown-a', nodesModelDocUpdate(['n1']))
+    expect(await getDocumentKind(SESSION1, 'unknown-a')).toBe('spatial')
 
-    const saveRes = await app.request('/api/workspaces/session1/documents/unknown-a/versions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ label: 'v1' }),
-    })
+    const saveRes = await app.request(
+      `/api/workspaces/${SESSION1}/documents/${await documentIdAt(serverDeps, SESSION1, 'unknown-a')}/versions`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ label: 'v1' }),
+      },
+    )
     const { version } = (await saveRes.json()) as { version: { id: string } }
 
     const restoreRes = await app.request(
-      `/api/workspaces/session1/documents/unknown-a/versions/${version.id}/restore`,
+      `/api/workspaces/${SESSION1}/documents/${await documentIdAt(serverDeps, SESSION1, 'unknown-a')}/versions/${version.id}/restore`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -215,186 +226,152 @@ describe('restore router (kind propagation)', () => {
       },
     )
     expect(restoreRes.status).toBe(200)
-    expect(await getDocumentKind('session1', 'unknown-restored')).toBe('spatial')
+    expect(await getDocumentKind(SESSION1, 'unknown-restored')).toBe('spatial')
   })
 })
 
-describe('POST /api/workspaces/:workspaceId/documents/:path/versions/:id/restore', () => {
+describe('POST /api/workspaces/:workspaceId/documents/:documentId/versions/:id/restore', () => {
   it('restores the past-state element set through POST /versions/:id/restore', async () => {
     const app = createRouter()
 
     // Step 1: Write the initial one-element state through /update.
     const initial = new LoroDoc()
     const vv0 = initial.version()
-    const list = initial.getMovableList('elements')
-    const m0 = list.insertContainer(list.length, new LoroMap())
-    m0.set('id', 'keep-me')
-    m0.set('type', 'rectangle')
+    writeSpatialNode(initial, box('keep-me'))
     initial.commit()
-    await app.request('/api/w/session1/document/canvas-a/update', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: initial.export({ mode: 'update', from: vv0 }) as Uint8Array<ArrayBuffer>,
-    })
+    await seed('canvas-a', initial.export({ mode: 'update', from: vv0 }) as Uint8Array<ArrayBuffer>)
 
     // Step 2: Save the current one-element state as v1.
-    const saveRes = await app.request('/api/workspaces/session1/documents/canvas-a/versions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ label: 'v1' }),
-    })
+    const saveRes = await app.request(
+      `/api/workspaces/${SESSION1}/documents/${await documentIdAt(serverDeps, SESSION1, 'canvas-a')}/versions`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ label: 'v1' }),
+      },
+    )
     const saveBody = (await saveRes.json()) as { version: { id: string } }
     const v1id = saveBody.version.id
 
     // Step 3: Add two more elements after v1.
     const vv1 = initial.version()
-    const m1 = list.insertContainer(list.length, new LoroMap())
-    m1.set('id', 'added-1')
-    m1.set('type', 'ellipse')
-    const m2 = list.insertContainer(list.length, new LoroMap())
-    m2.set('id', 'added-2')
-    m2.set('type', 'diamond')
+    writeSpatialNode(initial, box('added-1'))
+    writeSpatialNode(initial, box('added-2'))
     initial.commit()
-    await app.request('/api/w/session1/document/canvas-a/update', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: initial.export({ mode: 'update', from: vv1 }) as Uint8Array<ArrayBuffer>,
-    })
+    await seed('canvas-a', initial.export({ mode: 'update', from: vv1 }) as Uint8Array<ArrayBuffer>)
 
     // Step 4: Restore v1. The CRDT merge imports the past snapshot.
     const resRestore = await app.request(
-      `/api/workspaces/session1/documents/canvas-a/versions/${v1id}/restore`,
+      `/api/workspaces/${SESSION1}/documents/${await documentIdAt(serverDeps, SESSION1, 'canvas-a')}/versions/${v1id}/restore`,
       { method: 'POST' },
     )
     expect(resRestore.status).toBe(200)
   })
 
-  it('evicts the cached doc when saveDocument fails during in-place restore, so a subsequent read does not serve the un-persisted reconcile', async () => {
+  it('serves the stored content after the save fails during in-place restore, not the un-persisted reconcile', async () => {
     const app = createRouter()
 
     // Step 1: seed with keep-me.
     const initial = new LoroDoc()
     const vv0 = initial.version()
-    const list = initial.getMovableList('elements')
-    const m0 = list.insertContainer(0, new LoroMap())
-    m0.set('id', 'keep-me')
+    writeSpatialNode(initial, box('keep-me'))
     initial.commit()
-    await app.request('/api/w/session1/document/canvas-a/update', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: initial.export({ mode: 'update', from: vv0 }) as Uint8Array<ArrayBuffer>,
-    })
+    await seed('canvas-a', initial.export({ mode: 'update', from: vv0 }) as Uint8Array<ArrayBuffer>)
 
     // Step 2: save v1.
-    const saveRes = await app.request('/api/workspaces/session1/documents/canvas-a/versions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ label: 'v1' }),
-    })
+    const saveRes = await app.request(
+      `/api/workspaces/${SESSION1}/documents/${await documentIdAt(serverDeps, SESSION1, 'canvas-a')}/versions`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ label: 'v1' }),
+      },
+    )
     const saveBody = (await saveRes.json()) as { version: { id: string } }
 
     // Step 3: add a second element after v1, so restoring v1 would tombstone it.
     const vv1 = initial.version()
-    const m1 = list.insertContainer(list.length, new LoroMap())
-    m1.set('id', 'added-after-v1')
+    writeSpatialNode(initial, box('added-after-v1'))
     initial.commit()
-    await app.request('/api/w/session1/document/canvas-a/update', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: initial.export({ mode: 'update', from: vv1 }) as Uint8Array<ArrayBuffer>,
-    })
-
-    expect(peekDoc('session1', 'canvas-a')).toBeDefined()
+    await seed('canvas-a', initial.export({ mode: 'update', from: vv1 }) as Uint8Array<ArrayBuffer>)
 
     // Fail the workspace-record save itself — the persistence step at the
-    // end of saveDocument — after reconcile+commit have already mutated the
-    // cached projection AND the live workspace doc.
-    const { DocumentStoreWorkspaceDocs } = await import('@kamiazya/whiteboard-workspace-index')
+    // end of the restore — after reconcile+commit have already mutated the
+    // live workspace doc.
+    const { RecordStoreWorkspaceDocs } = await import('@kamiazya/whiteboard-workspace-index')
     const saveSpy = vi
-      .spyOn(DocumentStoreWorkspaceDocs.prototype, 'save')
+      .spyOn(RecordStoreWorkspaceDocs.prototype, 'save')
       .mockRejectedValueOnce(new Error('simulated snapshot failure'))
 
     const restoreRes = await app.request(
-      `/api/workspaces/session1/documents/canvas-a/versions/${saveBody.version.id}/restore`,
+      `/api/workspaces/${SESSION1}/documents/${await documentIdAt(serverDeps, SESSION1, 'canvas-a')}/versions/${saveBody.version.id}/restore`,
       { method: 'POST' },
     )
     saveSpy.mockRestore()
 
     expect(restoreRes.status).toBe(500)
-    // The cache must be evicted: without eviction, the reconciled-but-never-
-    // saved tombstone state would keep serving from memory.
-    expect(peekDoc('session1', 'canvas-a')).toBeUndefined()
-
-    const reloaded = await getDoc('session1', 'canvas-a')
-    const ids = (reloaded.getMovableList('elements').toJSON() as Array<{ id: string }>)
-      .map((el) => el.id)
-      .sort()
+    // The record is dropped: kept, the reconciled-but-never-saved tombstone
+    // state would keep serving from memory.
+    const reloaded = await loadDocument(SESSION1, 'canvas-a')
+    const ids = Object.keys(reloaded.getMap('nodes').toJSON()).sort()
     expect(ids).toEqual(['added-after-v1', 'keep-me'])
   })
 
-  it('evicts the cached doc when reconcile/commit itself fails during in-place restore, not only when saveDocument fails', async () => {
+  it('drops the record unsaved when the write at the document node itself fails during in-place restore, not only when the save fails', async () => {
     const app = createRouter()
 
     const initial = new LoroDoc()
     const vv0 = initial.version()
-    const list = initial.getMovableList('elements')
-    const m0 = list.insertContainer(0, new LoroMap())
-    m0.set('id', 'keep-me')
+    writeSpatialNode(initial, box('keep-me'))
     initial.commit()
-    await app.request('/api/w/session1/document/canvas-a/update', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: initial.export({ mode: 'update', from: vv0 }) as Uint8Array<ArrayBuffer>,
-    })
-    const saveRes = await app.request('/api/workspaces/session1/documents/canvas-a/versions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ label: 'v1' }),
-    })
+    await seed('canvas-a', initial.export({ mode: 'update', from: vv0 }) as Uint8Array<ArrayBuffer>)
+    const saveRes = await app.request(
+      `/api/workspaces/01M8BBN7JS60N0ZAR13NP8SXBF/documents/${await documentIdAt(serverDeps, '01M8BBN7JS60N0ZAR13NP8SXBF', 'canvas-a')}/versions`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ label: 'v1' }),
+      },
+    )
     const saveBody = (await saveRes.json()) as { version: { id: string } }
 
     const vv1 = initial.version()
-    const m1 = list.insertContainer(list.length, new LoroMap())
-    m1.set('id', 'added-after-v1')
+    writeSpatialNode(initial, box('added-after-v1'))
     initial.commit()
-    await app.request('/api/w/session1/document/canvas-a/update', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: initial.export({ mode: 'update', from: vv1 }) as Uint8Array<ArrayBuffer>,
-    })
+    await seed('canvas-a', initial.export({ mode: 'update', from: vv1 }) as Uint8Array<ArrayBuffer>)
 
-    expect(peekDoc('session1', 'canvas-a')).toBeDefined()
-
-    // The reconcile has already mutated the live cached doc by the time its
-    // commit() runs, so a throw here must still evict the cache -- not only
-    // the saveDocument failure path further down. Spied on the cached
-    // INSTANCE, not the prototype: version machinery commits its own clones
-    // and projections first, and those must pass through.
-    const cachedLive = peekDoc('session1', 'canvas-a')!
-    const commitSpy = vi.spyOn(cachedLive, 'commit').mockImplementationOnce(() => {
-      throw new Error('simulated commit failure')
-    })
+    // The write at the document's node has already mutated the cached record
+    // by the time its commit() runs, so a throw here must still drop the
+    // record unsaved — not only the save failure path above. Spied on the
+    // cached INSTANCE, not the prototype: version machinery commits its own
+    // clones and projections first, and those must pass through.
+    const { failWritesToWorkspaceRecord } = await import('../../store/_test-workspace-record.js')
+    const { _heldWorkspaceRecordForTests } = await import('../../store/workspace-doc-cache.js')
+    const { held: cachedRecord, restore: restoreWrites } = await failWritesToWorkspaceRecord(
+      SESSION1,
+      new Error('simulated commit failure'),
+      { once: true },
+    )
 
     const restoreRes = await app.request(
-      `/api/workspaces/session1/documents/canvas-a/versions/${saveBody.version.id}/restore`,
+      `/api/workspaces/${SESSION1}/documents/${await documentIdAt(serverDeps, SESSION1, 'canvas-a')}/versions/${saveBody.version.id}/restore`,
       { method: 'POST' },
     )
-    commitSpy.mockRestore()
+    restoreWrites()
 
     expect(restoreRes.status).toBe(500)
-    expect(peekDoc('session1', 'canvas-a')).toBeUndefined()
+    expect(_heldWorkspaceRecordForTests(SESSION1)).not.toBe(cachedRecord)
 
-    const reloaded = await getDoc('session1', 'canvas-a')
-    const ids = (reloaded.getMovableList('elements').toJSON() as Array<{ id: string }>)
-      .map((el) => el.id)
-      .sort()
+    const reloaded = await loadDocument(SESSION1, 'canvas-a')
+    const ids = Object.keys(reloaded.getMap('nodes').toJSON()).sort()
     expect(ids).toEqual(['added-after-v1', 'keep-me'])
   })
 
   it('returns 404 when restoring a missing version id', async () => {
     const app = createRouter()
+    await seed('canvas-a', nodesModelDocUpdate(['n1']))
     const res = await app.request(
-      '/api/workspaces/session1/documents/canvas-a/versions/nonexistent/restore',
+      `/api/workspaces/${SESSION1}/documents/${await documentIdAt(serverDeps, SESSION1, 'canvas-a')}/versions/nonexistent/restore`,
       { method: 'POST' },
     )
     expect(res.status).toBe(404)
@@ -405,53 +382,43 @@ describe('POST /api/workspaces/:workspaceId/documents/:path/versions/:id/restore
 
   it('returns 400 for an invalid version id', async () => {
     const app = createRouter()
+    await seed('canvas-a', nodesModelDocUpdate(['n1']))
     const res = await app.request(
-      '/api/workspaces/session1/documents/canvas-a/versions/bad.id/restore',
+      `/api/workspaces/${SESSION1}/documents/${await documentIdAt(serverDeps, SESSION1, 'canvas-a')}/versions/bad.id/restore`,
       { method: 'POST' },
     )
     expect(res.status).toBe(400)
   })
 })
 
-// targetPath + overwrite must reconcile onto the target's LIVE cached doc
+// targetPath + overwrite must reconcile onto the target's LIVE record
 // instead of replacing persistence, so connected clients stay on the same
 // CRDT lineage and converge through the normal update broadcast.
 describe('overwrite restore reconciles instead of replacing', () => {
-  it('targetPath === path with overwrite:true reconciles the live doc in place and broadcasts an update', async () => {
+  it('targetPath === path with overwrite:true writes the past at the document node and broadcasts an update', async () => {
     const app = createRouter()
 
     // v1: one element.
     const initial = new LoroDoc()
     const vv0 = initial.version()
-    const list = initial.getMovableList('elements')
-    const m0 = list.insertContainer(0, new LoroMap())
-    m0.set('id', 'keep-me')
+    writeSpatialNode(initial, box('keep-me'))
     initial.commit()
-    await app.request('/api/w/session1/document/canvas-a/update', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: initial.export({ mode: 'update', from: vv0 }) as Uint8Array<ArrayBuffer>,
-    })
-    const saveRes = await app.request('/api/workspaces/session1/documents/canvas-a/versions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ label: 'v1' }),
-    })
+    await seed('canvas-a', initial.export({ mode: 'update', from: vv0 }) as Uint8Array<ArrayBuffer>)
+    const saveRes = await app.request(
+      `/api/workspaces/01M8BBN7JS60N0ZAR13NP8SXBF/documents/${await documentIdAt(serverDeps, '01M8BBN7JS60N0ZAR13NP8SXBF', 'canvas-a')}/versions`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ label: 'v1' }),
+      },
+    )
     const saveBody = (await saveRes.json()) as { version: { id: string } }
 
     // Add a second element after v1.
     const vv1 = initial.version()
-    const m1 = list.insertContainer(list.length, new LoroMap())
-    m1.set('id', 'added-after-v1')
+    writeSpatialNode(initial, box('added-after-v1'))
     initial.commit()
-    await app.request('/api/w/session1/document/canvas-a/update', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: initial.export({ mode: 'update', from: vv1 }) as Uint8Array<ArrayBuffer>,
-    })
-
-    const docBefore = peekDoc('session1', 'canvas-a')
-    expect(docBefore).toBeDefined()
+    await seed('canvas-a', initial.export({ mode: 'update', from: vv1 }) as Uint8Array<ArrayBuffer>)
 
     // The restore persists through the workspace record; its funnel — the
     // only fan-out left — carries the persisted bytes to subscribers.
@@ -463,7 +430,7 @@ describe('overwrite restore reconciles instead of replacing', () => {
     let restoreRes: Response
     try {
       restoreRes = await app.request(
-        `/api/workspaces/session1/documents/canvas-a/versions/${saveBody.version.id}/restore`,
+        `/api/workspaces/${SESSION1}/documents/${await documentIdAt(serverDeps, SESSION1, 'canvas-a')}/versions/${saveBody.version.id}/restore`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -475,12 +442,8 @@ describe('overwrite restore reconciles instead of replacing', () => {
     }
     expect(restoreRes.status).toBe(200)
 
-    // Same object identity: the cached doc was mutated in place, not
-    // replaced by a differently-lineaged document loaded from `past`.
-    expect(peekDoc('session1', 'canvas-a')).toBe(docBefore)
-
     expect(funnelUpdates).toHaveLength(1)
-    expect(funnelUpdates[0]?.workspaceId).toBe('session1')
+    expect(funnelUpdates[0]?.workspaceId).toBe(SESSION1)
     expect(funnelUpdates[0]?.byteLength).toBeGreaterThan(0)
   })
 
@@ -489,24 +452,21 @@ describe('overwrite restore reconciles instead of replacing', () => {
 
     const initial = new LoroDoc()
     const vv0 = initial.version()
-    const list = initial.getMovableList('elements')
-    const m0 = list.insertContainer(0, new LoroMap())
-    m0.set('id', 'keep-me')
+    writeSpatialNode(initial, box('keep-me'))
     initial.commit()
-    await app.request('/api/w/session1/document/canvas-a/update', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: initial.export({ mode: 'update', from: vv0 }) as Uint8Array<ArrayBuffer>,
-    })
-    const saveRes = await app.request('/api/workspaces/session1/documents/canvas-a/versions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ label: 'v1' }),
-    })
+    await seed('canvas-a', initial.export({ mode: 'update', from: vv0 }) as Uint8Array<ArrayBuffer>)
+    const saveRes = await app.request(
+      `/api/workspaces/01M8BBN7JS60N0ZAR13NP8SXBF/documents/${await documentIdAt(serverDeps, '01M8BBN7JS60N0ZAR13NP8SXBF', 'canvas-a')}/versions`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ label: 'v1' }),
+      },
+    )
     const saveBody = (await saveRes.json()) as { version: { id: string } }
 
     const restoreRes = await app.request(
-      `/api/workspaces/session1/documents/canvas-a/versions/${saveBody.version.id}/restore`,
+      `/api/workspaces/${SESSION1}/documents/${await documentIdAt(serverDeps, SESSION1, 'canvas-a')}/versions/${saveBody.version.id}/restore`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -524,34 +484,31 @@ describe('overwrite restore reconciles instead of replacing', () => {
     // Source canvas-a: v1 has only "keep-me".
     const sourceDoc = new LoroDoc()
     const svv0 = sourceDoc.version()
-    const sourceList = sourceDoc.getMovableList('elements')
-    const sm0 = sourceList.insertContainer(0, new LoroMap())
-    sm0.set('id', 'keep-me')
+    writeSpatialNode(sourceDoc, box('keep-me'))
     sourceDoc.commit()
-    await app.request('/api/w/session1/document/canvas-a/update', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: sourceDoc.export({ mode: 'update', from: svv0 }) as Uint8Array<ArrayBuffer>,
-    })
-    const saveRes = await app.request('/api/workspaces/session1/documents/canvas-a/versions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ label: 'v1' }),
-    })
+    await seed(
+      'canvas-a',
+      sourceDoc.export({ mode: 'update', from: svv0 }) as Uint8Array<ArrayBuffer>,
+    )
+    const saveRes = await app.request(
+      `/api/workspaces/01M8BBN7JS60N0ZAR13NP8SXBF/documents/${await documentIdAt(serverDeps, '01M8BBN7JS60N0ZAR13NP8SXBF', 'canvas-a')}/versions`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ label: 'v1' }),
+      },
+    )
     const saveBody = (await saveRes.json()) as { version: { id: string } }
 
     // Target canvas-b already exists with an unrelated element.
     const targetDoc = new LoroDoc()
     const tvv0 = targetDoc.version()
-    const targetList = targetDoc.getMovableList('elements')
-    const tm0 = targetList.insertContainer(0, new LoroMap())
-    tm0.set('id', 'b-only')
+    writeSpatialNode(targetDoc, box('b-only'))
     targetDoc.commit()
-    await app.request('/api/w/session1/document/canvas-b/update', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: targetDoc.export({ mode: 'update', from: tvv0 }) as Uint8Array<ArrayBuffer>,
-    })
+    await seed(
+      'canvas-b',
+      targetDoc.export({ mode: 'update', from: tvv0 }) as Uint8Array<ArrayBuffer>,
+    )
 
     const funnelUpdates: Array<{ workspaceId: string }> = []
     const stopFunnel = onWorkspaceDocUpdated((workspaceId) => {
@@ -561,7 +518,7 @@ describe('overwrite restore reconciles instead of replacing', () => {
     let restoreRes: Response
     try {
       restoreRes = await app.request(
-        `/api/workspaces/session1/documents/canvas-a/versions/${saveBody.version.id}/restore`,
+        `/api/workspaces/${SESSION1}/documents/${await documentIdAt(serverDeps, SESSION1, 'canvas-a')}/versions/${saveBody.version.id}/restore`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -579,7 +536,7 @@ describe('overwrite restore reconciles instead of replacing', () => {
     // the document inside the workspace record rather than a path-addressed
     // frame.
     expect(funnelUpdates).toHaveLength(1)
-    expect(funnelUpdates[0]?.workspaceId).toBe('session1')
+    expect(funnelUpdates[0]?.workspaceId).toBe(SESSION1)
   })
 
   it('restoring into a new (non-existent) target path still creates it', async () => {
@@ -592,20 +549,22 @@ describe('overwrite restore reconciles instead of replacing', () => {
       edges: [],
     })
     sourceDoc.commit()
-    await app.request('/api/w/session1/document/canvas-a/update', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: sourceDoc.export({ mode: 'update', from: svv0 }) as Uint8Array<ArrayBuffer>,
-    })
-    const saveRes = await app.request('/api/workspaces/session1/documents/canvas-a/versions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ label: 'v1' }),
-    })
+    await seed(
+      'canvas-a',
+      sourceDoc.export({ mode: 'update', from: svv0 }) as Uint8Array<ArrayBuffer>,
+    )
+    const saveRes = await app.request(
+      `/api/workspaces/01M8BBN7JS60N0ZAR13NP8SXBF/documents/${await documentIdAt(serverDeps, '01M8BBN7JS60N0ZAR13NP8SXBF', 'canvas-a')}/versions`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ label: 'v1' }),
+      },
+    )
     const saveBody = (await saveRes.json()) as { version: { id: string } }
 
     const restoreRes = await app.request(
-      `/api/workspaces/session1/documents/canvas-a/versions/${saveBody.version.id}/restore`,
+      `/api/workspaces/${SESSION1}/documents/${await documentIdAt(serverDeps, SESSION1, 'canvas-a')}/versions/${saveBody.version.id}/restore`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -622,7 +581,7 @@ describe('overwrite restore reconciles instead of replacing', () => {
     const app = createRouter()
 
     await createTestDocument(serverDeps, {
-      workspaceId: 'session1',
+      workspaceId: SESSION1,
       path: 'canvas-a',
       kind: 'markdown',
     })
@@ -631,20 +590,22 @@ describe('overwrite restore reconciles instead of replacing', () => {
     const svv0 = sourceDoc.version()
     sourceDoc.getText('body').insert(0, 'hello')
     sourceDoc.commit()
-    await app.request('/api/w/session1/document/canvas-a/update', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: sourceDoc.export({ mode: 'update', from: svv0 }) as Uint8Array<ArrayBuffer>,
-    })
-    const saveRes = await app.request('/api/workspaces/session1/documents/canvas-a/versions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ label: 'v1' }),
-    })
+    await seed(
+      'canvas-a',
+      sourceDoc.export({ mode: 'update', from: svv0 }) as Uint8Array<ArrayBuffer>,
+    )
+    const saveRes = await app.request(
+      `/api/workspaces/01M8BBN7JS60N0ZAR13NP8SXBF/documents/${await documentIdAt(serverDeps, '01M8BBN7JS60N0ZAR13NP8SXBF', 'canvas-a')}/versions`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ label: 'v1' }),
+      },
+    )
     const saveBody = (await saveRes.json()) as { version: { id: string } }
 
     const restoreRes = await app.request(
-      `/api/workspaces/session1/documents/canvas-a/versions/${saveBody.version.id}/restore`,
+      `/api/workspaces/${SESSION1}/documents/${await documentIdAt(serverDeps, SESSION1, 'canvas-a')}/versions/${saveBody.version.id}/restore`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -653,7 +614,7 @@ describe('overwrite restore reconciles instead of replacing', () => {
     )
     expect(restoreRes.status).toBe(200)
 
-    const listRes = await app.request('/api/workspaces/session1/documents')
+    const listRes = await app.request(`/api/workspaces/${SESSION1}/documents`)
     const listBody = (await listRes.json()) as {
       documents: { path: string; kind: string }[]
     }
@@ -664,12 +625,12 @@ describe('overwrite restore reconciles instead of replacing', () => {
     const app = createRouter()
 
     await createTestDocument(serverDeps, {
-      workspaceId: 'session1',
+      workspaceId: SESSION1,
       path: 'canvas-a',
       kind: 'markdown',
     })
     await createTestDocument(serverDeps, {
-      workspaceId: 'session1',
+      workspaceId: SESSION1,
       path: 'canvas-b',
       kind: 'spatial',
     })
@@ -678,20 +639,22 @@ describe('overwrite restore reconciles instead of replacing', () => {
     const svv0 = sourceDoc.version()
     sourceDoc.getText('body').insert(0, 'hello')
     sourceDoc.commit()
-    await app.request('/api/w/session1/document/canvas-a/update', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: sourceDoc.export({ mode: 'update', from: svv0 }) as Uint8Array<ArrayBuffer>,
-    })
-    const saveRes = await app.request('/api/workspaces/session1/documents/canvas-a/versions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ label: 'v1' }),
-    })
+    await seed(
+      'canvas-a',
+      sourceDoc.export({ mode: 'update', from: svv0 }) as Uint8Array<ArrayBuffer>,
+    )
+    const saveRes = await app.request(
+      `/api/workspaces/01M8BBN7JS60N0ZAR13NP8SXBF/documents/${await documentIdAt(serverDeps, '01M8BBN7JS60N0ZAR13NP8SXBF', 'canvas-a')}/versions`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ label: 'v1' }),
+      },
+    )
     const saveBody = (await saveRes.json()) as { version: { id: string } }
 
     const restoreRes = await app.request(
-      `/api/workspaces/session1/documents/canvas-a/versions/${saveBody.version.id}/restore`,
+      `/api/workspaces/${SESSION1}/documents/${await documentIdAt(serverDeps, SESSION1, 'canvas-a')}/versions/${saveBody.version.id}/restore`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -701,7 +664,7 @@ describe('overwrite restore reconciles instead of replacing', () => {
     expect(restoreRes.status).toBe(409)
     expect(await restoreRes.json()).toMatchObject({ error: 'document_kind_mismatch' })
 
-    const listRes = await app.request('/api/workspaces/session1/documents')
+    const listRes = await app.request(`/api/workspaces/${SESSION1}/documents`)
     const listBody = (await listRes.json()) as {
       documents: { path: string; kind: string }[]
     }
@@ -713,30 +676,29 @@ describe('overwrite restore reconciles instead of replacing', () => {
 
     const sourceDoc = new LoroDoc()
     const svv0 = sourceDoc.version()
-    const sourceList = sourceDoc.getMovableList('elements')
-    const sm0 = sourceList.insertContainer(0, new LoroMap())
-    sm0.set('id', 'keep-me')
+    writeSpatialNode(sourceDoc, box('keep-me'))
     sourceDoc.commit()
-    await app.request('/api/w/session1/document/canvas-a/update', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: sourceDoc.export({ mode: 'update', from: svv0 }) as Uint8Array<ArrayBuffer>,
-    })
-    const saveRes = await app.request('/api/workspaces/session1/documents/canvas-a/versions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ label: 'v1' }),
-    })
+    await seed(
+      'canvas-a',
+      sourceDoc.export({ mode: 'update', from: svv0 }) as Uint8Array<ArrayBuffer>,
+    )
+    const saveRes = await app.request(
+      `/api/workspaces/01M8BBN7JS60N0ZAR13NP8SXBF/documents/${await documentIdAt(serverDeps, '01M8BBN7JS60N0ZAR13NP8SXBF', 'canvas-a')}/versions`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ label: 'v1' }),
+      },
+    )
     const saveBody = (await saveRes.json()) as { version: { id: string } }
 
-    await app.request('/api/w/session1/document/canvas-b/update', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: sourceDoc.export({ mode: 'update', from: svv0 }) as Uint8Array<ArrayBuffer>,
-    })
+    await seed(
+      'canvas-b',
+      sourceDoc.export({ mode: 'update', from: svv0 }) as Uint8Array<ArrayBuffer>,
+    )
 
     const restoreRes = await app.request(
-      `/api/workspaces/session1/documents/canvas-a/versions/${saveBody.version.id}/restore`,
+      `/api/workspaces/${SESSION1}/documents/${await documentIdAt(serverDeps, SESSION1, 'canvas-a')}/versions/${saveBody.version.id}/restore`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -768,29 +730,28 @@ describe('overwrite restore reconciles instead of replacing', () => {
       edges: [],
     })
     initial.commit()
-    await app.request('/api/w/session1/document/canvas-a/update', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: initial.export({ mode: 'update', from: vv0 }) as Uint8Array<ArrayBuffer>,
-    })
-    const saveRes = await app.request('/api/workspaces/session1/documents/canvas-a/versions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ label: 'v1' }),
-    })
+    await seed('canvas-a', initial.export({ mode: 'update', from: vv0 }) as Uint8Array<ArrayBuffer>)
+    const saveRes = await app.request(
+      `/api/workspaces/01M8BBN7JS60N0ZAR13NP8SXBF/documents/${await documentIdAt(serverDeps, '01M8BBN7JS60N0ZAR13NP8SXBF', 'canvas-a')}/versions`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ label: 'v1' }),
+      },
+    )
     const { version } = (await saveRes.json()) as { version: { id: string } }
 
     const syncAudience = await import('../../sync-audience.js')
     const announce = vi.spyOn(syncAudience, 'sendRestoreEvent')
 
     const res = await app.request(
-      `/api/workspaces/session1/documents/canvas-a/versions/${version.id}/restore`,
+      `/api/workspaces/${SESSION1}/documents/${await documentIdAt(serverDeps, SESSION1, 'canvas-a')}/versions/${version.id}/restore`,
       { method: 'POST' },
     )
     expect(res.status).toBe(200)
 
     const phases = announce.mock.calls
-      .filter(([workspaceId, path]) => workspaceId === 'session1' && path === 'canvas-a')
+      .filter(([workspaceId, path]) => workspaceId === SESSION1 && path === 'canvas-a')
       .map(([, , phase]) => phase)
     announce.mockRestore()
     // Both, and in that order: `complete` is what releases the overlay, so a

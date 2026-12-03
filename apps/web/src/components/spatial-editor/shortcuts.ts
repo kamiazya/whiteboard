@@ -37,11 +37,32 @@ export type ShortcutId =
   | 'tool-select'
   | 'tool-hand'
   | 'tool-connect'
+  | 'connect-pick-target'
   | 'tool-draw'
+  | 'tool-erase'
   | 'new-note'
+  | 'select-next-node'
+  | 'select-previous-node'
+  | 'select-adjacent-node'
+  | 'edit-selected-node'
+  | 'open-context-menu'
+  | 'open-context-menu-shift-f10'
+  | 'leave-canvas-forward'
+  | 'leave-canvas-backward'
+  | 'comment-on-selection'
+  | 'undo'
+  | 'redo'
 
 /** The headings the help sheet groups the catalog under, in display order. */
-export const SHORTCUT_SECTIONS = ['Tools', 'Edit', 'Arrange', 'View', 'Text', 'Help'] as const
+export const SHORTCUT_SECTIONS = [
+  'Tools',
+  'Navigate',
+  'Edit',
+  'Arrange',
+  'View',
+  'Text',
+  'Help',
+] as const
 type ShortcutSection = (typeof SHORTCUT_SECTIONS)[number]
 
 export interface ShortcutSpec {
@@ -99,7 +120,17 @@ export const EDITOR_SHORTCUTS: readonly ShortcutSpec[] = [
     section: 'Tools',
     keys: ['c'],
     display: 'C',
-    description: 'Connect tool',
+    description: 'Connect tool; with a node selected, connect from that node',
+  },
+  // Live only while a connect or re-attach is armed, so the arrows keep
+  // meaning "nudge" everywhere else; dispatched ahead of the table.
+  {
+    id: 'connect-pick-target',
+    section: 'Navigate',
+    keys: ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'],
+    display: 'Arrows',
+    description: 'While connecting, choose the target (Enter connects, Esc cancels)',
+    handledInline: true,
   },
   {
     id: 'tool-draw',
@@ -109,11 +140,99 @@ export const EDITOR_SHORTCUTS: readonly ShortcutSpec[] = [
     description: 'Draw tool',
   },
   {
+    id: 'tool-erase',
+    section: 'Tools',
+    keys: ['e'],
+    display: 'E',
+    description: 'Eraser: drag over drawings to remove them',
+  },
+  {
     id: 'new-note',
     section: 'Tools',
     keys: ['n'],
     display: 'N',
-    description: 'Add a note at the centre of the view',
+    description: 'Add a note at the centre of the view, or inside the selected frame',
+  },
+  // Keyboard traversal of existing nodes. Table-dispatched, but only when the
+  // canvas root itself holds focus: a Tab or Enter that originates in the dock,
+  // a handle or a connect target belongs to that control.
+  {
+    id: 'select-next-node',
+    section: 'Navigate',
+    keys: ['Tab'],
+    shift: false,
+    display: 'Tab',
+    description:
+      'Select the next node in reading order, visiting the connections and lines that leave each node after it (the first node, when none is selected); past the end Tab leaves the canvas',
+    tools: ['select'],
+  },
+  {
+    id: 'select-previous-node',
+    section: 'Navigate',
+    keys: ['Tab'],
+    shift: true,
+    display: 'Shift+Tab',
+    description:
+      'Step back through the same walk of nodes, connections and lines; before the first node Shift+Tab leaves the canvas',
+    tools: ['select'],
+  },
+  {
+    id: 'select-adjacent-node',
+    section: 'Navigate',
+    keys: ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'],
+    mod: true,
+    display: 'Cmd+Arrows',
+    description: 'Select the nearest node in that direction',
+    tools: ['select'],
+  },
+  {
+    id: 'edit-selected-node',
+    section: 'Navigate',
+    keys: ['Enter', 'F2'],
+    display: 'Enter',
+    description:
+      "Edit the selected node's text, a group's label, or a connection's or line's label (also F2)",
+    tools: ['select'],
+  },
+  // The keyboard's right-click: the SELECTION's menu (the canvas's when
+  // nothing is selected), the one vessel a pointer reaches by right-click.
+  // Two rows because the Menu key takes any shift state while F10 alone is
+  // not ours to claim.
+  {
+    id: 'open-context-menu',
+    section: 'Navigate',
+    keys: ['ContextMenu'],
+    display: 'Menu',
+    description: "Open the selection's menu (the canvas menu when nothing is selected)",
+    tools: ['select'],
+  },
+  {
+    id: 'open-context-menu-shift-f10',
+    section: 'Navigate',
+    keys: ['F10'],
+    shift: true,
+    display: 'Shift+F10',
+    description: "Open the selection's menu (the canvas menu when nothing is selected)",
+    tools: ['select'],
+  },
+  // The way off the canvas that keeps the selection: Tab walks it, and Escape
+  // then Tab lets go of it first. F6 is the platform's move-between-regions key.
+  {
+    id: 'leave-canvas-forward',
+    section: 'Navigate',
+    keys: ['F6'],
+    shift: false,
+    display: 'F6',
+    description:
+      'Leave the canvas for the next control (wrapping to the header), keeping the selection',
+  },
+  {
+    id: 'leave-canvas-backward',
+    section: 'Navigate',
+    keys: ['F6'],
+    shift: true,
+    display: 'Shift+F6',
+    description: 'Leave the canvas for the control before it (the header), keeping the selection',
   },
   {
     id: 'toggle-lock',
@@ -123,6 +242,20 @@ export const EDITOR_SHORTCUTS: readonly ShortcutSpec[] = [
     shift: true,
     display: 'Cmd+Shift+L',
     description: 'Lock or unlock the selection',
+    tools: ['select'],
+  },
+  // Cmd+Alt+M is the comment chord of the document editors people already
+  // use. The physical key (`codes`) because Option rewrites `key` on macOS;
+  // the markdown editor's chords (B, I, E, K, Enter) are all Cmd-only, so
+  // none collides.
+  {
+    id: 'comment-on-selection',
+    section: 'Edit',
+    codes: ['KeyM'],
+    mod: true,
+    alt: true,
+    display: 'Cmd+Alt+M',
+    description: 'Comment on the selected node, nodes or connection',
     tools: ['select'],
   },
   // Viewport framing (tldraw combos). Live in every tool — navigation is
@@ -276,27 +409,51 @@ export const EDITOR_SHORTCUTS: readonly ShortcutSpec[] = [
     description: 'Save the text being edited and close the editor',
     handledInline: true,
   },
+  // Undo/redo are handled by the document pane's own listener (they step the
+  // whole document's history, not the canvas), so they are declared, never
+  // dispatched from here.
+  {
+    id: 'undo',
+    section: 'Edit',
+    keys: ['z'],
+    mod: true,
+    shift: false,
+    display: 'Cmd+Z',
+    description: 'Undo',
+    handledInline: true,
+  },
+  {
+    id: 'redo',
+    section: 'Edit',
+    keys: ['z', 'y'],
+    mod: true,
+    display: 'Cmd+Shift+Z',
+    description: 'Redo (also Cmd+Y)',
+    handledInline: true,
+  },
   {
     id: 'delete-selection',
     section: 'Edit',
     keys: ['Delete', 'Backspace'],
     display: 'Delete',
-    description: 'Delete the selected node(s) or edge',
+    description: 'Delete the selected node(s), connection or line',
     handledInline: true,
   },
-  // Escape does NOT clear a node selection: `handleKeyDown`'s gesture arm requires a gesture in flight, and
-  // its earlier arms only retire an edge selection or a pending cut. What
-  // it cancels is the gesture — and in a text edit that means DISCARDING
-  // what was typed, with three outcomes worth knowing: an existing node
-  // keeps its committed text, a just-created note carrying typed text goes
-  // with the discard, and a just-created note with nothing typed survives
-  // as the empty box someone sketching a layout meant to leave.
+  // Escape peels one layer per press: a gesture in flight first — in a text
+  // edit that means DISCARDING what was typed, with three outcomes worth
+  // knowing: an existing node keeps its committed text, a just-created note
+  // carrying typed text goes with the discard, and a just-created note with
+  // nothing typed survives as the empty box someone sketching a layout meant
+  // to leave — then a pending cut's hold, then the selection. With nothing
+  // left it hands Tab back to the browser, which is the way from the canvas to
+  // the dock.
   {
     id: 'cancel',
     section: 'Edit',
     keys: ['Escape'],
     display: 'Esc',
-    description: 'Cancel the gesture, discarding text being edited',
+    description:
+      'Cancel the gesture or clear the selection; on a connection reached with Tab, back to its node; discards text being edited; puts the eraser or the Connect tool down',
     handledInline: true,
   },
   {

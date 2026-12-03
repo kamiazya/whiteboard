@@ -9,8 +9,7 @@
 // TypeScript loader, so it cannot evaluate a .ts config.
 //
 // This is the single reader: ci-verify-coverage.test.ts, docs-contract.test.ts,
-// ci-stress-job.test.ts and run-shared-layer-tests.mjs (the CI-invoked
-// derivation) all read the same inventory instead of each holding a copy
+// ci-stress-job.test.ts and affected.mjs (the CI-invoked change scope) all read the same inventory instead of each holding a copy
 // that can drift apart.
 
 import { readFileSync } from 'node:fs'
@@ -109,6 +108,28 @@ export const PROJECTS_RUN_ELSEWHERE = {
     mechanism: 'flag',
     marker: '--project=mcp-smoke',
   },
+  // The TypeScript-against-wasm differential reads the artifact
+  // `pnpm rust:build:wasm` writes, so it runs in the rust job after that build.
+  'packages/canvas-render/vitest.rust.config.ts': {
+    job: 'rust',
+    mechanism: 'flag',
+    marker: '--project=canvas-render-rust',
+  },
+  // The editor's property tests and the reference tests hold their reading of a
+  // markdown text to the Rust core's parse, an `oracle-surface` export: the rust
+  // job, after the oracle build.
+  'apps/web/vitest.rust.config.ts': {
+    job: 'rust',
+    mechanism: 'flag',
+    marker: '--project=web-rust',
+  },
+  // The core-wasm shim over the staged artifact: runs in the rust job after
+  // the wasm build and `stage:wasm`, the only job that has the artifact.
+  'packages/core-wasm/vitest.rust.config.ts': {
+    job: 'rust',
+    mechanism: 'flag',
+    marker: '--project=core-wasm-rust',
+  },
   // Small but given its own test-unit step so canvas-viewer coverage reads as
   // one block in CI logs; not folded into the shared-layer step.
   'packages/canvas-viewer/vitest.node.config.ts': {
@@ -142,8 +163,8 @@ export const PROJECTS_RUN_ELSEWHERE = {
 // exclusion set) grows this list with no ci.yml edit required — that is the
 // property this function exists to guarantee.
 //
-// Throws rather than returning a degenerate answer, because the caller
-// (run-shared-layer-tests.mjs) must never silently spawn vitest with an empty
+// Throws rather than returning a degenerate answer, because a runner must
+// never silently spawn vitest with an empty
 // --project filter set, which runs EVERY project (including the three browser
 // ones) in a job with no Playwright installed.
 /**

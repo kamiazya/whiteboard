@@ -11,9 +11,11 @@ import { writeProposal } from '@kamiazya/whiteboard-loro-adapter'
 import {
   conformanceVerdictFor,
   FILE_COLLECTION_CONFORMANCE,
+  noteBody,
 } from '@kamiazya/whiteboard-loro-adapter/test-utils/file-collection-conformance'
 import { newImageRef } from '@kamiazya/whiteboard-model'
 import { fileNode } from '@kamiazya/whiteboard-model/test-utils'
+import { LoroDoc } from 'loro-crdt'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { workspaceFilesDir } from '../tenant/data-layout.js'
 import { SELF_HOST_TENANT_ID } from '../tenant/id.js'
@@ -37,7 +39,7 @@ const { globalStoreScope } = await import('./store-scope.js')
 const { createIsolatedDb } = await import('./db/test-helpers.js')
 const { makeSpatialDoc } = await import('../../shared/test-utils/spatial-doc.js')
 
-const WORKSPACE = 'ws_conformance'
+const WORKSPACE = '01P4AQS80F57WQYQHNS7XVHA3Z'
 
 let handle: Awaited<ReturnType<typeof createIsolatedDb>>
 
@@ -82,6 +84,13 @@ it('reaches the verdict every keeper reaches on the shared scenario', async () =
       case 'create':
         await saveDocument(WORKSPACE, step.path, drawing(step.draws))
         break
+      case 'note': {
+        const doc = new LoroDoc()
+        doc.getText('body').insert(0, noteBody(step.draws))
+        doc.commit()
+        await saveDocument(WORKSPACE, step.path, doc, { kind: 'markdown' })
+        break
+      }
       case 'draw':
         await saveDocument(WORKSPACE, step.path, drawing(step.draws), { overwrite: true })
         break
@@ -100,7 +109,7 @@ it('reaches the verdict every keeper reaches on the shared scenario', async () =
         break
       }
       case 'save-version':
-        await versions.save(WORKSPACE, step.path, await loadDocument(WORKSPACE, step.path), {
+        await versions.save(WORKSPACE, step.path, {
           auto: false,
         })
         break
@@ -109,7 +118,7 @@ it('reaches the verdict every keeper reaches on the shared scenario', async () =
         expect(await deleteDocument(WORKSPACE, step.path)).toBe(true)
         break
       case 'purge': {
-        const index = await workspaceTreeIndex(globalStoreScope)
+        const index = workspaceTreeIndex(globalStoreScope)
         const documentId = trashedIds.get(step.path) ?? ''
         expect(await index.purgeTrashEntry({ workspaceId: WORKSPACE, documentId })).toBe(true)
         break

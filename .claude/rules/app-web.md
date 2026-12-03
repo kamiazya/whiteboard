@@ -139,32 +139,21 @@ setter, and the chain it fed — `DocumentPage`'s `drawAs` state,
 `SpatialEditorPane`'s and `SpatialEditor`'s prop, `useWorkerScene`'s and
 `use-drag-layers`' option, `CanvasContextMenu`'s swatch palette, and the
 `style` parameter of `useThemeFaceFor` / `useEditingFontFamily` — went with
-it. The argument survives one layer down, at `lib/spatial/scene-render*`,
-`lib/theme-fonts` and `LayoutRequest.style`, where a headless caller still
-asks for `'clean'`; the editor reaches all of them with the `'document'`
-default. `SpatialEditor.theme.test.tsx` pins that the editor draws the theme
+it. The argument is gone from this app too (2026-11-06): nothing asked for
+another look, so `editorLayoutBase` fixes `style: 'document'` and no option,
+request field or helper parameter carries one. `style` survives in
+canvas-render and in `wb_scene_render`. `SpatialEditor.theme.test.tsx` pins that the editor draws the theme
 the canvas names and reads it from the canvas rather than hardcoding one
 look — two themes, because one case passes against a hardcode too.
 
 Three consequences, each with its guard:
 
-- **The render key gains no axis, and the two LAYOUT caches still carry
-  one.** The theme is a canvas facet, so a document's content digest already
-  changes when its theme does, and the registered assets are part of the
-  build id. No surface in this app draws a document in two looks, which is
-  what would need an axis on `render-key.ts`. The caches are the other
-  answer to the same question, and they keep their axis because `style`
-  still crosses below the chrome: the layout worker's body-memo store
-  (`lib/layout-content-caches.ts`) is keyed on the UI mode AND the request's
-  `style` — absent normalised to `'document'`, the default both threads take
-  — and canvas-render's own text-node body key carries the resolved theme id.
-  Without them a `'clean'` request and a `'document'` one of the same node
-  shared an entry, and whichever was laid out first answered the other, so a
-  body could be served painted in the other look's ink. The **Draw as** row
-  that made that reachable from the UI is gone (see above), and the axis
-  stays: a headless caller still asks for `'clean'` through the same
-  composition. An un-themed canvas keys identically under every style, so
-  nothing else's cache churns.
+- **No cache carries a look axis.** The theme is a canvas facet, so a
+  document's content digest changes with it, and canvas-render's text-node
+  body key carries the resolved theme id — which keeps an unthemed body from
+  answering a themed layout of the same node
+  (`layout-worker-theme.browser.test.tsx`). The worker's body-memo store is
+  keyed on UI mode and reference wire only.
 - **The paper is the palette's surface for the UI mode**, painted by
   `SpatialEditor` on its root (`resolveCanvasPalette(canvas, theme).surface`).
   The bundled palette's surface IS the page background in both modes, so an
@@ -266,8 +255,9 @@ library, so tree-row icons and the favicon still draw a box's own colour.
 
 The markdown PREVIEW pane's own prose is bundled-family too — no theme names a
 family for a note — but a board EMBEDDED in it does, so `render-preview.ts`
-passes `fontAvailable: hasLoadedFace` into `layoutMdastBlocks`, which forwards
-it to the embedded canvas's layout. Without it that miniature declared the
+passes `fontAvailable: hasLoadedFace` into `layoutMarkdownDocument`, which
+forwards it to the embedded canvas's layout (and, to the Rust core, as the
+families it may declare). Without it that miniature declared the
 bundled family while the same board on the canvas declared the theme's.
 
 The PNG export carries a held face the same way it carries the vendored
@@ -345,24 +335,24 @@ than truncating a paste.
 
 ### The settings migrations are total, and say so under a property
 
-`lib/user-settings-store.property.test.ts` draws whole v1, v2 and v3
-payloads from the legacy schemas (URL fields overridden to real http(s)
-URLs, since a random string is never one) and requires each chain to the
-live shape (`migrateV3(migrateV2(migrateV1(v1)))`, and so on) to parse under
-the live `.strict()` schema while carrying each field across by name — or,
-for what v4 retired, provably dropping it — then reads each through the real
-store from `localStorage` and round-trips a live payload through
-`save`/`load`. The class it closes is the one `vocabulary.md` records: the
-loader falls back to defaults on ANY parse failure, so a migration emitting
-one key the live schema does not admit discards a user's whole payload
-silently. The schemas and the migrations are exported for it and for nothing
-else.
+`lib/user-settings-store.property.test.ts` draws whole v4 payloads from
+`legacyV4SettingsSchema` (URL strings overridden to real http(s) URLs, since
+a random string is never one) and requires `migrateV4` to parse under the
+live `.strict()` schema, carrying each field by name and provably dropping
+the two retired stamps, then reads it through the real store from
+`localStorage` and round-trips a live payload through `save`/`load`. v4 is
+the only step left: a v1, v2 or v3 payload is not read at all and the store
+starts from the defaults (no compatibility, 0.0.x). The class it closes is
+unchanged: the loader falls back to defaults on ANY parse failure, so a
+migration emitting one key the live schema does not admit discards a whole
+payload silently. The schema and the migration are exported for it and for
+nothing else.
 
 The URL override matches a STRING only. It first matched by path, which also
-caught the `knownDaemonBaseUrls` ARRAY: a string drawn for an array is
+caught an ARRAY field the v1 shape had: a string drawn for an array is
 refused by its own schema, so the field was never generated and every
 property passed over it — found by a mutation that kept a retired field and
-left all seven properties green.
+left every property green.
 
 ### The SharedWorker protocol is posted through its own type
 
@@ -383,10 +373,15 @@ back; until then the worker writes nothing for that document.
 
 `lib/idb-stored-shapes.property.browser.test.tsx` writes through each
 production writer and reads through its reader, against the real
-IndexedDB: the blob store, the document-file store (its v2 record and the
-v1 record it rewrites on read), the document index's workspace rows
-and the legacy document rows it reads (written by `test-utils/seed-legacy-row.ts`,
-since no build writes one any more), the document store's snapshot and delta log, and the
+IndexedDB: the blob store, the document-file store (its v2 record; a v1
+record is refused, not read), the document index's workspace rows (a
+per-document row is not read: a workspace holding one is refused,
+`holdsPreTreeRecords`, and the per-document CONTENT record — a `document:*` key in
+syncDocuments — is the third thing `pre-tree-records` refuses, through
+`holdsPreTreeContentRecords`, which the file sweep's stand-down shares; a v2 sync envelope
+and a v1 file record are refused by name rather than lifted: `'retired-envelope'` becomes the
+retired-stored-shape screen with no Start fresh, `{ kind: 'retired' }` becomes the picture's
+"saved in a form this version no longer reads" label), the document store's snapshot and delta log, and the
 version store's rows. Inputs are drawn from the writer's input space, or
 from the port's schema where the writer takes one; a `z.custom` /
 `z.instanceof` field is overridden by path, since the walk cannot know
@@ -444,3 +439,66 @@ own list took the fast path (`BrowserDocumentPage.stale-link.test.tsx`).
 The list surfaces (row thumbnail, preview pane, Peek) are the one other
 reader: `load-row-render.ts` is not a page and has no `model.tags`, and its
 render key must name the library before the worker is asked.
+
+## The Rust core, per realm (ADR-0054)
+
+Every layout this app makes is the Rust core's, with no switch and no rollback
+(step 7's S18g retired the web build's three core switches with the daemon's).
+Each realm installs its own host through `startLayoutCore()` and AWAITS it
+before its first layout: the page in `boot.ts` (beside the font, before the
+first render), `layout-worker.ts` before its first message, and the browser
+test setup with a top-level `await`. Every layout reads `currentLayoutCore()`
+through `editorLayoutBase` (or hands it on: `render-preview.ts`, `CommentBody`,
+`VersionPreview`'s `CanvasViewer`, the overlays and the drag preview). The
+load is bounded (`CORE_LOAD_TIMEOUT_MS`, 30 s, sized from the gzipped wasm on
+Chrome's Slow 3G preset), so a fetch that never settles cannot hold the boot
+splash. A load that fails or times out is logged once, and `currentLayoutCore()`
+then answers a core that refuses every layout as `core-unavailable`, which each
+surface draws as its refusal notice; there is no TypeScript to answer in its
+place. The first failure schedules one more load `CORE_RETRY_AFTER_MS` (5 s)
+later by itself, a layout asked at least that long after a failure starts one
+too, and the worker asks again before each request; a load that succeeds moves `useLayoutCoreGeneration`, which
+the editor's scene and the preview pane are keyed on, so they draw again
+without a reload. A realm that installs no host — a jsdom unit test of a component — gets
+`undefined`, and a layout asked there throws in `requireLayoutCore`: there is
+no TypeScript composer behind the core since S18h. The connect preview's
+edge routing asks it the same way (`requireLayoutCore` unless it is handed a
+core): the TypeScript router went in S18h3b, its last caller having been that
+preview in a realm with no core, which after boot no realm is. The core measures through the page's own measurer, which
+canvas-viewer's `createBrowserMeasureText` names `{kind: 'host'}` and the core
+asks mid-layout through its one import. Every spatial layout the editor runs
+— its committed scene, drag layers and layout worker, and the export — hands
+its math and diagrams as canvas-render's fragment TABLE (`fragments` +
+`onFragmentsAsked`, `useMarkdownFragments().table`, `recordingFragmentTable`),
+never as `renderMath`/`renderDiagram` functions, which `SpatialLayoutOptions`
+no longer has (a layout option no request carries throws `CoreUnaskable`); `editor-layout-core.browser.test.tsx` mounts the
+editor's composition and requires the core asked. A NOTE rides the core's
+markdown entry: `render-preview.ts` (the preview pane, a note's version
+history, and the worker's rail, outline and row picture) lays it out through
+canvas-render's `layoutMarkdownDocument`, and `CommentBody` its prose through
+`layoutCommentDocument`, so a board embedded in a note is laid out inside the
+note's one core request. `useReferenceSeams` hands its bundle as a wire always:
+a target still loading crosses marked `pending`, and the core draws the
+placeholder that says so; `markdown-preview-core.browser.test.tsx` holds it.
+Version history's past board: `VersionPreview` hands `CanvasViewer`
+`currentLayoutCore()` and the fragment table
+(`version-preview-core.browser.test.tsx`). `layout-core-source.ts` is the one
+module that names the artifact, and `vite-plugin-core-source.ts` fails a build
+that has none staged (page AND `worker.plugins`). A CI job that builds or
+tests the app restores the artifact with `.github/actions/core-wasm`.
+
+The same host loads the core the OKF and JSON Canvas codecs answer through (no switch: their
+TypeScript is deleted here). `codecsReady()` (`lib/codec-cores.ts`) awaits it and installs it into
+codec, and every reader or writer of either in this app (an import, a download, a copy as JSON
+Canvas, an editable PNG, a note sent to a daemon) awaits it before calling codec's plain
+`parseOkf`/`serializeOkf`/`parseSpatial`/`serializeSpatial`, which throw `OkfCoreNotInstalled` or
+`SpatialCoreNotInstalled` until then; a load that fails rejects, since nothing answers in its place.
+The codecs share the page's one load. No TypeScript
+JSON Canvas reader remains anywhere (the widget's went at ADR-0054 S17), so the doc snapshots
+read their `.canvas` sources through `codecsReady()` and `parseSpatial` too. The
+install is `codec-cores.ts`'s and never `layout-core.ts`'s, which
+imports codec's types alone: `layout-core.ts` is on the page's critical path, and one value import
+of codec's readers there carried them into the boot bundle, 147.9 KB
+to 230.9 KB gzip against `smoke:bundle-size`'s 150 KB budget. `WebCore` lives in its own module
+(`spatial/web-core.ts`) so the loader and the host can name it without
+importing each other.

@@ -1,10 +1,11 @@
 import { DOCUMENT_NAME_MAX_LENGTH } from '@kamiazya/whiteboard-model'
 import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { FoldingBrowserIndex } from '../lib/folding-browser-index.js'
+import { BrowserDocumentIndex } from '../lib/browser-document-index.js'
 import { BrowserDocumentPage } from './BrowserDocumentPage.js'
 // Real app styles so layout assertions measure the shipped geometry.
 import '../index.css'
+import { getBrowserWorkspaceId } from '../lib/browser-workspace-id.js'
 import { clearWhiteboardDb } from '../test-utils/browser-document.js'
 import { renderPage } from '../test-utils/daemon-page-harness.js'
 import { claimIsolatedWhiteboardDb } from '../test-utils/isolated-whiteboard-db.js'
@@ -16,7 +17,7 @@ claimIsolatedWhiteboardDb('browserdocumentpage-rename')
 // The page reads/writes the canvas id through the router, so it needs a router
 // in scope exactly as it has one in main.tsx.
 async function renderLoaded(): Promise<void> {
-  renderPage(<BrowserDocumentPage store={new FoldingBrowserIndex()} />)
+  renderPage(<BrowserDocumentPage store={new BrowserDocumentIndex()} />)
   await waitFor(() => expect(screen.getByTestId('spatial-editor-container')).toBeInTheDocument(), {
     timeout: 5000,
   })
@@ -92,7 +93,7 @@ describe('BrowserDocumentPage rename (real IndexedDB)', () => {
     await waitForWriteLanded()
 
     cleanup()
-    renderPage(<BrowserDocumentPage store={new FoldingBrowserIndex()} />)
+    renderPage(<BrowserDocumentPage store={new BrowserDocumentIndex()} />)
     await waitForTitle('Reloaded title')
   })
 
@@ -142,15 +143,15 @@ describe('BrowserDocumentPage rename (real IndexedDB)', () => {
     titleInput.focus()
     fireEvent.change(titleInput, { target: { value: 'Should not persist' } })
     fireEvent.keyDown(titleInput, { key: 'Escape' })
-    await waitForTitle('untitled')
+    await waitForTitle('Untitled')
 
     // Settle everything still in flight before believing the restore held.
     await new Promise((resolve) => setTimeout(resolve, 400))
-    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('untitled')
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Untitled')
 
     cleanup()
-    renderPage(<BrowserDocumentPage store={new FoldingBrowserIndex()} />)
-    await waitForTitle('untitled')
+    renderPage(<BrowserDocumentPage store={new BrowserDocumentIndex()} />)
+    await waitForTitle('Untitled')
   })
 
   it('a whitespace-only commit clears the name, and the remount shows it unnamed', async () => {
@@ -169,12 +170,12 @@ describe('BrowserDocumentPage rename (real IndexedDB)', () => {
     titleInput2.focus()
     fireEvent.change(titleInput2, { target: { value: '   ' } })
     titleInput2.blur()
-    await waitForTitle('untitled')
+    await waitForTitle('Untitled')
     await waitForWriteLanded()
 
     cleanup()
-    renderPage(<BrowserDocumentPage store={new FoldingBrowserIndex()} />)
-    await waitForTitle('untitled')
+    renderPage(<BrowserDocumentPage store={new BrowserDocumentIndex()} />)
+    await waitForTitle('Untitled')
   })
 
   // `maxLength` stops typing and pasting at the bound; a programmatic change
@@ -191,8 +192,39 @@ describe('BrowserDocumentPage rename (real IndexedDB)', () => {
       `a display name is at most ${DOCUMENT_NAME_MAX_LENGTH} characters`,
     )
     titleInput.blur()
-    await waitForTitle('untitled')
+    await waitForTitle('Untitled')
     expect(screen.getByTestId('persistence-state').getAttribute('data-save-state')).toBe('saved')
+  })
+
+  it("a sibling's name is refused beside the title, and a corrected one saves", async () => {
+    await renderLoaded()
+    const index = new BrowserDocumentIndex()
+    const { documentId } = await index.createDocument({
+      workspaceId: getBrowserWorkspaceId(),
+      path: 'roadmap',
+      kind: 'spatial',
+    })
+    await index.setDocumentName({
+      workspaceId: getBrowserWorkspaceId(),
+      documentId,
+      name: 'Roadmap',
+    })
+
+    const titleInput = await titleField()
+    titleInput.focus()
+    fireEvent.change(titleInput, { target: { value: 'roadmap' } })
+
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      'Another document here is already called "Roadmap". Choose a name no other document here has.',
+    )
+    expect(screen.getByTestId('persistence-state').getAttribute('data-save-state')).toBe('saved')
+    expect((titleInput as HTMLInputElement).value).toBe('roadmap')
+
+    fireEvent.change(titleInput, { target: { value: 'Roadmap 2' } })
+    titleInput.blur()
+    await waitForTitle('Roadmap 2')
+    await waitForWriteLanded()
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 
   it('network-negative: editing the title triggers no fetch to /api/ or daemon endpoints', async () => {

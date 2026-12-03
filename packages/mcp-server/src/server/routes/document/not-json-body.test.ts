@@ -4,6 +4,7 @@ import { apiErrorBodySchema, apiErrorReason } from '@kamiazya/whiteboard-server-
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   createTestDocument,
+  documentIdAt,
   resolveTestServerDeps,
   testDocumentRouterOptions,
   withTempDataDir,
@@ -20,22 +21,25 @@ vi.mock('../../config.js', () => ({
   REPO_ROOT: '/tmp',
 }))
 
-const { clearDocCacheForTests } = await import('../../store/doc-cache.js')
 const { createDocumentRouter } = await import('../document.js')
 
 let serverDeps: ServerDeps
+let realId = ''
 beforeEach(async () => {
-  clearDocCacheForTests()
   serverDeps = await resolveTestServerDeps(tmp.dir)
   await createTestDocument(serverDeps, { workspaceId: 'ws1', path: 'real', kind: 'markdown' })
+  // 'ws1' is a segment; the index is asked by the canonical id it minted.
+  const workspace = await serverDeps.documentIndex.resolveWorkspace('ws1')
+  realId = await documentIdAt(serverDeps, workspace?.workspaceId ?? 'ws1', 'real')
 })
 
 const NOT_JSON_REASON = 'the request body is not valid JSON'
-const DOCUMENT = '/api/workspaces/ws1/documents/real'
+// `{id}` is filled with the seeded document's id when the request is sent.
+const DOCUMENT = '/api/workspaces/ws1/documents/{id}'
 
 const send = async (method: string, path: string, body: string) => {
   const app = createDocumentRouter(testDocumentRouterOptions({ serverDeps }))
-  const res = await app.request(path, {
+  const res = await app.request(path.replace('{id}', realId), {
     method,
     headers: { 'Content-Type': 'application/json' },
     body,
@@ -44,14 +48,11 @@ const send = async (method: string, path: string, body: string) => {
 }
 
 // A body that is not JSON is one mistake whichever route it is sent to, so
-// every route of a voice answers it with the same body.
-const PROBLEM_ROUTES: readonly [string, string, string][] = [
+// every route answers it with the same body.
+const CODE_ROUTES: readonly [string, string, string][] = [
   ['create a workspace', 'POST', '/api/workspaces'],
   ['rename a workspace', 'PATCH', '/api/workspaces/ws1'],
   ['move a document', 'PUT', `${DOCUMENT}/path`],
-]
-
-const CODE_ROUTES: readonly [string, string, string][] = [
   ['name a workspace', 'PUT', '/api/workspaces/ws1/name'],
   ['name a document', 'PUT', `${DOCUMENT}/name`],
   ['pin a document', 'PUT', `${DOCUMENT}/pin`],
@@ -60,16 +61,7 @@ const CODE_ROUTES: readonly [string, string, string][] = [
   ['promote a workspace record', 'POST', '/api/w/ws1/workspace-document/promote'],
 ]
 
-describe('a body that is not JSON, sent to a Problem Details route', () => {
-  it.each(PROBLEM_ROUTES)('answers one title when asked to %s', async (_what, method, path) => {
-    expect(await send(method, path, '{not json')).toEqual({
-      status: 400,
-      json: { title: NOT_JSON_REASON },
-    })
-  })
-})
-
-describe('a body that is not JSON, sent to an { error, message } route', () => {
+describe('a body that is not JSON', () => {
   it.each(
     CODE_ROUTES,
   )('answers one code and message when asked to %s', async (_what, method, path) => {
@@ -84,17 +76,29 @@ describe('a body that is not JSON, sent to an { error, message } route', () => {
 })
 
 // JSON that parses and does not fit is the route's own mistake to name, so
-// each route answers in its own sentence, in the voice its clients read.
+// each route answers in its own sentence.
 const WRONG_SHAPE: readonly [string, string, string, unknown, unknown][] = [
-  ['create a workspace', 'POST', '/api/workspaces', {}, { title: 'displayName is required' }],
+  [
+    'create a workspace',
+    'POST',
+    '/api/workspaces',
+    {},
+    { error: 'invalid_body', message: 'displayName is required' },
+  ],
   [
     'rename a workspace',
     'PATCH',
     '/api/workspaces/ws1',
     { segment: 5 },
-    { title: 'segment or displayName must be valid' },
+    { error: 'invalid_body', message: 'segment or displayName must be valid' },
   ],
-  ['move a document', 'PUT', `${DOCUMENT}/path`, {}, { title: 'path is required' }],
+  [
+    'move a document',
+    'PUT',
+    `${DOCUMENT}/path`,
+    {},
+    { error: 'invalid_body', message: 'path is required' },
+  ],
   [
     'name a workspace',
     'PUT',

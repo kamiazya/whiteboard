@@ -19,11 +19,11 @@ import {
 } from 'react'
 import { useMarkdownFragments } from '../../hooks/use-markdown-fragments.js'
 import { useMarkdownOutline } from '../../hooks/useMarkdownOutline.js'
+import { bodyLengthLabel } from '../../lib/body-length.js'
 import type { FragmentLoaders } from '../../lib/fragment-requests.js'
 import type { LinkTarget } from '../../lib/link-target.js'
 import type { RailBlock } from '../../lib/rail-geometry.js'
 import type { PreviewBlockAnchor, RenderMarkdownPreviewOptions } from '../../lib/render-preview.js'
-import { safeSetItem } from '../../lib/safe-local-storage.js'
 import { openSceneLink } from '../../lib/scene-link.js'
 import { toggleTaskLine } from '../../lib/task-toggle.js'
 import type { LivePassage, TextAnchor } from '../../lib/text-anchor.js'
@@ -56,11 +56,12 @@ import type { SourcePaneApi } from './SourcePane.js'
 import { shortcodeCompletionSource, shortcodeOptionRenderers } from './shortcode-completion.js'
 import { SplitDivider, useSplitDrag } from './split-divider.js'
 import { useDebouncedValue } from './use-debounced-value.js'
+import { type StoreImage, useImageAttach } from './use-image-attach.js'
 import { useLinkFollow } from './use-link-follow.js'
 import { usePaneScrollSync } from './use-pane-scroll-sync.js'
 import { usePassageProposals } from './use-passage-proposals.js'
 import { verbCatalogItems } from './verb-catalog.js'
-import { readStoredViewMode, VIEW_MODE_STORAGE_KEY } from './view-mode-storage.js'
+import { useViewMode } from './view-mode-storage.js'
 import { type LinkTargetCreator, wikiLinkCompletionSource } from './wiki-link-completion.js'
 
 export interface MarkdownEditorProps {
@@ -133,6 +134,8 @@ export interface MarkdownEditorProps {
    * cannot make documents on its own.
    */
   onCreateLinkTarget?: LinkTargetCreator
+  /** Stores a picked, pasted or dropped image with the keeper; absent, no Image verb. */
+  onStoreImage?: StoreImage
   /** The open document's own path: a `[[` naming it is a self-link, never a Create row. */
   ownPath?: string
   /**
@@ -220,9 +223,6 @@ const LENGTH_LIMIT = markdownLengthLimit()
  * thumb reach, not screen size) the spatial canvas uses for its own ⋯.
  */
 const CATALOG_SHEET_MAX_WIDTH = 768
-function countWords(value: string): number {
-  return (value.match(/[\p{L}\p{N}]+/gu) ?? []).length
-}
 
 /**
  * A controlled markdown editor: one source-of-truth `value` string, edited
@@ -248,9 +248,6 @@ function countWords(value: string): number {
  *   through useMarkdownFragments (async MathJax/mermaid behind
  *   cache-backed sync seams); until a source's first render lands, math
  *   shows the escaped-source placeholder and a fence the plain code block.
- * - `[[wikiLink]]` / `![[embed]]` resolution needs a workspace-index-backed
- *   resolver for `resolveReferences`, which does not exist at this
- *   component's boundary; without one they stay literal bracket text.
  *
  * Preview recomputation is trailing-edge debounced so a keystroke does not
  * synchronously re-parse and re-layout the whole document — the debounce
@@ -273,6 +270,7 @@ export function MarkdownEditor({
   linkTargets,
   onOpenDocument,
   onCreateLinkTarget,
+  onStoreImage,
   ownPath,
   fragmentLoaders,
   sourceExtensions,
@@ -289,7 +287,13 @@ export function MarkdownEditor({
   // at view creation, while the document list keeps refreshing under it.
   const linkTargetsRef = useRef<readonly LinkTarget[]>(linkTargets ?? [])
   linkTargetsRef.current = linkTargets ?? []
-  const linkFollow = useLinkFollow({ linkTargetsRef, onOpenDocument, onCreateLinkTarget, ownPath })
+  const linkFollow = useLinkFollow({
+    linkTargetsRef,
+    onOpenDocument,
+    onCreateLinkTarget,
+    ownPath,
+    onChange,
+  })
   const completionExtension = useMemo(() => {
     // Both sources in ONE `autocompletion()`: `override` replaces the whole
     // list, so a second call beside this would kill the `[[` one. The Enter
@@ -329,6 +333,8 @@ export function MarkdownEditor({
   const onSelectThreadRef = useRef(onSelectThread)
   onSelectThreadRef.current = onSelectThread
   const rootRef = useRef<HTMLDivElement | null>(null)
+  const sourceApiRef = useRef<SourcePaneApi | null>(null)
+  const imageAttach = useImageAttach(onStoreImage, sourceApiRef)
 
   const applyProposalEffects = useCallback((effects: readonly StateEffect<unknown>[]) => {
     sourceApiRef.current?.applyEffects(effects)
@@ -351,11 +357,13 @@ export function MarkdownEditor({
       linkFollow.extension,
       annotationExtension,
       passageProposals.extension,
+      ...imageAttach.extension,
       ...(sourceExtensions ?? []),
     ],
     [
       annotationExtension,
       completionExtension,
+      imageAttach.extension,
       linkFollow.extension,
       passageProposals.extension,
       sourceExtensions,
@@ -364,21 +372,30 @@ export function MarkdownEditor({
   const debouncedValue = useDebouncedValue(value, previewDebounceMs)
 
   // The preview's lines are those of the debounced body; applying them to a
-  // newer one could flip a different item, so a click inside that window waits.
-  // Written through the source view whenever one is mounted: a CRDT-bound
-  // host makes `onChange` a no-op and takes edits only from the view.
-  const onToggleTask = (line: number) => {
-    if (value !== debouncedValue) return
+  // newer one could flip a different item, so a click inside that window is
+  // dropped. Written through the source view whenever one is mounted: a
+  // CRDT-bound host makes `onChange` a no-op and takes edits only from the view.
+  // Answers whether the line was rewritten.
+  const onToggleTask = (line: number): boolean => {
+    if (value !== debouncedValue) return false
     const api = sourceApiRef.current
-    if (api === null) return onChange(toggleTaskLine(value, line))
+    if (api === null) {
+      const next = toggleTaskLine(value, line)
+      if (next === value) return false
+      onChange(next)
+      return true
+    }
+    let toggled = false
     api.run(({ state, dispatch }) => {
       if (line > state.doc.lines) return false
       const at = state.doc.line(line)
       const next = toggleTaskLine(at.text, 1)
       if (next === at.text) return false
       dispatch(state.update({ changes: { from: at.from, to: at.to, insert: next } }))
+      toggled = true
       return true
     })
+    return toggled
   }
 
   // A document link's href is a bare id: meaningless to the browser, which
@@ -386,24 +403,13 @@ export function MarkdownEditor({
   const onPreviewClick = (event: ReactMouseEvent<HTMLDivElement>) =>
     openSceneLink(event, onOpenDocument)
 
-  const [mode, setMode] = useState<MarkdownViewMode>(() => initialViewMode ?? readStoredViewMode())
-  const changeMode = (next: MarkdownViewMode) => {
-    setMode(next)
-    // A mount with an explicit initial mode stays detached from the shared
-    // preference when the mode changes too — half an isolation (read the
-    // prop, still write the store) would leave the writer side poisoning
-    // concurrent mounts.
-    if (initialViewMode !== undefined) return
-    // Preference persistence is best-effort; the session state still works.
-    safeSetItem(VIEW_MODE_STORAGE_KEY, next)
-  }
+  const { mode, changeMode } = useViewMode(initialViewMode)
 
   // Source-pane share of the split, clamped so neither pane can vanish.
   const [splitRatio, setSplitRatio] = useState(0.5)
 
   const sourceWrapRef = useRef<HTMLDivElement | null>(null)
   const previewScrollRef = useRef<HTMLDivElement | null>(null)
-  const sourceApiRef = useRef<SourcePaneApi | null>(null)
   /**
    * The open catalog and where it is anchored, in coordinates relative to
    * the editor root (ContextMenu positions against its offsetParent).
@@ -411,6 +417,14 @@ export function MarkdownEditor({
   // The range itself lives in the editor state (see SourcePane's pinnedRange),
   // which maps it through any edit made while the dialog is open.
   const [linkPicker, setLinkPicker] = useState<{ query: string; text: string } | null>(null)
+  // Every opener of the picker: with nothing to link to there is nothing to pick.
+  const requestLinkPicker = (): boolean => {
+    if (linkTargets === undefined || linkTargets.length === 0) return false
+    const scope = sourceApiRef.current?.pinScope()
+    if (scope === undefined) return false
+    setLinkPicker({ query: scope.text, text: scope.text })
+    return true
+  }
 
   // The projection travels in as a STATE EFFECT rather than as an extension:
   // the view is created once per mount (see SourcePane), so an extension
@@ -505,7 +519,7 @@ export function MarkdownEditor({
   })
   // The preview's own layout asks through these, so Write mode — no preview —
   // asks for nothing.
-  const { renderMath, renderDiagram } = useMarkdownFragments(fragmentLoaders).seams
+  const fragments = useMarkdownFragments(fragmentLoaders).table
 
   const divider = useSplitDrag(rootRef, setSplitRatio)
 
@@ -724,14 +738,9 @@ export function MarkdownEditor({
       run: (command) => sourceApiRef.current?.run(command),
       close: () => setCatalog(null),
       ...(linkTargets !== undefined && linkTargets.length > 0
-        ? {
-            openLinkPicker: () => {
-              const scope = sourceApiRef.current?.pinScope()
-              if (scope === undefined) return
-              setLinkPicker({ query: scope.text, text: scope.text })
-            },
-          }
+        ? { openLinkPicker: requestLinkPicker }
         : {}),
+      ...(imageAttach.pickImage === undefined ? {} : { pickImage: imageAttach.pickImage }),
       ...linkFollow.catalogLinkRows(value, sourceApiRef.current?.caretOffset() ?? 0),
       ...(annotation.open !== undefined && annotation.anchor() !== null
         ? { composeThread: annotation.open }
@@ -739,9 +748,9 @@ export function MarkdownEditor({
     })
     // `catalog` is read so the rows are rebuilt on each opening: the
     // selection they describe is the one at THAT moment.
-  }, [annotation, catalog, linkTargets, value])
+  }, [annotation, catalog, imageAttach.pickImage, linkTargets, value])
 
-  const wordCount = useMemo(() => countWords(debouncedValue), [debouncedValue])
+  const bodyLength = useMemo(() => bodyLengthLabel(debouncedValue), [debouncedValue])
   const previewEmpty = debouncedValue.trim() === ''
 
   return (
@@ -753,7 +762,7 @@ export function MarkdownEditor({
         mode={effectiveMode}
         onModeChange={changeMode}
         splitAvailable={splitAvailable}
-        wordCount={wordCount}
+        bodyLength={bodyLength}
         onOpenCatalog={({ x, y }) => openCatalogAt(x, y, 'grid')}
         catalogAvailable={effectiveMode !== 'read'}
         onComment={annotation.open}
@@ -761,13 +770,8 @@ export function MarkdownEditor({
         runVerb={(command) => {
           sourceApiRef.current?.run(command)
         }}
-        openLinkPicker={() => {
-          if (linkTargets === undefined || linkTargets.length === 0) return false
-          const scope = sourceApiRef.current?.pinScope()
-          if (scope === undefined) return false
-          setLinkPicker({ query: scope.text, text: scope.text })
-          return true
-        }}
+        openLinkPicker={requestLinkPicker}
+        {...(imageAttach.pickImage === undefined ? {} : { pickImage: imageAttach.pickImage })}
         {...(effectiveMode === 'read'
           ? {}
           : {
@@ -796,12 +800,8 @@ export function MarkdownEditor({
           // A CRDT binding owns editor<->document sync; the controlled
           // reconcile path would race it (see SourcePane).
           reconcileExternalValue={sourceExtensions === undefined}
-          onRequestLinkPicker={() => {
-            const scope = sourceApiRef.current?.pinScope()
-            if (scope === undefined) return false
-            setLinkPicker({ query: scope.text, text: scope.text })
-            return true
-          }}
+          onRequestLinkPicker={requestLinkPicker}
+          onRequestImage={imageAttach.pickImage}
         />
         {effectiveMode === 'split' && <SplitDivider ratio={splitRatio} {...divider} />}
         {effectiveMode !== 'write' && (
@@ -822,8 +822,7 @@ export function MarkdownEditor({
             measure={resolvedMeasure}
             theme={theme}
             references={references}
-            renderMath={renderMath}
-            renderDiagram={renderDiagram}
+            fragments={fragments}
             tagLibrary={tagLibrary}
             onToggleTask={onToggleTask}
           />
@@ -884,6 +883,7 @@ export function MarkdownEditor({
           }}
         />
       )}
+      {imageAttach.element}
       {catalog !== null && (
         <ContextMenu
           label="Editing actions"

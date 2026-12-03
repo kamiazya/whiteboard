@@ -1,30 +1,23 @@
 /**
- * Everything `visual` contributes to RENDERING, as one ordinary contribution:
- * its silhouettes, how it reads the facets that select them, and where it
- * wants a node's text.
+ * What `visual` registers with the TypeScript renderer, as one ordinary
+ * contribution: its silhouettes, which the SVG backend paints, and its theme
+ * assets with the reader of the theme a canvas names, which an editor chrome
+ * and an export resolve a palette from.
  *
  * It lives here, not in `canvas-render`, so the renderer knows nothing of a
  * plugin's business — what its silhouettes are and which facet selects one.
  *
- * It contributes no `decorations`: `visual.symbol` is not drawn as a badge on
- * the node itself. The surfaces the symbol is for (the tab's favicon, the
- * file row, the canvas overview) are where a node is too small to read and a
- * mark is the only thing that can say which one it is. On the node at full
- * size a badge would repeat what the node already shows. The contribution POINT stays — it is how a
- * plugin marks a node, and `contributed-decoration.test.ts` exercises it —
- * with no bundled implementation today.
+ * The layout is the Rust core's: a node's shape, its text placement and the
+ * badge a stencil-wearing box carries are read and drawn by this plugin's
+ * Rust twin (`crates/core/plugin-visual`), so none of them is contributed
+ * from here.
  *
  * The contract comes from `@kamiazya/whiteboard-scene`, which sits BELOW
  * both this package and the renderer, so there is no package cycle to hold
  * open and no guard to keep honest.
  */
 import type { BoundingBox, RenderContribution, ShapeContribution } from '@kamiazya/whiteboard-scene'
-import {
-  resolveCanvasTheme,
-  resolveNodeShape,
-  resolveNodeTextAlign,
-  VISUAL_SHAPE_KEY,
-} from './data.js'
+import { resolveCanvasTheme, VISUAL_SHAPE_KEY } from './data.js'
 import { VISUAL_THEMES } from './themes.js'
 
 /**
@@ -40,14 +33,6 @@ const shapes: Readonly<Record<string, ShapeContribution>> = {
       rx: box.w / 2,
       ry: box.h / 2,
     }),
-    // 0.15 rather than the exact (1 - 1/√2)/2 ≈ 0.1464: the exact value puts
-    // corners ON the rim, where float error flips containment, and content
-    // should not kiss the stroke anyway.
-    contentBox: (box) => {
-      const dx = box.w * 0.15
-      const dy = box.h * 0.15
-      return { x: box.x + dx, y: box.y + dy, w: box.w - 2 * dx, h: box.h - 2 * dy }
-    },
   },
   diamond: {
     // Edge-midpoint polygon, clockwise from the top vertex — the corner order
@@ -65,12 +50,6 @@ const shapes: Readonly<Record<string, ShapeContribution>> = {
         ],
       }
     },
-    contentBox: (box) => ({
-      x: box.x + box.w / 4,
-      y: box.y + box.h / 4,
-      w: box.w / 2,
-      h: box.h / 2,
-    }),
   },
   hexagon: {
     // Pointy-left-right six-gon, clockwise from the top-left corner. The
@@ -91,7 +70,6 @@ const shapes: Readonly<Record<string, ShapeContribution>> = {
         ],
       }
     },
-    contentBox: (box) => insetHorizontally(box),
   },
   parallelogram: {
     // Right-leaning skew, clockwise from the top-left vertex; same capped
@@ -108,7 +86,6 @@ const shapes: Readonly<Record<string, ShapeContribution>> = {
         ],
       }
     },
-    contentBox: (box) => insetHorizontally(box),
   },
   octagon: {
     // A rectangle with its four corners taken off — the polygon nearest to
@@ -138,13 +115,6 @@ const shapes: Readonly<Record<string, ShapeContribution>> = {
         ],
       }
     },
-    // Half the cut on every side puts each corner exactly ON its diagonal
-    // (`cut/2 / cut + cut/2 / cut = 1`), which counts as inside — the same
-    // exact-boundary inscription the diamond already uses.
-    contentBox: (box) => {
-      const half = octagonCut(box) / 2
-      return { x: box.x + half, y: box.y + half, w: box.w - 2 * half, h: box.h - 2 * half }
-    },
   },
   cylinder: {
     outline: (box) => ({
@@ -155,12 +125,6 @@ const shapes: Readonly<Record<string, ShapeContribution>> = {
       h: box.h,
       ry: Math.min(box.w * 0.1, box.h / 4),
     }),
-    // Gives up the lid (its drawn front rim dips to 2·ry) and the bottom
-    // bulge.
-    contentBox: (box) => {
-      const ry = Math.min(box.w * 0.1, box.h / 4)
-      return { x: box.x, y: box.y + 2 * ry, w: box.w, h: box.h - 3 * ry }
-    },
   },
 }
 
@@ -171,24 +135,10 @@ const shapes: Readonly<Record<string, ShapeContribution>> = {
  */
 const octagonCut = (box: BoundingBox): number => Math.min(box.w, box.h) / 4
 
-/** Hexagon and parallelogram give up only their slanted horizontal margins. */
-function insetHorizontally(box: BoundingBox): BoundingBox {
-  const inset = Math.min(box.w / 4, box.h / 2)
-  return { x: box.x + inset, y: box.y, w: box.w - 2 * inset, h: box.h }
-}
-
-/**
- * This plugin's whole rendering contribution.
- *
- * `readShape` and `readTextPlacement` are what let the renderer hold no facet
- * key of its own — and they go through the ENGINE (compat chain plus schema),
- * which a raw read of a caller-declared facet key never did.
- */
+/** This plugin's whole rendering contribution. */
 export const visualRenderContribution: RenderContribution = {
   namespace: VISUAL_SHAPE_KEY.slice(0, VISUAL_SHAPE_KEY.indexOf('.')),
   shapes,
-  readShape: resolveNodeShape,
-  readTextPlacement: resolveNodeTextAlign,
   // The same objects the plugin registers as assets, so the renderer's
   // table and the registry's cannot disagree about what `visual.sketch` is.
   themes: VISUAL_THEMES,

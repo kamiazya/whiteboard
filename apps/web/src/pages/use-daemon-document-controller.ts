@@ -1,5 +1,6 @@
 import type {
   DocumentSummary,
+  DuplicateDocumentRequest,
   WorkspaceSummary,
 } from '@kamiazya/whiteboard-daemon-client/api-contracts/index'
 import { messageOf } from '@kamiazya/whiteboard-model'
@@ -17,6 +18,22 @@ import { resolveWorkspaceAddress } from '../lib/workspace-handle.js'
 
 // `app-logger` takes (message, data) — the opposite order to the server's pino seam.
 const log = getAppLogger('daemon-document-page')
+
+/**
+ * The workspace and the id the listing gives the open path. The daemon
+ * addresses a document by id, so a path the listing does not hold (deleted
+ * elsewhere, not yet listed) has none, and nothing is sent for it.
+ */
+function listedTarget(
+  workspaceId: string | null,
+  documents: readonly DocumentSummary[],
+  path: string | null,
+  refusal: string,
+): { workspaceId: string; documentId: string } {
+  const documentId = documents.find((each) => each.path === path)?.documentId
+  if (workspaceId === null || documentId === undefined) throw new Error(refusal)
+  return { workspaceId, documentId }
+}
 
 export interface UseDaemonDocumentControllerOptions {
   daemonBaseUrl: string
@@ -44,6 +61,12 @@ export interface DaemonDocumentController {
   workspaces: WorkspaceSummary[]
   documents: DocumentSummary[]
   switchDocument: (path: string) => void
+  /**
+   * Follow the open document to the path the keeper just moved it to. The
+   * listed row is re-pathed in the same step, so the id lookup by path does
+   * not go dark until the relist arrives.
+   */
+  followMove: (to: string) => void
   createDocument: (path: string) => Promise<void>
   /**
    * Copy the document on screen and FOLLOW the copy.
@@ -53,7 +76,7 @@ export interface DaemonDocumentController {
    * `useDuplicateDocument` the browser keeper uses — one hook, so the two
    * keepers cannot word the same refusal differently.
    */
-  duplicateDocument: () => Promise<void>
+  duplicateDocument: (request?: DuplicateDocumentRequest) => Promise<void>
   /**
    * Delete the document on screen and move to what is left.
    *
@@ -232,6 +255,14 @@ export function useDaemonDocumentController(
     setPath(nextPath)
   }, [])
 
+  const followMove = useCallback(
+    (to: string) => {
+      setDocuments((rows) => rows.map((row) => (row.path === path ? { ...row, path: to } : row)))
+      setPath(to)
+    },
+    [path],
+  )
+
   const createDocument = useCallback(
     async (newPath: string): Promise<void> => {
       if (workspaceId === null) return
@@ -259,32 +290,32 @@ export function useDaemonDocumentController(
     [daemonFetch, daemonBaseUrl, workspaceId, relist],
   )
 
-  const duplicateDocument = useCallback(async (): Promise<void> => {
-    if (workspaceId === null || path === null) {
-      throw new Error('No document is open to duplicate.')
-    }
-    const { document: copy } = await duplicateDocumentApi(
-      daemonFetch,
-      daemonBaseUrl,
-      workspaceId,
-      path,
-    )
-    // Same two steps `createDocument` ends with, and the same order: the list
-    // is refreshed BEFORE the path moves, so the page never points at a
-    // document its own switcher does not hold yet.
-    await relist(workspaceId)
-    setPath(copy.path)
-  }, [daemonFetch, daemonBaseUrl, workspaceId, path, relist])
+  const duplicateDocument = useCallback(
+    async (request?: DuplicateDocumentRequest): Promise<void> => {
+      const target = listedTarget(workspaceId, documents, path, 'No document is open to duplicate.')
+      const { document: copy } = await duplicateDocumentApi(
+        daemonFetch,
+        daemonBaseUrl,
+        target.workspaceId,
+        target.documentId,
+        request,
+      )
+      // Same two steps `createDocument` ends with, and the same order: the list
+      // is refreshed BEFORE the path moves, so the page never points at a
+      // document its own switcher does not hold yet.
+      await relist(target.workspaceId)
+      setPath(copy.path)
+    },
+    [daemonFetch, daemonBaseUrl, workspaceId, path, documents, relist],
+  )
 
   const deleteDocument = useCallback(async (): Promise<void> => {
-    if (workspaceId === null || path === null) {
-      throw new Error('No document is open to delete.')
-    }
-    await deleteDocumentApi(daemonFetch, daemonBaseUrl, workspaceId, path)
+    const target = listedTarget(workspaceId, documents, path, 'No document is open to delete.')
+    await deleteDocumentApi(daemonFetch, daemonBaseUrl, target.workspaceId, target.documentId)
     // The page leaves for the workspace list; picking a sibling to show here
     // would make a delete read as the document turning into another one.
-    await relist(workspaceId)
-  }, [daemonFetch, daemonBaseUrl, workspaceId, path, relist])
+    await relist(target.workspaceId)
+  }, [daemonFetch, daemonBaseUrl, workspaceId, path, documents, relist])
 
   return {
     loading,
@@ -294,6 +325,7 @@ export function useDaemonDocumentController(
     workspaces,
     documents,
     switchDocument,
+    followMove,
     createDocument,
     duplicateDocument,
     deleteDocument,

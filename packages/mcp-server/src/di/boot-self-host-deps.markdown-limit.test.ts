@@ -15,9 +15,9 @@ import { join } from 'node:path'
 import { MARKDOWN_MAX_CHARS } from '@kamiazya/whiteboard-model'
 import { wbDocumentCreate } from '@kamiazya/whiteboard-server-core'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { captureLogsForTests } from '../server/log.js'
 import { disposeAutoCompact, uninstallAutoCompact } from '../server/store/auto-compact.js'
 import { clearDbCacheForTests, closeDb } from '../server/store/db/index.js'
-import { clearDocCacheForTests } from '../server/store/doc-cache.js'
 import { _clearWorkspaceDocCacheForTests } from '../server/store/workspace-doc-cache.js'
 import { resetDataDirForTests, setDataDirForTests } from '../shared/data-dir-secure.js'
 import { bootSelfHostDeps } from './boot-self-host-deps.js'
@@ -43,6 +43,7 @@ function proseOfLength(length: number): string {
 
 let served: string
 let ambient: string
+let logs: ReturnType<typeof captureLogsForTests> | undefined
 
 beforeEach(async () => {
   served = await mkdtemp(join(tmpdir(), 'wb-served-'))
@@ -51,28 +52,33 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  logs?.restore()
+  logs = undefined
   uninstallAutoCompact()
   await disposeAutoCompact()
-  clearDocCacheForTests()
   _clearWorkspaceDocCacheForTests()
   await closeDb(served)
   clearDbCacheForTests()
   resetDataDirForTests()
   vi.useRealTimers()
+  vi.unstubAllEnvs()
   await rm(served, { recursive: true, force: true })
   await rm(ambient, { recursive: true, force: true })
 })
 
 describe('a markdown document of exactly the declared limit, over the real store', () => {
   it('is created within the CPU budget', async () => {
+    logs = captureLogsForTests('warning')
     const { serverDeps: deps } = await bootSelfHostDeps(served)
-    await deps.documentIndex.createWorkspace({ workspaceId: 'ws-1' })
-    const markdown = proseOfLength(MARKDOWN_MAX_CHARS)
+    await deps.documentIndex.createWorkspace({ workspaceId: '01ZVM89A4A1V9FS03Z9J64KEK1' })
+    // Opens a frontmatter block, so the core reads it; the body is what fills the limit.
+    const head = '---\ntype: note\n---\n'
+    const markdown = head + proseOfLength(MARKDOWN_MAX_CHARS - head.length)
     expect(markdown).toHaveLength(MARKDOWN_MAX_CHARS)
 
     const before = process.cpuUsage()
     const created = await wbDocumentCreate(deps, {
-      workspaceId: 'ws-1',
+      workspaceId: '01ZVM89A4A1V9FS03Z9J64KEK1',
       path: 'big',
       kind: 'markdown',
       markdown,
@@ -81,7 +87,18 @@ describe('a markdown document of exactly the declared limit, over the real store
     const cpuMs = (spent.user + spent.system) / 1000
 
     expect(created.documentId).toBeTruthy()
-    expect((await deps.liveDocuments.list('ws-1')).map((entry) => entry.path)).toEqual(['big'])
+    expect(
+      (await deps.liveDocuments.list('01ZVM89A4A1V9FS03Z9J64KEK1')).map((entry) => entry.path),
+    ).toEqual(['big'])
     expect(cpuMs).toBeLessThan(CREATE_CPU_BUDGET_MS)
+    // The core answers a document of exactly the limit: only a document's
+    // head crosses into it, so the body's size is no input to its cap. Any
+    // decline, a mismatch, or a core that failed to load fails this test.
+    const core = (logs?.records ?? []).filter(
+      (record) =>
+        ['okf-declined', 'core-load-failed'].includes(String(record.data?.event)) ||
+        record.msg === 'the Rust core and the TypeScript disagree',
+    )
+    expect(core).toEqual([])
   }, 30_000)
 })

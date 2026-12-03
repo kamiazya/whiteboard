@@ -138,13 +138,13 @@ async function cacheAndMaybeDemote({
   outcome: Extract<PromoteWorkspaceResult, { kind: 'ok' }>
   settingsStore: PromoteWorkspaceSectionProps['settingsStore']
 }): Promise<{ replicaSyncedAt: string | undefined; localCopyRemoved: boolean }> {
-  const { BrowserWorkspaceDocs } = await import('../../lib/browser-workspace-docs.js')
+  const { BrowserWorkspaceRecords } = await import('../../lib/browser-workspace-records.js')
   const { cacheDaemonWorkspace } = await import('../../lib/replica-cache.js')
   const cache = await cacheDaemonWorkspace({
     fetch: fetchImpl,
     daemonBaseUrl,
     workspaceId,
-    workspaceDocs: new BrowserWorkspaceDocs(),
+    workspaceDocs: new BrowserWorkspaceRecords(),
   })
   if (cache.kind === 'withheld') {
     log.warn('replica cache after promote withheld: reconnect and try again')
@@ -170,6 +170,7 @@ async function cacheAndMaybeDemote({
 
   try {
     const { demoteWhenSafe } = await import('../../lib/browser-workspace-removal.js')
+    const { BrowserWorkspaceDocs } = await import('../../lib/browser-workspace-docs.js')
     const removed = await demoteWhenSafe(new BrowserWorkspaceDocs(), workspaceId, outcome)
     return { replicaSyncedAt: cache.syncedAt, localCopyRemoved: removed }
   } catch (err) {
@@ -349,25 +350,13 @@ export function PromoteWorkspaceSection({
     if (!daemon) return
     const fetchImpl = daemonFetch(daemon, baseFetch)
     try {
-      const [
-        { countBrowserWorkspaceDocuments },
-        { BrowserWorkspaceDocs },
-        { foldOrServeTheTree },
-        workspaces,
-      ] = await Promise.all([
-        import('../../lib/promote-workspace.js'),
-        import('../../lib/browser-workspace-docs.js'),
-        import('../../lib/fold-workspace.js'),
-        listWorkspaces(fetchImpl, daemon.baseUrl),
-      ])
-      // Settings can be a session's first surface (deep-link/reload), so the
-      // startup fold may not have run yet — and this count reads the
-      // workspace record, which without the fold silently omits an older
-      // build's per-document records. A fold failure degrades to the
-      // pre-fold count rather than refusing the move: the record itself is
-      // still read below, and a record that cannot be read is what refuses.
-      await foldOrServeTheTree(log)
-      const documentCount = await countBrowserWorkspaceDocuments(new BrowserWorkspaceDocs())
+      const [{ countBrowserWorkspaceDocuments }, { BrowserWorkspaceRecords }, workspaces] =
+        await Promise.all([
+          import('../../lib/promote-workspace.js'),
+          import('../../lib/browser-workspace-records.js'),
+          listWorkspaces(fetchImpl, daemon.baseUrl),
+        ])
+      const documentCount = await countBrowserWorkspaceDocuments(new BrowserWorkspaceRecords())
       const targets: WorkspaceIdentity[] = workspaces.workspaces.map((ws) => ({
         workspaceId: ws.workspaceId,
         ...(ws.segment === undefined ? {} : { segment: ws.segment }),
@@ -402,15 +391,15 @@ export function PromoteWorkspaceSection({
       let record: PromotionResultRecord
       try {
         const fetchImpl = daemonFetch(daemon, baseFetch)
-        const [{ promoteWorkspace }, { BrowserWorkspaceDocs }] = await Promise.all([
+        const [{ promoteWorkspace }, { BrowserWorkspaceRecords }] = await Promise.all([
           import('../../lib/promote-workspace.js'),
-          import('../../lib/browser-workspace-docs.js'),
+          import('../../lib/browser-workspace-records.js'),
         ])
         const outcome = await promoteWorkspace({
           fetch: fetchImpl,
           keeperBaseUrl: daemon.baseUrl, // the new KEEPER; today, this daemon
           workspaceId: targetId,
-          workspaceDocs: new BrowserWorkspaceDocs(),
+          workspaceDocs: new BrowserWorkspaceRecords(),
           onProgress: (phase) => setFlow({ step: 'running', phase }),
         })
         const after =

@@ -2,18 +2,19 @@ import { resolveCanvasPalette } from '@kamiazya/whiteboard-canvas-render'
 /** Right-click menu: node, edge, and empty-canvas actions. */
 
 import type { FacetRegistry } from '@kamiazya/whiteboard-facet-engine'
-import type { SpatialCanvas } from '@kamiazya/whiteboard-model'
+import type { CanvasComment, SpatialCanvas } from '@kamiazya/whiteboard-model'
 import { bundledFacetRegistry } from '@kamiazya/whiteboard-plugin-visual'
 import type { MutableRefObject } from 'react'
 import type { FileRefOption } from '../../lib/link-entries.js'
+import { hasCoarsePointer } from '../../lib/platform.js'
 import { deleteInkCommand } from '../../lib/spatial/ink-commands.js'
 import type { Point } from '../../lib/spatial/viewport.js'
 import type { ResolvedTheme } from '../../lib/theme.js'
 import type { ActiveMarkdownEditor } from '../markdown-editor/active-markdown-editor.js'
 import { verbCatalogItems } from '../markdown-editor/verb-catalog.js'
 import { ContextMenu, type ContextMenuItem } from '../ui/ContextMenu.js'
-import { alignableBoxesOf } from './align.js'
 import type { CanvasCommands } from './canvas-commands.js'
+import { contextMenuHeading } from './context-menu-heading.js'
 import { annotationVerbItems } from './context-menu-items/annotation-verbs.js'
 import { canvasMenuItems } from './context-menu-items/canvas-menu-items.js'
 import { commentMenuItems } from './context-menu-items/comment-menu-items.js'
@@ -32,7 +33,10 @@ export interface ContextMenuTarget {
   /** A comment's pin or bubble under the pointer: the menu is the comment's, not the canvas's. */
   readonly commentId?: string
   readonly point: Point
-  /** The ⋯ control opens the same catalog in the icon-grid or sheet vessel. */
+  /**
+   * The ⋯ control names its vessel; a press that names none (right-click,
+   * long-press) gets the sheet on a coarse pointer and the list otherwise.
+   */
   readonly variant?: 'list' | 'grid' | 'sheet'
   /**
    * The hand tool's menu: the annotation layer's verb for what is under the
@@ -55,6 +59,8 @@ export interface CanvasContextMenuProps {
   readonly setContextMenu: (target: ContextMenuTarget | null) => void
   readonly canvas: SpatialCanvas
   readonly canvasRef: MutableRefObject<SpatialCanvas>
+  /** The pins the canvas draws: what a right-click on a comment is about. */
+  readonly comments: readonly CanvasComment[]
   readonly theme: ResolvedTheme
   readonly gestureState: GestureState
   readonly isEdgeLocked: (edgeId: string) => boolean
@@ -85,7 +91,7 @@ export interface CanvasContextMenuProps {
 function menuSubject(
   contextMenu: { nodeId?: string; edgeId?: string; commentId?: string },
   canvas: SpatialCanvas,
-  live: SpatialCanvas,
+  comments: readonly CanvasComment[],
 ) {
   const node =
     contextMenu.nodeId === undefined
@@ -102,7 +108,7 @@ function menuSubject(
   const comment =
     contextMenu.commentId === undefined
       ? undefined
-      : live.comments?.find((entry) => entry.id === contextMenu.commentId)
+      : comments.find((entry) => entry.id === contextMenu.commentId)
   return { node, edge, line, comment }
 }
 
@@ -112,6 +118,7 @@ export function CanvasContextMenu({
   setContextMenu,
   canvas,
   canvasRef,
+  comments,
   theme,
   gestureState,
   isEdgeLocked,
@@ -159,12 +166,8 @@ export function CanvasContextMenu({
   // hidden rather than offering a lock that can never be released.
   const lockEnabled = onToggleNodeLock !== undefined
   const edgeLockEnabled = onToggleEdgeLock !== undefined
-  // Read from canvasRef (not the `canvas` prop) so a menu action never
-  // computes against a stale render closure.
-  const selectedAlignableBoxes = () =>
-    alignableBoxesOf(canvasRef.current.nodes, selectedId === null ? [] : [selectedId, ...extraIds])
-
-  const { node, edge, line, comment } = menuSubject(contextMenu, canvas, canvasRef.current)
+  const subject = menuSubject(contextMenu, canvas, comments)
+  const { node, edge, line, comment } = subject
 
   const activeEditor = contextMenu.editor ?? null
   // The catalog took the caret's focus for its rows; closing gives it back,
@@ -280,7 +283,6 @@ export function CanvasContextMenu({
       missingFileRef,
       fileRefOptions,
       facetRegistry,
-      selectedAlignableBoxes,
       imagePicker,
       applyResult,
       applyBoxMoves,
@@ -299,6 +301,7 @@ export function CanvasContextMenu({
       setDocumentPicker,
       setFacetPanelOpen,
       setCommentCompose,
+      close,
     })
   }
 
@@ -308,16 +311,15 @@ export function CanvasContextMenu({
    * An open text editor owns the press outright (the catalog is the note
    * editor's own), then a comment — not content, so none of the node, edge or
    * canvas verbs apply — then the annotation-only set hand mode asks for, then
-   * the object under the pointer. Written as one nested ternary the order was
-   * six levels of indentation; as a chain it is the list it always was.
+   * the object under the pointer.
    */
   const items: readonly ContextMenuItem[] = nonContentItems() ?? contentItems()
   return (
     <ContextMenu
-      label="Canvas actions"
+      {...contextMenuHeading(subject, canvas.nodes, activeEditor !== null)}
       x={contextMenu.x}
       y={contextMenu.y}
-      variant={contextMenu.variant}
+      variant={contextMenu.variant ?? (hasCoarsePointer() ? 'sheet' : 'list')}
       onClose={close}
       items={items}
     />

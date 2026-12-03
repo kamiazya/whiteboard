@@ -16,7 +16,7 @@ cd whiteboard      # Node: match .node-version (currently 24). fnm, mise, nodenv
                    # full prerequisites: docs/contributing/development.md
 pnpm install
 pnpm --filter @kamiazya/whiteboard-web exec playwright install --with-deps chromium   # required for the browser test projects (canvas-viewer-browser / web-browser / canvas-render-browser / web-browser-window-state)
-pnpm test         # optional: all 28 vitest projects, which CI runs anyway (listed under Workflow below)
+pnpm test         # optional: all 32 vitest projects; CI runs every one a pull request reaches, and all of them on main (listed under Workflow below)
 pnpm typecheck
 pnpm smoke:e2e    # stdio MCP smoke (no API quota)
 ```
@@ -33,13 +33,15 @@ See [docs/contributing/development.md](docs/contributing/development.md#repo-loc
 
 This project follows a **test → patch → manual verify → regression test** loop. See [AGENTS.md](AGENTS.md) for the full development loop, including which test layer to choose for which kind of change.
 
-`pnpm test` runs 28 vitest projects. The names below are what `--project` accepts — worth copying rather than typing, because **vitest only errors when a `--project` filter set is empty**: a name that matches nothing alongside one that matches runs the smaller set and exits 0, which reads exactly like both suites passing.
+`pnpm test` runs 32 vitest projects. The names below are what `--project` accepts — worth copying rather than typing, because **vitest only errors when a `--project` filter set is empty**: a name that matches nothing alongside one that matches runs the smaller set and exits 0, which reads exactly like both suites passing.
 
 | runtime | projects |
 |---|---|
-| node | `mcp-node`, `mcp-smoke`, `daemon-client-node`, `model-node`, `ports-node`, `facet-engine-node`, `plugin-visual-node`, `codec-node`, `arch-lint-node`, `loro-adapter-node`, `search-node`, `reference-graph-node`, `server-core-node`, `workspace-index-node`, `history-node`, `scene-node`, `extension-node`, `canvas-render-node`, `canvas-viewer-node`, `web-node` |
+| node | `mcp-node`, `mcp-smoke`, `daemon-client-node`, `model-node`, `ports-node`, `facet-engine-node`, `plugin-visual-node`, `codec-node`, `arch-lint-node`, `loro-adapter-node`, `search-node`, `core-wasm-node`, `core-wasm-rust` (needs `pnpm --filter @kamiazya/whiteboard-core-wasm build:wasm` first), `reference-graph-node`, `server-core-node`, `workspace-index-node`, `history-node`, `scene-node`, `extension-node`, `canvas-render-node`, `canvas-render-rust` (needs `pnpm rust:build:wasm` first), `web-rust` (needs `pnpm rust:build:wasm:oracle` first), `canvas-viewer-node`, `web-node` |
 | jsdom | `facet-ui-jsdom`, `plugin-visual-jsdom`, `canvas-viewer-jsdom`, `web-jsdom` |
 | real browser | `canvas-render-browser`, `canvas-viewer-browser`, `web-browser`, `web-browser-window-state` |
+
+**Most projects need the Rust core's wasm artifact before they run.** The OKF Markdown envelope (`parseOkf`, `serializeOkf`) and the JSON Canvas codec (`parseSpatial`, `serializeSpatial`) have no TypeScript implementation left in the daemon or the web app, so every test realm that can reach it installs the core in its setup file (`packages/codec/src/test-utils/core-setup/`) and fails the whole project, naming the missing file, when the artifact is absent. That is `mcp-node`, `codec-node`, `server-core-node`, `daemon-client-node`, `reference-graph-node`, `extension-node`, `canvas-render-node`, `canvas-viewer-node`, `canvas-viewer-jsdom` and `web-jsdom`; the browser projects fetch it from the dev server. Run `pnpm --filter @kamiazya/whiteboard-core-wasm build:wasm` once (it needs the Rust toolchain; CI restores it from a cache keyed on the crates), and again after a change under `crates/`.
 
 `apps/web`'s two non-browser projects are `web-jsdom` and `web-node`; running only `--project web-jsdom` omits `web-node`'s build and deploy-config guards, so use `pnpm --filter @kamiazya/whiteboard-web test` when the question is "does this match CI".
 
@@ -85,7 +87,7 @@ The codebase is warning-free and `pnpm lint` runs as part of the pre-push gate (
 
 - **pre-commit** (fast): formats the staged files with Biome and re-stages them, then runs **secretlint**, which BLOCKS the commit on a secret or an absolute home-dir path. It deliberately does NOT run lint/typecheck/tests, so it never slows the many automated commits the dev flow makes.
 - **pre-push** (the gate): runs five checks in parallel — `pnpm verify:git-hooks`, `pnpm -r typecheck`, `pnpm lint`, `pnpm vitest run --project canvas-render-node packages/canvas-render/src/mutation-lane-coverage.test.ts`, and `pnpm vitest run --project arch-lint-node --reporter=default --reporter=json --outputFile.json=tmp/pre-push/arch-lint.json` — static gates plus one single-file guard and the architecture scans, so a broken build or a stray `console.*` in server code (`pnpm lint` holds Biome's `noConsole` there) is caught before it leaves your machine.
-  - **No test suites here.** The dev loop already ran the nearest layer for what changed, and CI runs everything on the push — running a suite a third time at push, on a machine saturated by the push itself, was double work and the origin of a load-dependent flake class.
+  - **No test suites here.** The dev loop already ran the nearest layer for what changed, and CI runs every suite the change reaches (everything on `main`) — running a suite a third time at push, on a machine saturated by the push itself, was double work and the origin of a load-dependent flake class.
   - **The single-file guard** is here for something a suite cannot give: the mutation-lane check is the only check anywhere that notices the lane going stale, because the lane covers a list of modules, so a new module is simply not covered and the weekly report still looks healthy.
   - **`arch-lint-node`** is here for a different reason, and a wider one: most of its files scan the repo from outside the package they govern, so running the project you changed never runs the guard that owns the rule you broke — a fixed sleep added to an mcp-server test leaves `--project mcp-node` green and fails this, and the 800-line file-size budget scans `apps/web/src`, so the web projects never run it either. It is a whole project rather than a list of files because that list would be one more thing to keep in step; it still runs no product code, opens no port and asserts on no clock, which is what the no-suite rule is actually about.
   - **A stale tree is refused, not installed into.** Every pre-push command runs with `pnpm_config_verify_deps_before_run=error`, so a tree behind the lockfile, or behind a workspace package's `version` (a release-please merge bumps those without touching `pnpm-lock.yaml`; pnpm reports it as "The workspace structure has changed since last install"), stops the push with `ERR_PNPM_VERIFY_DEPS_BEFORE_RUN … Run "pnpm install"`. Run it and push again. Left at pnpm's default, each parallel command installed into the same tree at once, and the push failed with errors that named nothing and passed on the retry. The arch-lint run's JSON report stays in `tmp/pre-push/arch-lint.json` after the terminal is gone.
@@ -107,7 +109,7 @@ Hooks are a local safety net, **not** a replacement for CI (the authoritative ga
 - README / AGENTS.md updated if the public surface changed
 - No secrets, `.env`, or large binaries committed
 
-CI runs the full matrix on every push, so a local full run repeats its work; `pnpm test` stays available as the run-everything command when you want one.
+CI runs the full matrix on every push to `main`, and on a pull request every suite the change reaches (fail-closed: a root config, the lockfile or `ci.yml` runs everything), so a local full run repeats its work. `pnpm test:affected` runs that pull-request selection locally against `origin/main`; `pnpm test` stays available as the run-everything command when you want one.
 
 ## Release / Publish
 

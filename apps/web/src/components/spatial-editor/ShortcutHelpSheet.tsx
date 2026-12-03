@@ -9,6 +9,10 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../ui/dia
 import { shortcutLabel } from './shortcut-labels.js'
 import { EDITOR_SHORTCUTS, SHORTCUT_SECTIONS } from './shortcuts.js'
 
+const SELECT_KEY = shortcutLabel(
+  EDITOR_SHORTCUTS.find((spec) => spec.id === 'tool-select')?.display ?? 'V',
+)
+
 interface ShortcutHelpSheetProps {
   readonly open: boolean
   readonly onOpenChange: (open: boolean) => void
@@ -57,7 +61,20 @@ export function ShortcutHelpSheet({ open, onOpenChange }: ShortcutHelpSheetProps
             </section>
           )
         })}
+        <MenuOnlyNote />
       </DialogContent>
     </Dialog>
+  )
+}
+
+/** Where the arrange actions that have no key are, in the tool that offers them. */
+function MenuOnlyNote() {
+  return (
+    <p data-testid="shortcut-help-menu-only" className="text-sm text-muted-foreground">
+      Align, Distribute, Tidy and Frame selection have no key. With the Select tool ({SELECT_KEY}),
+      right-click (or press Shift+F10 on) a selection of two or more nodes for Align, Distribute,
+      Tidy and Frame selection, or the empty canvas (Shift+F10 with nothing selected) for Tidy
+      canvas and a new Frame. The Hand tool&apos;s right-click offers comments only.
+    </p>
   )
 }

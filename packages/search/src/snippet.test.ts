@@ -13,7 +13,8 @@
  */
 import { afterAllFloor } from '@kamiazya/whiteboard-model/test-utils'
 import { describe, expect, it } from 'vitest'
-import { CONTEXT_RADIUS, snippetAround } from './snippet.js'
+import { snippetAround } from './index.js'
+import { CONTEXT_RADIUS } from './test-utils/core-bounds.js'
 import { fc, fcTest, withDefaults } from './test-utils/fast-check.js'
 
 /** How many unpaired surrogates a string carries. Zero is the contract. */
@@ -92,6 +93,56 @@ describe('snippetAround', () => {
 
   it('collapses whitespace runs to a single space', () => {
     expect(snippetAround('a  \n\t b', 0, 1)).toBe('a b')
+  })
+})
+
+/** A reader wants the words around a hit, not the markup that typeset them. */
+describe('snippetAround strips markdown markup around the match', () => {
+  const NOTE = [
+    '- [ ] email the TA',
+    '',
+    '```js',
+    'const x = 1',
+    '```',
+    '',
+    '> Rollbacks are cheap if planned.',
+    '',
+    '| Step | Owner |',
+    '| --- | --- |',
+    '| **Deploy** | [[ops/team|Ops]] |',
+  ].join('\n')
+
+  const excerpt = (needle: string) => snippetAround(NOTE, NOTE.indexOf(needle), needle.length)
+
+  it('drops fences, quote and task markers and table scaffolding', () => {
+    const out = excerpt('Rollbacks')
+    expect(out).toContain('Rollbacks are cheap if planned.')
+    expect(out).not.toMatch(/```|> |- \[ \]|\||---/)
+    expect(out).not.toContain('js const')
+  })
+
+  it('keeps the matched text exactly as written', () => {
+    expect(excerpt('Rollbacks')).toContain('Rollbacks')
+    const star = snippetAround('a **bold** b', 2, 8)
+    expect(star).toContain('**bold**')
+  })
+
+  it('shows emphasis and link markup as the words they carry', () => {
+    const out = excerpt('Deploy')
+    expect(out).not.toMatch(/\*\*|\[\[|\]\]/)
+    expect(out).toContain('Ops')
+  })
+  it('drops a heading or list marker the cut leaves at the end of the excerpt', () => {
+    // The radius ends right after `##` (or `-`), before the space that
+    // makes it a marker, so the line-start rule never saw a marker to drop.
+    for (const marker of ['##', '-', '1.']) {
+      const value = `ロードマップ${'b'.repeat(CONTEXT_RADIUS - 1 - marker.length)}\n${marker} Next steps`
+      const cutAfter = 'ロードマップ'.length + CONTEXT_RADIUS
+      expect(value.slice(cutAfter - marker.length, cutAfter)).toBe(marker)
+      const out = snippetAround(value, 0, 'ロードマップ'.length)
+      expect(out.endsWith('…')).toBe(true)
+      expect(out).not.toContain(marker)
+    }
   })
 })
 

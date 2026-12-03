@@ -1,0 +1,524 @@
+{
+  "$comment": "The crate half of the architecture map, read by `cargo xtask arch-map`. Every crate of the target graph is listed, planned ones included, so dependency direction is fixed before any code exists. A layer may depend only on the layers in its mayDependOn; a crate only on its allowedInternalDeps. A crate path must sit under one of its layer's dirs. Adapters never reach mechanics: ADR-0018 holds by construction.",
+  "layers": {
+    "core": {
+      "dirs": ["crates/core"],
+      "mayDependOn": ["core"],
+      "description": "pure, no I/O, unchanged on wasm32 and native"
+    },
+    "ports": {
+      "dirs": ["crates/ports"],
+      "mayDependOn": ["core"],
+      "description": "the only route to I/O: async traits and the error taxonomy"
+    },
+    "ops": {
+      "dirs": ["crates/ops"],
+      "mayDependOn": ["core", "ports", "ops"],
+      "description": "transport-neutral operations over ports"
+    },
+    "adapters": {
+      "dirs": ["crates/adapters"],
+      "mayDependOn": ["core", "ports", "ops"],
+      "description": "translate HTTP and MCP to ops, and nothing else"
+    },
+    "mechanics": {
+      "dirs": ["crates/mechanics"],
+      "mayDependOn": ["core", "ports"],
+      "description": "port implementations over a concrete store"
+    },
+    "bindings": {
+      "dirs": ["crates/bindings"],
+      "mayDependOn": ["core", "ports", "ops", "adapters", "mechanics"],
+      "description": "composition roots: wasm-bindgen, workers-rs, the native daemon"
+    },
+    "tooling": {
+      "dirs": ["crates/xtask", "crates/fuzz", "crates/testing"],
+      "mayDependOn": ["core", "ports", "ops", "adapters", "bindings"],
+      "description": "repository tooling, test utilities and fuzz targets, never shipped"
+    }
+  },
+  "crates": {
+    "whiteboard-det": {
+      "path": "crates/core/det",
+      "layer": "core",
+      "status": "present",
+      "description": "JS-compatible number formatting, pinned math, UTF-16 helpers, seeded randomness, ordered collections",
+      "targets": ["wasm32-unknown-unknown", "native"],
+      "allowedInternalDeps": [],
+      "allowedThirdParty": {
+        "libm": "fdlibm sin and cos, pure Rust and no_std, so they run unchanged on wasm32 and native; pinned exactly because canvas-render's det-math.ts is held to its bits"
+      },
+      "absorbs": []
+    },
+    "whiteboard-log": {
+      "path": "crates/core/log",
+      "layer": "core",
+      "status": "present",
+      "description": "RFC 5424 levels, records, sinks and the fields-first logging macro",
+      "targets": ["wasm32-unknown-unknown", "native"],
+      "allowedInternalDeps": [],
+      "allowedThirdParty": {},
+      "absorbs": ["packages/server-core/src/log.ts"]
+    },
+    "whiteboard-model": {
+      "path": "crates/core/model",
+      "layer": "core",
+      "status": "present",
+      "description": "serde types generated from contracts/model plus the invariants a schema cannot express, and JSON text read as JSON.parse reads it (key order kept)",
+      "targets": ["wasm32-unknown-unknown", "native"],
+      "allowedInternalDeps": ["whiteboard-det"],
+      "allowedThirdParty": {},
+      "absorbs": ["packages/model"]
+    },
+    "whiteboard-facet-engine": {
+      "path": "crates/core/facet-engine",
+      "layer": "core",
+      "status": "present",
+      "description": "facet registry, write validation, compat chain, derived forms, theme tokens",
+      "targets": ["wasm32-unknown-unknown", "native"],
+      "allowedInternalDeps": ["whiteboard-det", "whiteboard-model"],
+      "allowedThirdParty": {},
+      "absorbs": ["packages/facet-engine"]
+    },
+    "whiteboard-scene": {
+      "path": "crates/core/scene",
+      "layer": "core",
+      "status": "present",
+      "description": "the scene vocabulary and the contribution traits",
+      "targets": ["wasm32-unknown-unknown", "native"],
+      "allowedInternalDeps": ["whiteboard-det", "whiteboard-model", "whiteboard-facet-engine"],
+      "allowedThirdParty": {
+        "serde": "the Deserialize derive behind the `oracle` feature, so a test can replay the scenes the TypeScript recorded; no shipped build enables it, and it is no I/O and builds unchanged on wasm32 and native"
+      },
+      "absorbs": ["packages/scene"]
+    },
+    "whiteboard-codec": {
+      "path": "crates/core/codec",
+      "layer": "core",
+      "status": "present",
+      "description": "OKF Markdown, JSON Canvas and OCIF serialize and parse",
+      "targets": ["wasm32-unknown-unknown", "native"],
+      "allowedInternalDeps": [
+        "whiteboard-det",
+        "whiteboard-log",
+        "whiteboard-model",
+        "whiteboard-markdown"
+      ],
+      "allowedThirdParty": {},
+      "absorbs": ["packages/codec"]
+    },
+    "whiteboard-markdown": {
+      "path": "crates/core/markdown",
+      "layer": "core",
+      "status": "present",
+      "description": "CommonMark, GFM and math markdown parsed to an mdast tree: a vendored, trimmed and hardened copy of markdown-rs (MIT), with the cost, depth and totality bounds a wasm instance needs",
+      "targets": ["wasm32-unknown-unknown", "native"],
+      "allowedInternalDeps": [],
+      "allowedThirdParty": {},
+      "absorbs": ["packages/codec/src/markdown"]
+    },
+    "whiteboard-search": {
+      "path": "crates/core/search",
+      "layer": "core",
+      "status": "present",
+      "description": "tokenizer, BM25 ranking, snippets, searchable text; the Unicode it asks of is generated data (src/tables.rs), the pinned crates being dev-dependencies that generate and check it",
+      "targets": ["wasm32-unknown-unknown", "native"],
+      "allowedInternalDeps": ["whiteboard-det", "whiteboard-model"],
+      "allowedThirdParty": {
+        "unicode-segmentation": "UAX #29 grapheme clusters, where an excerpt may be cut, pinned exactly (QR-20b); the plugin-visual entry's review; Unicode 17.0, the release Node 24's ICU carries, and it agrees with Intl.Segmenter on every recorded case"
+      },
+      "absorbs": ["packages/search"]
+    },
+    "whiteboard-plugin-visual": {
+      "path": "crates/core/plugin-visual",
+      "layer": "core",
+      "status": "present",
+      "description": "the bundled visual plugin as an ordinary contribution implementer",
+      "targets": ["wasm32-unknown-unknown", "native"],
+      "allowedInternalDeps": [
+        "whiteboard-det",
+        "whiteboard-model",
+        "whiteboard-facet-engine",
+        "whiteboard-scene"
+      ],
+      "allowedThirdParty": {
+        "unicode-segmentation": "UAX #29 grapheme clusters for the single_grapheme check, pinned exactly (QR-20b); checked before adopting: MIT OR Apache-2.0, no dependencies, std or no_std, no I/O, `#![deny(unsafe_code)]`, tables only, so it builds unchanged on wasm32 and native; its tables are Unicode 17.0, the release Node 24's ICU carries"
+      },
+      "absorbs": ["packages/plugin-visual (default entry, /render, /emoji*, /icons/shortcode)"]
+    },
+    "whiteboard-edge-routing": {
+      "path": "crates/core/edge-routing",
+      "layer": "core",
+      "status": "present",
+      "description": "side choice, anchors, grid search, crossings, jumps, rounding, label anchor, budget, route cache",
+      "targets": ["wasm32-unknown-unknown", "native"],
+      "allowedInternalDeps": ["whiteboard-det", "whiteboard-scene"],
+      "allowedThirdParty": {
+        "serde": "the derive the generated contract types use (contracts/geometry); no I/O, builds unchanged on wasm32 and native"
+      },
+      "absorbs": ["packages/canvas-render/src/routing"]
+    },
+    "whiteboard-canvas-render": {
+      "path": "crates/core/canvas-render",
+      "layer": "core",
+      "status": "present",
+      "description": "composer, typesetter, line breaking, theme, SVG backend, sceneDigest, references",
+      "targets": ["wasm32-unknown-unknown", "native"],
+      "allowedInternalDeps": [
+        "whiteboard-det",
+        "whiteboard-log",
+        "whiteboard-model",
+        "whiteboard-facet-engine",
+        "whiteboard-scene",
+        "whiteboard-codec",
+        "whiteboard-plugin-visual",
+        "whiteboard-edge-routing"
+      ],
+      "allowedThirdParty": {
+        "unicode-segmentation": "UAX #29 grapheme clusters for the cut between graphemes in fit_to_width, pinned exactly (QR-20b); checked before adopting: MIT OR Apache-2.0, no dependencies, std or no_std, no I/O, `#![deny(unsafe_code)]`, tables only, so it builds unchanged on wasm32 and native; its tables are Unicode 17.0, the release Node 24's ICU carries (the plugin-visual entry's review)"
+      },
+      "absorbs": ["packages/canvas-render"]
+    },
+    "whiteboard-crdt": {
+      "path": "crates/core/crdt",
+      "layer": "core",
+      "status": "present",
+      "description": "the loro bridge, workspace tree, file references, text-limit judge; today the reading of the bytes npm loro-crdt writes (deep value, version vector, frontiers) the tree and map writers the document index writes a workspace record with, and the document engine's content queries (kind, body and marks, locks, facets, the canvas with the records its schema refuses, core and trust facets, the annotation threads and their marks, proposals, image references, retired shapes, the whole-document state size and content digest, and the text-limit judge of a document's state with the judgement that bundles it) and the engine's spatial-canvas, document-content, annotation and proposal writers (the body, a spliced text, the kind and the facet buckets, threads, replies, statuses, moves and passage marks, proposals and verdicts, the document batch, and a restore of one root from past bytes; a batch applied to bytes under a peer, answering the update or the class thrown) over a document that is the root of its own LoroDoc or, through one container host, over one hosted on a workspace tree node's meta map, and the copy of a document hosted on a workspace tree node into one, and the tree nodes the operations after a version landed under and whether each one's content was written, whether they wrote the tree or reorganised the record, and the tree node a container id sits under, the diff of a standalone document's content onto a hosted one, and copies that store each value as JavaScript would, with the writers of a crate above answered in the same batch, native-only until the wasm export lands",
+      "targets": ["wasm32-unknown-unknown", "native"],
+      "allowedInternalDeps": ["whiteboard-det", "whiteboard-model", "whiteboard-codec"],
+      "allowedThirdParty": {
+        "loro": "the CRDT itself: the Rust crate npm loro-crdt is built from, pinned exactly in lock-step with the npm version (ADR-0054 decision 13; tools/arch-lint's loro-lock-step test compares the lockfiles, loro-internal included, which the manifest pin alone leaves floating); pure Rust with no I/O, but its tree reaches randomness (getrandom, rand: a peer id per document) and wasm-bindgen on wasm32, so deny.toml records scoped exceptions for loro's tree alone (MPL-2.0 im, sized-chunks and bitmaps, BSL-1.0 xxhash-rust, four unmaintained advisories, getrandom and rand through loro's crates only) and xtask's CORE_IMPORT_ALLOWANCES lets this crate alone import wasm-bindgen's modules; the artifact that links it must supply randomness from its host"
+      },
+      "absorbs": ["packages/loro-adapter"]
+    },
+    "whiteboard-history": {
+      "path": "crates/core/history",
+      "layer": "core",
+      "status": "present",
+      "description": "version retention, the compaction cut and frontier encoding, over a record's bytes through whiteboard-crdt (checkpoint scheduling is a host timer and is not ported)",
+      "targets": ["wasm32-unknown-unknown", "native"],
+      "allowedInternalDeps": ["whiteboard-det", "whiteboard-model", "whiteboard-crdt"],
+      "allowedThirdParty": {},
+      "absorbs": ["packages/history"]
+    },
+    "whiteboard-workspace-index": {
+      "path": "crates/core/workspace-index",
+      "layer": "core",
+      "status": "present",
+      "description": "the document index's pure rules over a workspace tree (names, paths, moves, entries) and its reads over a workspace record's bytes (listings, resolves, trash, the restore judgement) and its writes over it (create, move, name, pin, folder names, delete, purge, restore, duplicate), each appending the operations the TypeScript index appends, and the document engine's reads over a record (its listings, trash and pins, the content queries of a document hosted on one of its tree nodes, and what the operations after a version touched, removed or reorganised, the images its documents name, where a container sits, and one document's entry and projection) and its workspace writers (create, ensure folders, move, name, delete, the workspace meta, pins and trash, a document's meta, empty folders, folder names given back, whole-content writes, names seeded from a heading, edit stamps and duplicates) beside the crdt writers naming a document hosted on one of its tree nodes, answering the documents a write touched",
+      "targets": ["wasm32-unknown-unknown", "native"],
+      "allowedInternalDeps": ["whiteboard-det", "whiteboard-model", "whiteboard-crdt"],
+      "allowedThirdParty": {
+        "unicode-normalization": "NFC for the display-name key, pure and no_std-capable so it holds on native and wasm32 alike; pinned exactly with default features off, as the search crate's generator pins it"
+      },
+      "absorbs": ["packages/workspace-index"]
+    },
+    "whiteboard-reference-graph": {
+      "path": "crates/core/reference-graph",
+      "layer": "core",
+      "status": "present",
+      "description": "per-document reference facts and the backlink aggregate (the pure rules; the cache over a port waits for the ports layer)",
+      "targets": ["wasm32-unknown-unknown", "native"],
+      "allowedInternalDeps": [
+        "whiteboard-det",
+        "whiteboard-model",
+        "whiteboard-codec",
+        "whiteboard-search",
+        "whiteboard-crdt"
+      ],
+      "allowedThirdParty": {},
+      "absorbs": ["packages/reference-graph"]
+    },
+    "whiteboard-ports": {
+      "path": "crates/ports/ports",
+      "layer": "ports",
+      "status": "present",
+      "description": "the contracts an operation reaches I/O through: the error taxonomy, the MaybeSend and MaybeSync bounds, and the Caller, Clock, IdMint, WorkspaceLock, WorkspaceRecordStore, WorkspaceRegistry and VersionStore traits; the record store's appended update; the blob, scheduler and measurement ports join as their first operation needs them",
+      "targets": ["wasm32-unknown-unknown", "native"],
+      "allowedInternalDeps": ["whiteboard-det", "whiteboard-log", "whiteboard-model"],
+      "allowedThirdParty": {},
+      "absorbs": ["packages/ports"]
+    },
+    "whiteboard-api-contracts": {
+      "path": "crates/ops/api-contracts",
+      "layer": "ops",
+      "status": "present",
+      "description": "the refusal enum generated from contracts/api/refusals.json (code, status and the TypeScript's exact sentence per refusal) and the mapping from a port's failure to it; the types for /api, sync frames and MCP tool I/O follow",
+      "targets": ["wasm32-unknown-unknown", "native"],
+      "allowedInternalDeps": ["whiteboard-det", "whiteboard-model", "whiteboard-ports"],
+      "allowedThirdParty": {},
+      "absorbs": ["packages/daemon-client/src/api-contracts"]
+    },
+    "whiteboard-ops": {
+      "path": "crates/ops/ops",
+      "layer": "ops",
+      "status": "present",
+      "description": "every /api/v1 operation and MCP tool as a transport-neutral execute over a ports bundle, answering a refusal in the TypeScript's words; the operation table as data (a row per operation naming its tool, route and contracts); today a workspace address resolved through the registry and the caller's namespace, refused in the caller's words, and the document listing and the resolve by id over a workspace record's bytes, and one or more documents read in their own format with their annotation layer inside the response budget (markdown as OKF Markdown, a spatial document as JSON Canvas through the model's canvas lift, strict or extended; a canvas the writer declines pending), and a document's saved versions listed through the VersionStore port once the document is found in the workspace; and the deployment's facets (each with its payload schema as z.toJSONSchema writes the Zod generated from its contract, q136) and assets, filtered by target or asset kind, with a named workspace's library stencils composed beside them, the tags its documents use counted by bearer and the keys its tag library declares; and lexical search over a workspace's documents, filtered by kind and by tags one bearer carries; and a viewport request, its element ids checked against the canvas's nodes, handed to the pages a canvas is open in through the ClientNotifier port",
+      "targets": ["wasm32-unknown-unknown", "native"],
+      "allowedInternalDeps": [
+        "whiteboard-det",
+        "whiteboard-log",
+        "whiteboard-model",
+        "whiteboard-facet-engine",
+        "whiteboard-scene",
+        "whiteboard-codec",
+        "whiteboard-search",
+        "whiteboard-plugin-visual",
+        "whiteboard-edge-routing",
+        "whiteboard-canvas-render",
+        "whiteboard-crdt",
+        "whiteboard-history",
+        "whiteboard-workspace-index",
+        "whiteboard-reference-graph",
+        "whiteboard-ports",
+        "whiteboard-api-contracts"
+      ],
+      "allowedThirdParty": {},
+      "absorbs": ["packages/server-core (operations and tool definitions)"]
+    },
+    "whiteboard-http": {
+      "path": "crates/adapters/http",
+      "layer": "adapters",
+      "status": "planned",
+      "description": "an axum router over ops, mounted natively and on Workers",
+      "targets": ["wasm32-unknown-unknown", "native"],
+      "allowedInternalDeps": [
+        "whiteboard-det",
+        "whiteboard-log",
+        "whiteboard-model",
+        "whiteboard-ports",
+        "whiteboard-api-contracts",
+        "whiteboard-ops"
+      ],
+      "allowedThirdParty": {},
+      "absorbs": ["packages/server-core (Hono routes)", "packages/mcp-server/src/server/routes"]
+    },
+    "whiteboard-mcp": {
+      "path": "crates/adapters/mcp",
+      "layer": "adapters",
+      "status": "present",
+      "description": "a transport-agnostic JSON-RPC dispatcher over the ops tool table: today the 2025-era lifecycle (initialize, ping, logging/setLevel) and tools/list and tools/call routed to a tool catalogue seam, answering as the TypeScript SDK's server does; the catalogue over the ops table lists each ported tool as contracts/tools publishes it and calls it as the TypeScript's tool wrapper does, its workspace address resolved first; today wb_document_list, wb_document_get, wb_version_list and wb_facet_list, the input judged as arrays, strict objects, booleans, optional strings and enums as well as refined strings",
+      "targets": ["wasm32-unknown-unknown", "native"],
+      "allowedInternalDeps": [
+        "whiteboard-det",
+        "whiteboard-log",
+        "whiteboard-model",
+        "whiteboard-codec",
+        "whiteboard-ports",
+        "whiteboard-api-contracts",
+        "whiteboard-ops"
+      ],
+      "allowedThirdParty": {
+        "serde_json": "the JSON-RPC message as a value: a request's params and a tool's arguments and result are arbitrary nested JSON. Pure Rust, no I/O, runs unchanged on wasm32 and native; deny.toml bans unbounded_depth and arbitrary_precision. The transport parses the bytes, so its depth cap is that entry's"
+      },
+      "absorbs": ["packages/mcp-server/src/server/mcp"]
+    },
+    "whiteboard-daemon-store": {
+      "path": "crates/mechanics/daemon-store",
+      "layer": "mechanics",
+      "status": "planned",
+      "description": "SQLite record store, fs blob store, versions, migrations, file GC, security stores, export",
+      "targets": ["native"],
+      "allowedInternalDeps": [
+        "whiteboard-det",
+        "whiteboard-log",
+        "whiteboard-model",
+        "whiteboard-crdt",
+        "whiteboard-history",
+        "whiteboard-ports"
+      ],
+      "allowedThirdParty": {},
+      "absorbs": ["packages/mcp-server/src/server/store"]
+    },
+    "whiteboard-edge-store": {
+      "path": "crates/mechanics/edge-store",
+      "layer": "mechanics",
+      "status": "planned",
+      "description": "Durable Object, D1 and R2 stores",
+      "targets": ["wasm32-unknown-unknown"],
+      "allowedInternalDeps": [
+        "whiteboard-det",
+        "whiteboard-log",
+        "whiteboard-model",
+        "whiteboard-crdt",
+        "whiteboard-history",
+        "whiteboard-ports"
+      ],
+      "allowedThirdParty": {},
+      "absorbs": []
+    },
+    "whiteboard-wasm": {
+      "path": "crates/bindings/wasm",
+      "layer": "bindings",
+      "status": "present",
+      "description": "the wasm-bindgen cdylib for the browser and Node; render and full artifacts by feature",
+      "targets": ["wasm32-unknown-unknown", "native"],
+      "allowedInternalDeps": [
+        "whiteboard-det",
+        "whiteboard-log",
+        "whiteboard-model",
+        "whiteboard-facet-engine",
+        "whiteboard-scene",
+        "whiteboard-codec",
+        "whiteboard-search",
+        "whiteboard-plugin-visual",
+        "whiteboard-edge-routing",
+        "whiteboard-canvas-render",
+        "whiteboard-crdt",
+        "whiteboard-history",
+        "whiteboard-workspace-index",
+        "whiteboard-reference-graph",
+        "whiteboard-ports",
+        "whiteboard-api-contracts",
+        "whiteboard-ops"
+      ],
+      "allowedThirdParty": {
+        "wasm-bindgen": "the JS boundary itself; pinned = to the wasm-bindgen-cli that post-processes the artifact",
+        "serde_json": "the OKF exports' document wire: a frontmatter value is arbitrary nested data, which no flat typed array holds. Pure Rust, no I/O, runs unchanged on wasm32 and native; deny.toml already bans unbounded_depth and arbitrary_precision, so the 128-level recursion limit is part of the entry's depth cap"
+      },
+      "absorbs": ["packages/core-wasm (artifact half)"]
+    },
+    "whiteboard-worker": {
+      "path": "crates/bindings/worker",
+      "layer": "bindings",
+      "status": "planned",
+      "description": "the workers-rs app: router, MCP over HTTP, edge store, alarms",
+      "targets": ["wasm32-unknown-unknown"],
+      "allowedInternalDeps": [
+        "whiteboard-det",
+        "whiteboard-log",
+        "whiteboard-model",
+        "whiteboard-facet-engine",
+        "whiteboard-scene",
+        "whiteboard-codec",
+        "whiteboard-search",
+        "whiteboard-plugin-visual",
+        "whiteboard-edge-routing",
+        "whiteboard-canvas-render",
+        "whiteboard-crdt",
+        "whiteboard-history",
+        "whiteboard-workspace-index",
+        "whiteboard-reference-graph",
+        "whiteboard-ports",
+        "whiteboard-api-contracts",
+        "whiteboard-ops",
+        "whiteboard-http",
+        "whiteboard-mcp",
+        "whiteboard-edge-store"
+      ],
+      "allowedThirdParty": {},
+      "absorbs": []
+    },
+    "whiteboard-daemon": {
+      "path": "crates/bindings/daemon",
+      "layer": "bindings",
+      "status": "planned",
+      "description": "the native daemon binary: UDS server, MCP stdio, native-messaging host, PNG export",
+      "targets": ["native"],
+      "allowedInternalDeps": [
+        "whiteboard-det",
+        "whiteboard-log",
+        "whiteboard-model",
+        "whiteboard-facet-engine",
+        "whiteboard-scene",
+        "whiteboard-codec",
+        "whiteboard-search",
+        "whiteboard-plugin-visual",
+        "whiteboard-edge-routing",
+        "whiteboard-canvas-render",
+        "whiteboard-crdt",
+        "whiteboard-history",
+        "whiteboard-workspace-index",
+        "whiteboard-reference-graph",
+        "whiteboard-ports",
+        "whiteboard-api-contracts",
+        "whiteboard-ops",
+        "whiteboard-http",
+        "whiteboard-mcp",
+        "whiteboard-daemon-store"
+      ],
+      "allowedThirdParty": {},
+      "absorbs": ["packages/mcp-server (composition root)"]
+    },
+    "xtask": {
+      "path": "crates/xtask",
+      "layer": "tooling",
+      "status": "present",
+      "description": "repository tasks: codegen, architecture map, wasm import scan, the core crates' cross-target tests, size and unsafe ledgers, fuzz registry, release gates (harden-check, repro-check, dist)",
+      "targets": ["native"],
+      "allowedInternalDeps": [],
+      "allowedThirdParty": {
+        "serde": "deserializes the architecture map and the size ledger",
+        "serde_json": "reads cargo metadata and the checked-in JSON ledgers",
+        "wasmparser": "reads a wasm artifact's import section for the core import scan",
+        "object": "reads a native binary's ELF headers, segments and dynamic table for harden-check (read-only, std + elf features only)"
+      },
+      "absorbs": []
+    },
+    "whiteboard-proptest": {
+      "path": "crates/testing/proptest",
+      "layer": "tooling",
+      "status": "present",
+      "description": "the one proptest prelude (QR-14b/d/e): the case budget, an unseeded runner, regressions beside the property, the reachability floor; a dev-dependency only",
+      "targets": ["wasm32-unknown-unknown", "native"],
+      "allowedInternalDeps": [],
+      "allowedThirdParty": {
+        "proptest": "the property runner (QR-14); std only, no fork or timeout, so the same property runs natively and on wasm32 under Node",
+        "getrandom": "wasm32 only, with wasm_js: each run's fresh seed from the host's crypto.getRandomValues, since no seed is pinned (QR-14d)"
+      },
+      "absorbs": []
+    },
+    "whiteboard-native-fixture": {
+      "path": "crates/bindings/native-fixture",
+      "layer": "bindings",
+      "status": "present",
+      "description": "a minimal native binary built with the dist-native profile, so the release gates (harden-check, repro-check, cargo-auditable, third-party notices) run against a real artifact until whiteboard-daemon replaces it",
+      "targets": ["native"],
+      "allowedInternalDeps": [],
+      "allowedThirdParty": {},
+      "absorbs": []
+    },
+    "whiteboard-port-fakes": {
+      "path": "crates/testing/port-fakes",
+      "layer": "tooling",
+      "status": "present",
+      "description": "in-memory fakes of the ports for tests: a fixed clock, a sequential id mint, a FIFO keyed lock, an in-memory workspace record store, registry and version store, a fixed caller and a std-only block_on; a dev-dependency only",
+      "targets": ["wasm32-unknown-unknown", "native"],
+      "allowedInternalDeps": ["whiteboard-ports"],
+      "allowedThirdParty": {},
+      "absorbs": []
+    },
+    "whiteboard-fuzz": {
+      "path": "crates/fuzz",
+      "layer": "tooling",
+      "status": "present",
+      "description": "cargo-fuzz targets, one per untrusted-input entry (OKF/JSON Canvas/OCIF/markdown parsers, sync frames, HTTP and MCP JSON-RPC, loro import, wasm-boundary JSON, font files). Nightly toolchain only (libFuzzer, sanitizers), so it is a workspace of its own, excluded from the root one; its library half builds on stable to replay committed regressions",
+      "targets": ["native"],
+      "allowedInternalDeps": [
+        "whiteboard-det",
+        "whiteboard-log",
+        "whiteboard-model",
+        "whiteboard-facet-engine",
+        "whiteboard-scene",
+        "whiteboard-codec",
+        "whiteboard-markdown",
+        "whiteboard-search",
+        "whiteboard-plugin-visual",
+        "whiteboard-edge-routing",
+        "whiteboard-canvas-render",
+        "whiteboard-crdt",
+        "whiteboard-history",
+        "whiteboard-workspace-index",
+        "whiteboard-reference-graph",
+        "whiteboard-api-contracts",
+        "whiteboard-http",
+        "whiteboard-mcp",
+        "whiteboard-wasm"
+      ],
+      "allowedThirdParty": {
+        "libfuzzer-sys": "the libFuzzer driver cargo-fuzz links each target against; optional, so the target bodies build on stable"
+      },
+      "absorbs": []
+    }
+  }
+}

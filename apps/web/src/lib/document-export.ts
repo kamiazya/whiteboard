@@ -1,6 +1,5 @@
 /**
- * The picture a person SAVES of a document: a markdown note's laid-out body,
- * and the file either kind's picture becomes.
+ * The file a picture of a canvas becomes when a person SAVES it.
  *
  * Standalone is the whole difficulty. The screen draws a stored picture
  * through a `blob:` URL, which names memory in THIS page: a saved SVG opened
@@ -8,63 +7,45 @@
  * So every page-local picture is turned into bytes inside the file.
  */
 
-import {
-  type BoundingBox,
-  type ReferenceSeams,
-  renderSceneToSvg,
-  type Scene,
-  sceneDocumentBounds,
-} from '@kamiazya/whiteboard-canvas-render'
-import {
-  createBrowserMeasureText,
-  withViewerFontEmbedded,
-} from '@kamiazya/whiteboard-canvas-viewer'
+import type { BoundingBox } from '@kamiazya/whiteboard-canvas-render'
+import { withViewerFontEmbedded } from '@kamiazya/whiteboard-canvas-viewer'
 import { MAX_FILE_UPLOAD_BYTES } from '@kamiazya/whiteboard-daemon-client/api-contracts/files'
-import type { TagLibrary } from '@kamiazya/whiteboard-plugin-visual'
-import { type FragmentLoaders, layoutWithFragments } from './fragment-requests.js'
-import { FRAGMENT_ENGINES } from './markdown-fragment-renderers.js'
 import { embedTextInPng } from './png-embed.js'
 import { rasterizeSvgToPng } from './rasterize-svg.js'
-import { layoutMarkdownScene } from './render-preview.js'
 import { themeFacesNamedBy } from './theme-fonts.js'
 
-export type DocumentExportFormat = 'png' | 'svg'
+/** The two pictures a document can be saved as. */
+export type PictureFormat = 'png' | 'svg'
+
+/**
+ * What ⋮ → Export… can save: a picture, or the document's own file (`md` for
+ * a note, `canvas` for a board).
+ */
+export type DocumentExportFormat = PictureFormat | CommentedPictureFormat | 'md' | 'canvas'
+
+/**
+ * A board's picture with its annotation layer drawn in. The plain pictures
+ * leave it out: a file handed to someone else should not carry the
+ * authors' review conversation unless they chose it.
+ */
+type CommentedPictureFormat = 'png-comments' | 'svg-comments'
+
+/** Whether a picture format asks for the annotation layer to be drawn in. */
+export function isCommentedPicture(format: PictureFormat | CommentedPictureFormat): boolean {
+  return format === 'png-comments' || format === 'svg-comments'
+}
+
+/** The picture a commented format saves, or the format itself when it is already plain. */
+export function pictureFormatOf(format: PictureFormat | CommentedPictureFormat): PictureFormat {
+  return format === 'png-comments' ? 'png' : format === 'svg-comments' ? 'svg' : format
+}
 
 /** A document drawn for saving: the SVG and the box it covers. */
 export interface DrawnDocument {
   readonly svg: string
   readonly bounds: BoundingBox
-}
-
-export interface MarkdownExportOptions {
-  /** The bundle the preview resolves the body's references and pictures through. */
-  readonly references?: ReferenceSeams
-  readonly tagLibrary?: TagLibrary
-  /** Injection seam for tests; defaults to the real MathJax/mermaid engines. */
-  readonly fragments?: FragmentLoaders
-}
-
-/**
- * A note is laid out at the page width `wb_scene_render` draws one at, so the
- * web's saved picture and the daemon's of the same note wrap alike.
- */
-const MARKDOWN_EXPORT_WIDTH_PX = 720
-
-/**
- * A markdown note as the preview draws it, as a whole document: the
- * preview's own layout, its math and diagrams included, in the light theme a
- * saved artifact is pinned to.
- */
-export async function renderMarkdownForExport(
-  body: string,
-  options: MarkdownExportOptions = {},
-): Promise<DrawnDocument> {
-  const scene = await markdownExportScene(body, options)
-  const bounds = sceneDocumentBounds(scene)
-  return {
-    svg: renderSceneToSvg(scene, { width: bounds.w, height: bounds.h, viewBox: bounds }),
-    bounds,
-  }
+  /** PNG pixels per canvas unit it is saved at (default 1); an SVG has none. */
+  readonly scale?: number
 }
 
 export interface SavedPictureOptions {
@@ -80,7 +61,7 @@ export interface SavedPictureOptions {
 
 /** The saved file itself; `null` where this environment cannot rasterise. */
 export async function savedPicture(
-  format: DocumentExportFormat,
+  format: PictureFormat,
   drawn: DrawnDocument,
   options: SavedPictureOptions = {},
 ): Promise<Blob | null> {
@@ -95,6 +76,7 @@ export async function savedPicture(
     await withViewerFontEmbedded(svg, themeFacesNamedBy(svg)),
     Math.max(1, Math.round(drawn.bounds.w)),
     Math.max(1, Math.round(drawn.bounds.h)),
+    drawn.scale ?? 1,
   )
   if (png === null || options.source === undefined) return png
   const embedded = embedTextInPng(
@@ -105,25 +87,6 @@ export async function savedPicture(
   // Copied into a fresh ArrayBuffer-backed view: Blob's lib.dom typing
   // rejects ArrayBufferLike-backed Uint8Arrays.
   return new Blob([Uint8Array.from(embedded)], { type: 'image/png' })
-}
-
-/**
- * A note's scene with its math and diagrams drawn, as the preview draws them:
- * the layout's own record of what it asks for — an embedded note's math too —
- * rendered, then answered.
- */
-function markdownExportScene(body: string, options: MarkdownExportOptions): Promise<Scene> {
-  const base = {
-    measure: createBrowserMeasureText(),
-    maxWidth: MARKDOWN_EXPORT_WIDTH_PX,
-    theme: 'light' as const,
-    ...(options.references === undefined ? {} : { references: options.references }),
-    ...(options.tagLibrary === undefined ? {} : { tagLibrary: options.tagLibrary }),
-  }
-  return layoutWithFragments(
-    (seams) => layoutMarkdownScene(body, { ...base, ...seams }),
-    options.fragments ?? FRAGMENT_ENGINES,
-  )
 }
 
 /**

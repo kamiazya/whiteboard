@@ -26,9 +26,11 @@ import {
   type CanvasEdge,
   type CanvasLine,
   endNode,
+  frameHolds,
   type SpatialCanvas,
 } from '@kamiazya/whiteboard-model'
-import { distanceToPolyline, hitTest, type NodeBox } from '../../lib/spatial/geometry.js'
+import { FRAME_TITLE_OFFSET_PX } from '../../lib/spatial/frame-interior.js'
+import { type Box, distanceToPolyline, hitTest, type NodeBox } from '../../lib/spatial/geometry.js'
 import type { Point } from '../../lib/spatial/viewport.js'
 import { type DrawnPath, inkUnder, inkWithin, type Rect } from './ink-hit.js'
 
@@ -65,8 +67,6 @@ export const ELEMENT_PICK_ROLE = {
   nodes: 'content',
   edges: 'content',
   lines: 'content',
-  comments:
-    'chrome: a comment is not content (ADR-0024) — its pin floats above the document and takes the press before content is contended for, so putting it in this order would make a note under a pin unpressable',
 } satisfies Record<ElementCollection, ElementPickRole>
 
 /** The kinds a press and a band contend for, narrowed from the table above. */
@@ -228,20 +228,139 @@ export function pointableBoxes(
   return pointable.length === boxes.length ? boxes : pointable
 }
 
+/**
+ * A frame the band lies wholly inside is the surface it was drawn on, not
+ * something it swept: gathering it would select the frame every time a
+ * person marquees among its members.
+ */
+function contains(box: Box, band: { x: number; y: number; w: number; h: number }): boolean {
+  return frameHolds(box, { x: band.x, y: band.y, width: band.w, height: band.h })
+}
+
+/** Travel (screen px) after which a press in a frame's interior is a band, not a tap. */
+const FRAME_BAND_SLOP_PX = 8
+
+/**
+ * Whether `at` lies in a frame's border band: inside the box, within
+ * `tolerance` of one of its sides. A frame's interior is padding around what
+ * it holds, so only this band and the frame's own chrome mean "the frame".
+ */
+function onFrameBorder(box: Box, at: Point, tolerance: number): boolean {
+  return (
+    at.x - box.x <= tolerance ||
+    box.x + box.width - at.x <= tolerance ||
+    at.y - box.y <= tolerance ||
+    box.y + box.height - at.y <= tolerance
+  )
+}
+
+/**
+ * The unlocked path under `at`. A locked edge is invisible here, which is
+ * what keeps it out of the selection and therefore out of Delete, the label
+ * editor (double-press) and every restyle command, at one point instead of
+ * at each of them.
+ */
+function pathUnder(inputs: PickInputs, at: Point): string | undefined {
+  return inputs.paths.find(
+    (path) =>
+      !inputs.isEdgeLocked(path.id) && distanceToPolyline(at, path.path) <= inputs.tolerance,
+  )?.id
+}
+
+function frameBox(inputs: PickInputs, id: string): NodeBox | undefined {
+  const entry = inputs.boxes.find((candidate) => candidate.id === id)
+  return entry?.container === true ? entry : undefined
+}
+
+/**
+ * Whether a press at `at` lands on a LOCKED node and stops there.
+ *
+ * A locked node is invisible to the pick, so without this the press fell
+ * through to whatever lay beneath — the frame around it, the edge behind
+ * it — and that was dragged instead. A locked frame absorbs only on its
+ * border band, the way an unlocked one is picked: its interior stays
+ * transparent, so a marquee can still start inside it.
+ */
+export function lockedNodeAbsorbsPress(inputs: PickInputs, at: Point): boolean {
+  const id = hitTest(inputs.boxes, at)
+  if (id === undefined || !inputs.isNodeLocked(id)) return false
+  const frame = frameBox(inputs, id)
+  return frame === undefined || onFrameBorder(frame.box, at, inputs.tolerance)
+}
+
+/**
+ * Whether a press at `at` that resolved to `nodeId` landed in a frame's
+ * interior, away from its border band. A drag from there sweeps a band
+ * instead of carrying the frame, so a frame stays easy to select around and
+ * its border remains the handle that moves it.
+ */
+function pressedFrameInterior(inputs: PickInputs, nodeId: string, at: Point): boolean {
+  const frame = frameBox(inputs, nodeId)
+  return frame !== undefined && !onFrameBorder(frame.box, at, inputs.tolerance)
+}
+
+/**
+ * Where the band starts when a move that began at `startPoint` on `nodeId`
+ * has, at `here`, become a drag from a frame's interior; null while it is
+ * still a tap, or when the press was not in an interior at all.
+ */
+export function frameBandStart(
+  inputs: PickInputs,
+  nodeId: string,
+  startPoint: Point,
+  here: Point,
+  zoom: number,
+): Point | null {
+  if (!pressedFrameInterior(inputs, nodeId, startPoint)) return null
+  const travelled = Math.hypot(here.x - startPoint.x, here.y - startPoint.y) * zoom
+  return travelled < FRAME_BAND_SLOP_PX ? null : startPoint
+}
+
+/**
+ * The named frame whose name strip — the band its name is drawn in, above
+ * its top edge — is under `at`. The strip is the frame's handle as much as
+ * its border is, and a far larger target; later frames paint over earlier.
+ */
+function nameStripUnder(boxes: readonly NodeBox[], at: Point): string | undefined {
+  return boxes
+    .filter(
+      ({ titled, box }) =>
+        titled === true &&
+        at.x >= box.x &&
+        at.x <= box.x + box.width &&
+        at.y >= box.y - FRAME_TITLE_OFFSET_PX &&
+        at.y < box.y,
+    )
+    .at(-1)?.id
+}
+
 /** The probes a PRESS contends with, in `CONTENT_PICK_ORDER`. */
 export function pressProbes(inputs: PickInputs): Record<ContentKind, PointProbe | SkippedProbe> {
   return {
     lines: (at) => inkUnder(inputs.paths, at, inputs.tolerance, inputs.isEdgeLocked)?.id,
-    nodes: (at) => hitTest(pointableBoxes(inputs.boxes, inputs.isNodeLocked), at),
-    // Locked edges are invisible here, which is what keeps a locked edge out
-    // of the selection and therefore out of Delete, the label editor
-    // (double-press) and every restyle command, at one point instead of at
-    // each of them.
-    edges: (at) =>
-      inputs.paths.find(
-        (path) =>
-          !inputs.isEdgeLocked(path.id) && distanceToPolyline(at, path.path) <= inputs.tolerance,
-      )?.id,
+    nodes: (at) => {
+      const pointable = pointableBoxes(inputs.boxes, inputs.isNodeLocked)
+      const hit = hitTest(pointable, at)
+      // A nested frame's name strip lies inside the frame around it, so the
+      // box test answers the outer frame there; the strip drawn over that
+      // interior is what the press is aimed at.
+      const id =
+        hit === undefined || frameBox(inputs, hit) !== undefined
+          ? (nameStripUnder(pointable, at) ?? hit)
+          : hit
+      if (id === undefined) return undefined
+      const frame = frameBox(inputs, id)
+      // A frame's interior and its name strip yield to a relation drawn
+      // across them: the relation is what a press there is aimed at, and the
+      // border band stays the frame's own. Routing sends lines over the
+      // strip on purpose, to clear the name, so the strip is crossed often.
+      const inStrip = frame !== undefined && at.y < frame.box.y
+      if (frame !== undefined && (inStrip || !onFrameBorder(frame.box, at, inputs.tolerance))) {
+        return pathUnder(inputs, at) === undefined ? id : undefined
+      }
+      return id
+    },
+    edges: (at) => pathUnder(inputs, at),
   }
 }
 
@@ -251,6 +370,7 @@ export function bandProbes(inputs: PickInputs): Record<ContentKind, BandProbe | 
     lines: (band) => inkWithin(inputs.paths, band, inputs.isEdgeLocked),
     nodes: (band) =>
       pointableBoxes(inputs.boxes, inputs.isNodeLocked)
+        .filter((entry) => !(entry.container === true && contains(entry.box, band)))
         .filter(
           (entry) =>
             entry.box.x < band.x + band.w &&

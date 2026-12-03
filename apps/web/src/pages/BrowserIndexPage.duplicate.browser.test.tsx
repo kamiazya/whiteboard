@@ -10,7 +10,6 @@
  */
 
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
-import { Loro } from 'loro-crdt'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
@@ -43,9 +42,6 @@ async function seedOne() {
     updatedAt: '2026-09-01T00:00:00Z',
     kind: 'markdown',
   })
-  // Content for the duplicate to carry over, as a keeper's copy carries its
-  // source's.
-  await store.loro.save(documentId, new Loro().export({ mode: 'snapshot' }))
   await new IdbDocumentIndex().createWorkspace({ workspaceId, segment: 'default' })
   return store
 }
@@ -55,7 +51,6 @@ function renderPage(store: BrowserStoreDouble, index = store.index) {
     <MemoryRouter initialEntries={['/']}>
       <BrowserIndexPage
         index={index}
-        loro={store.loro}
         pointer={store.pointer}
         clock={store.clock}
         onOpenDocument={vi.fn()}
@@ -65,12 +60,12 @@ function renderPage(store: BrowserStoreDouble, index = store.index) {
   )
 }
 
-async function duplicateTheOnlyRow() {
+async function duplicateTheOnlyRow(verb = 'Duplicate') {
   const card = (await screen.findByTestId('card-title')).closest('button')
   if (card === null) throw new Error('no button around the card')
   await userEvent.click(card, { button: 'right' })
   const menu = await screen.findByRole('menu', { name: 'Document actions' })
-  await userEvent.click(within(menu).getByRole('menuitem', { name: 'Duplicate' }))
+  await userEvent.click(within(menu).getByRole('menuitem', { name: verb }))
 }
 
 it('offers Duplicate on a row and shows the copy in the list', async () => {
@@ -85,6 +80,22 @@ it('offers Duplicate on a row and shows the copy in the list', async () => {
   })
   // The copy is a second document, not a rename of the first.
   expect(screen.queryByRole('alert')).toBeNull()
+})
+
+it('asks the browser keeper for a copy without comments from the row menu', async () => {
+  const store = await seedOne()
+  const asked = vi.spyOn(store.index, 'duplicateDocument')
+  renderPage(store)
+  await waitFor(() => expect(titles()).toEqual(['Alpha']))
+
+  await duplicateTheOnlyRow('Duplicate without comments')
+
+  await waitFor(() => expect(titles().sort()).toEqual(['Alpha', 'Alpha (copy)']), {
+    timeout: 15_000,
+  })
+  expect(asked).toHaveBeenCalledWith(
+    expect.objectContaining({ path: 'alpha', withoutAnnotations: true }),
+  )
 })
 
 /**
@@ -127,4 +138,52 @@ it('reports a refusing list as a list failure, not as a failed duplicate', async
   // one. Read straight off the index, not through the refusing proxy.
   refuseListing = false
   expect(await store.index.listDocuments({ workspaceId: getBrowserWorkspaceId() })).toHaveLength(2)
+})
+
+function failingDuplicate(store: BrowserStoreDouble, write: boolean) {
+  return new Proxy(store.index, {
+    get(target, prop) {
+      const held = Reflect.get(target, prop)
+      if (prop !== 'duplicateDocument') {
+        return typeof held === 'function' ? held.bind(target) : held
+      }
+      return async (...args: Parameters<typeof store.index.duplicateDocument>) => {
+        if (write) await target.duplicateDocument(...args)
+        throw new Error('the answer was lost')
+      }
+    },
+  })
+}
+
+/**
+ * A duplicate that fails AFTER the keeper wrote — the read-back of the copy,
+ * say — leaves a copy the list has not seen. The page reads the list again,
+ * and when the copy is there the outcome is a copy: one notice saying so,
+ * never that and a failure at once.
+ */
+it('reports a copy that landed despite a lost answer only as a copy', async () => {
+  const store = await seedOne()
+  renderPage(store, failingDuplicate(store, true))
+  await waitFor(() => expect(titles()).toEqual(['Alpha']))
+
+  await duplicateTheOnlyRow()
+
+  await waitFor(() => expect(titles().sort()).toEqual(['Alpha', 'Alpha (copy)']), {
+    timeout: 15_000,
+  })
+  expect(await screen.findByText('Duplicated Alpha')).toBeTruthy()
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+it('reports a duplicate that wrote nothing only as a failure', async () => {
+  const store = await seedOne()
+  renderPage(store, failingDuplicate(store, false))
+  await waitFor(() => expect(titles()).toEqual(['Alpha']))
+
+  await duplicateTheOnlyRow()
+
+  const alert = await screen.findByRole('alert', undefined, { timeout: 15_000 })
+  expect(alert.textContent).toContain('Failed to duplicate')
+  expect(titles()).toEqual(['Alpha'])
+  expect(screen.queryByText(/^Duplicated /)).toBeNull()
 })

@@ -1,11 +1,15 @@
 import {
   deriveCopyName,
   deriveCopyPath,
+  firstDistinctUnnamedPath,
   generateDocumentId,
   isSelfOrDescendant,
+  movedDisplayNameTaken,
   SINGLE_PERSON_NAMESPACE,
+  shownName,
+  siblingDisplayNameTaken,
 } from '@kamiazya/whiteboard-model'
-import { findDescendantPath, planSubtreeMove } from '../document-path-tree.js'
+import { planSubtreeMove } from '../document-path-tree.js'
 import type {
   CreateDocumentInput,
   CreateWorkspaceInput,
@@ -28,6 +32,7 @@ import {
   compareDocumentPaths,
   createDocumentInputSchema,
   createWorkspaceInputSchema,
+  DisplayNameTakenError,
   DocumentHasDescendantsError,
   DocumentMoveIntoSelfError,
   DocumentNotFoundError,
@@ -44,6 +49,17 @@ import {
   WorkspaceNotHeldError,
   WorkspaceSegmentTakenError,
 } from '../index.js'
+
+/**
+ * The first path strictly below `path`, or `undefined`. A delete of a
+ * document that still has one is refused, as the tree index refuses it.
+ */
+function findDescendantPath(
+  rows: Parameters<typeof planSubtreeMove>[0],
+  path: string,
+): string | undefined {
+  return rows.find((row) => row.path !== path && isSelfOrDescendant(row.path, path))?.path
+}
 
 /**
  * `DocumentIndex` with no persistence, for the DI module the tests compose
@@ -151,7 +167,9 @@ export class InMemoryDocumentIndex implements DocumentIndex, DocumentPins {
   }
 
   async createDocument(input: CreateDocumentInput): Promise<DocumentEntry> {
-    const { workspaceId, path, kind, name } = createDocumentInputSchema.parse(input)
+    const parsed = createDocumentInputSchema.parse(input)
+    const { workspaceId, kind, name } = parsed
+    let path = parsed.path
     if (!this.#workspaces.has(workspaceId)) {
       throw new WorkspaceNotFoundError(workspaceId)
     }
@@ -160,6 +178,18 @@ export class InMemoryDocumentIndex implements DocumentIndex, DocumentPins {
       throw new DocumentPathTakenError(workspaceId, path)
     }
     refuseNewDocuments(documents.size)
+    const shown =
+      name === undefined
+        ? undefined
+        : siblingDisplayNameTaken('document', documents.values(), { path, name })
+    if (shown !== undefined) throw new DisplayNameTakenError('document', path, shown)
+    if (name === undefined) {
+      const distinct = firstDistinctUnnamedPath(path, documents.values(), (each) =>
+        documents.has(each),
+      )
+      if (distinct === null) throw new DocumentPathTakenError(workspaceId, path)
+      path = distinct
+    }
     const entry: DocumentEntry = {
       documentId: generateDocumentId(),
       path,
@@ -192,6 +222,11 @@ export class InMemoryDocumentIndex implements DocumentIndex, DocumentPins {
     const documents = this.#inWorkspace(workspaceId)
     for (const [path, entry] of documents) {
       if (entry.documentId !== documentId) continue
+      const others = [...documents.values()].filter((other) => other.documentId !== documentId)
+      const shown = name?.trim()
+        ? siblingDisplayNameTaken('document', others, { path, name })
+        : undefined
+      if (shown !== undefined) throw new DisplayNameTakenError('document', path, shown)
       const { name: _dropped, ...rest } = entry
       documents.set(path, { ...rest, ...(name?.trim() ? { name } : {}) })
       return
@@ -240,15 +275,22 @@ export class InMemoryDocumentIndex implements DocumentIndex, DocumentPins {
 
   async moveDocument(input: MoveDocumentInput): Promise<void> {
     const { workspaceId, from, to } = moveDocumentInputSchema.parse(input)
-    if (isSelfOrDescendant(to, from)) {
-      throw new DocumentMoveIntoSelfError(from, to)
-    }
     const documents = this.#inWorkspace(workspaceId)
     const rows = [...documents.values()].map((entry) => ({ id: entry.path, path: entry.path }))
     const plan = planSubtreeMove(rows, from, to)
-    if (!plan.ok) {
-      if (plan.reason === 'not-found') throw new DocumentNotFoundError(workspaceId, from)
-      throw new DocumentPathTakenError(workspaceId, plan.path)
+    // Not-found, then into-self, then taken: the tree-backed index's order.
+    if (!plan.ok && plan.reason === 'not-found') throw new DocumentNotFoundError(workspaceId, from)
+    if (isSelfOrDescendant(to, from)) {
+      throw new DocumentMoveIntoSelfError(from, to)
+    }
+    if (!plan.ok) throw new DocumentPathTakenError(workspaceId, plan.path)
+    const root = documents.get(from)
+    if (root !== undefined) {
+      const staying = [...documents.values()].filter(
+        (entry) => !isSelfOrDescendant(entry.path, from),
+      )
+      const shown = movedDisplayNameTaken('document', staying, { from, to, name: root.name })
+      if (shown !== undefined) throw new DisplayNameTakenError('document', to, shown)
     }
     for (const move of plan.moves) {
       const entry = documents.get(move.from)
@@ -269,9 +311,13 @@ export class InMemoryDocumentIndex implements DocumentIndex, DocumentPins {
    */
   protected placeCopy(
     raw: DuplicateDocumentInput,
-    copyContent: (sourceDocumentId: string, copyDocumentId: string) => void,
+    copyContent: (
+      sourceDocumentId: string,
+      copyDocumentId: string,
+      opts: { withoutAnnotations: boolean },
+    ) => void,
   ): DocumentEntry {
-    const { workspaceId, path } = duplicateDocumentInputSchema.parse(raw)
+    const { workspaceId, path, withoutAnnotations } = duplicateDocumentInputSchema.parse(raw)
     if (!this.#workspaces.has(workspaceId)) throw new WorkspaceNotFoundError(workspaceId)
     const documents = this.#inWorkspace(workspaceId)
     const source = documents.get(path)
@@ -284,11 +330,13 @@ export class InMemoryDocumentIndex implements DocumentIndex, DocumentPins {
       path: copyPath,
       kind: source.kind,
       name: deriveCopyName(
-        source.name ?? source.path,
-        [...documents.values()].map((entry) => entry.name ?? entry.path),
+        shownName('document', source),
+        [...documents.values()].map((entry) => shownName('document', entry)),
       ),
     }
-    copyContent(source.documentId, copy.documentId)
+    copyContent(source.documentId, copy.documentId, {
+      withoutAnnotations: withoutAnnotations === true,
+    })
     documents.set(copyPath, copy)
     return copy
   }
@@ -326,11 +374,16 @@ function occupiedPaths(documentPaths: Iterable<string>): Set<string> {
 }
 
 /**
- * Copies one document's content record to another id. Synchronous, so the
- * duplicate that calls it completes without awaiting; a throw leaves no copy.
+ * Copies one document's content record to another id — its annotation layer
+ * too unless `withoutAnnotations`. Synchronous, so the duplicate that calls it
+ * completes without awaiting; a throw leaves no copy.
  */
 export interface InMemoryContentCopy {
-  copy(sourceDocumentId: string, copyDocumentId: string): void
+  copy(
+    sourceDocumentId: string,
+    copyDocumentId: string,
+    opts: { withoutAnnotations: boolean },
+  ): void
 }
 
 /**
@@ -351,6 +404,6 @@ export class DuplicatingInMemoryDocumentIndex
   }
 
   async duplicateDocument(input: DuplicateDocumentInput): Promise<DocumentEntry> {
-    return this.placeCopy(input, (from, to) => this.#content.copy(from, to))
+    return this.placeCopy(input, (from, to, opts) => this.#content.copy(from, to, opts))
   }
 }

@@ -44,6 +44,7 @@ import {
   type ContentKind,
   ELEMENT_PICK_ROLE,
   type ElementCollection,
+  lockedNodeAbsorbsPress,
   type PickInputs,
   pickContentAt,
   pickContentWithin,
@@ -115,19 +116,6 @@ const ELEMENT_SURFACES = {
     lock: 'covered',
     'selection highlight':
       'not modelled: rendered geometry, as above. freehand-ink.browser.test.tsx reads the real overlay',
-  },
-  comments: {
-    press:
-      'not modelled: a comment is CHROME rather than content (`ELEMENT_PICK_ROLE`) — its pin takes the press before content is contended for, so it is not in this contention at all. comment-create.browser.test.tsx drives its press',
-    'shift-press':
-      'not modelled: a comment is not content (ADR-0024) — it is never part of a selection a verb acts on, so there is nothing for shift to add it to',
-    marquee: 'not modelled: the same reason — a band gathers content, and a comment is not content',
-    'context menu':
-      'not modelled: a comment HAS its own menu, and it is JSX like the others. comment-edit.browser.test.tsx drives it',
-    delete:
-      'not modelled: a thread is RESOLVED rather than deleted, and the annotation layer is never tidied (see .claude/rules/vocabulary.md). Its verb is set-comment-resolved',
-    lock: 'not modelled: the lock is about who may change the document; a comment is beside it',
-    'selection highlight': 'not modelled: nothing selects a comment, so nothing highlights one',
   },
 } satisfies Record<ElementCollection, Record<EditorSurface, SurfaceCoverage>>
 
@@ -579,9 +567,10 @@ describe('every element kind, through every surface that has to know about it', 
   )
 
   it('asks the question of every pair', () => {
-    // 4 collections x 7 surfaces. A vacuous table is the failure mode a
-    // ledger has, so the count is asserted rather than assumed.
-    expect(Object.keys(flatLedger)).toHaveLength(28)
+    // 3 collections x 7 surfaces — comments left the canvas's collections
+    // (ADR-0026 decision 1). A vacuous table is the failure mode a ledger
+    // has, so the count is asserted rather than assumed.
+    expect(Object.keys(flatLedger)).toHaveLength(21)
   })
 
   it('drives every kind the role table calls content, and no kind it does not', () => {
@@ -631,4 +620,80 @@ describe('every element kind, through every surface that has to know about it', 
   afterAllFloor('every test', () => {
     assertLedger('element kind x surface', flatLedger, tally)
   })
+})
+
+describe('a frame in the pick order', () => {
+  const frame = { x: 0, y: 0, width: 400, height: 300 }
+  const frameBoxes = [{ id: 'frame', container: true, box: frame }] satisfies readonly NodeBox[]
+  const inside = fc.record({
+    x: fc.integer({ min: TOLERANCE + 1, max: frame.width - TOLERANCE - 1 }),
+    y: fc.integer({ min: TOLERANCE + 1, max: frame.height - TOLERANCE - 1 }),
+  })
+
+  fcTest.prop([inside], withDefaults())(
+    'a relation drawn across a frame interior beats the frame, and the border band stays the frame',
+    (at) => {
+      const path: DrawnPath = {
+        id: 'the-edge',
+        path: [
+          { x: at.x - 30, y: at.y },
+          { x: at.x + 30, y: at.y },
+        ],
+      }
+      const inputs: PickInputs = { ...emptyInputs, boxes: frameBoxes, paths: [path] }
+      expect(pickContentAt(pressProbes(inputs), at)).toEqual({ kind: 'edges', id: 'the-edge' })
+      expect(pickContentAt(pressProbes({ ...emptyInputs, boxes: frameBoxes }), at)).toEqual({
+        kind: 'nodes',
+        id: 'frame',
+      })
+      const onBorder = { x: 1, y: at.y }
+      const across: DrawnPath = {
+        id: 'the-edge',
+        path: [
+          { x: -30, y: at.y },
+          { x: 30, y: at.y },
+        ],
+      }
+      expect(pickContentAt(pressProbes({ ...inputs, paths: [across] }), onBorder)).toEqual({
+        kind: 'nodes',
+        id: 'frame',
+      })
+    },
+  )
+
+  it("takes a nested frame's name strip as the nested frame, not the frame around it", () => {
+    const inner = { x: 50, y: 100, width: 200, height: 150 }
+    const boxes = [
+      ...frameBoxes,
+      { id: 'inner', container: true, titled: true, box: inner },
+    ] satisfies readonly NodeBox[]
+    const onStrip = { x: 120, y: inner.y - 20 }
+    expect(pickContentAt(pressProbes({ ...emptyInputs, boxes }), onStrip)).toEqual({
+      kind: 'nodes',
+      id: 'inner',
+    })
+    // A note drawn over that strip is still the note's.
+    const note = { id: 'note', box: { x: 110, y: inner.y - 30, width: 20, height: 20 } }
+    expect(
+      pickContentAt(pressProbes({ ...emptyInputs, boxes: [...boxes, note] }), onStrip),
+    ).toEqual({ kind: 'nodes', id: 'note' })
+  })
+
+  fcTest.prop([inside], withDefaults())(
+    'a locked node absorbs the press over the frame holding it, and a locked frame only on its border',
+    (at) => {
+      const note = { id: 'note', box: { x: at.x - 5, y: at.y - 5, width: 10, height: 10 } }
+      const boxes = [...frameBoxes, note]
+      const inputs: PickInputs = { ...emptyInputs, boxes, isNodeLocked: (id) => id === 'note' }
+      expect(lockedNodeAbsorbsPress(inputs, at)).toBe(true)
+      expect(lockedNodeAbsorbsPress({ ...inputs, isNodeLocked: () => false }, at)).toBe(false)
+      const lockedFrame: PickInputs = {
+        ...emptyInputs,
+        boxes: frameBoxes,
+        isNodeLocked: () => true,
+      }
+      expect(lockedNodeAbsorbsPress(lockedFrame, at)).toBe(false)
+      expect(lockedNodeAbsorbsPress(lockedFrame, { x: 1, y: at.y })).toBe(true)
+    },
+  )
 })

@@ -3,7 +3,13 @@
 // or a real mount produces a non-empty rendered <svg>. This is the nearest
 // real-browser layer for both claims.
 
+import {
+  type LayoutCore,
+  type LayoutRefusal,
+  refusalCopy,
+} from '@kamiazya/whiteboard-canvas-render'
 import { createFixedMeasure } from '@kamiazya/whiteboard-canvas-render/test-utils'
+import { browserLayoutCore } from '@kamiazya/whiteboard-canvas-render/test-utils/browser-core'
 import type { SpatialCanvas } from '@kamiazya/whiteboard-model'
 import { textNode } from '@kamiazya/whiteboard-model/test-utils'
 import { render } from '@testing-library/react'
@@ -12,6 +18,9 @@ import { CanvasViewer } from './CanvasViewer.js'
 import { VIEWER_FONT_FAMILY } from './font.js'
 import { ensureViewerFontLoaded } from './font-loading.js'
 import { createBrowserMeasureText } from './measure-text.js'
+
+/** The core the host hands the viewer, loaded as the page loads its own. */
+const CORE = await browserLayoutCore()
 
 const goldenCanvas: SpatialCanvas = {
   nodes: [
@@ -40,7 +49,9 @@ const fakeMeasure = createFixedMeasure({
 
 describe('CanvasViewer (real browser)', () => {
   it('mounts and renders a non-empty <svg> with the expected node/edge shapes', async () => {
-    const { container } = render(<CanvasViewer canvas={goldenCanvas} measure={fakeMeasure} />)
+    const { container } = render(
+      <CanvasViewer core={CORE} canvas={goldenCanvas} measure={fakeMeasure} />,
+    )
 
     await expect.poll(() => container.querySelector('svg')).toBeTruthy()
     const svg = container.querySelector('svg')
@@ -105,7 +116,7 @@ describe('CanvasViewer (real browser)', () => {
       edges: [],
     }
 
-    const { container, unmount } = render(<CanvasViewer canvas={canvas} />)
+    const { container, unmount } = render(<CanvasViewer core={CORE} canvas={canvas} />)
 
     // useViewerFontReady's effect kicks off (or joins) the shared load; wait
     // for the component to observe readiness and re-render.
@@ -137,7 +148,7 @@ describe('CanvasViewer fits the box it is given', () => {
   it('draws the whole canvas inside the pane, not off its edge', async () => {
     const { container } = render(
       <div style={{ width: '400px', height: '300px' }}>
-        <CanvasViewer canvas={farCanvas} measure={fakeMeasure} />
+        <CanvasViewer core={CORE} canvas={farCanvas} measure={fakeMeasure} />
       </div>,
     )
     const pane = container.firstElementChild as HTMLElement
@@ -162,5 +173,98 @@ describe('CanvasViewer fits the box it is given', () => {
       expect(box.top).toBeGreaterThanOrEqual(paneBox.top - 1)
       expect(box.bottom).toBeLessThanOrEqual(paneBox.bottom + 1)
     }
+  })
+
+  it('follows a resized pane by scaling, without laying the canvas out again', async () => {
+    const layout = CORE.layout
+    let laid = 0
+    const counted = {
+      ...CORE,
+      layout: {
+        layoutSpatialCanvas: (...args: Parameters<typeof layout.layoutSpatialCanvas>) => {
+          laid += 1
+          return layout.layoutSpatialCanvas(...args)
+        },
+      },
+    }
+    const { container } = render(
+      <div data-testid="pane" style={{ width: '400px', height: '300px' }}>
+        <CanvasViewer core={counted} canvas={farCanvas} measure={fakeMeasure} />
+      </div>,
+    )
+    const svgBox = () => container.querySelector('svg')?.getBoundingClientRect()
+    await expect.poll(() => svgBox()?.width ?? 0).toBeCloseTo(400, 0)
+    // The face's arrival is the one thing that may lay the canvas out again,
+    // so the count is taken once it has landed and its re-render settled. A
+    // face that timed out could land later still, so it has to have loaded.
+    expect(await ensureViewerFontLoaded()).toBe('loaded')
+    let settled = -1
+    await expect
+      .poll(() => {
+        const stable = laid === settled
+        settled = laid
+        return stable
+      })
+      .toBe(true)
+    const before = laid
+    expect(before).toBeGreaterThan(0)
+
+    const pane = container.querySelector('[data-testid="pane"]') as HTMLElement
+    pane.style.width = '600px'
+    pane.style.height = '200px'
+    await expect.poll(() => svgBox()?.width ?? 0).toBeCloseTo(600, 0)
+    expect(svgBox()?.height).toBeCloseTo(200, 0)
+    // The picture fits the new box, still whole, and nothing was laid out for it.
+    const paneBox = pane.getBoundingClientRect()
+    const rects = [...container.querySelectorAll('svg rect')]
+    expect(rects.length).toBe(2)
+    for (const rect of rects) {
+      const box = rect.getBoundingClientRect()
+      expect(box.width).toBeGreaterThan(0)
+      expect(box.height).toBeGreaterThan(0)
+      expect(box.left).toBeGreaterThanOrEqual(paneBox.left - 1)
+      expect(box.right).toBeLessThanOrEqual(paneBox.right + 1)
+      expect(box.top).toBeGreaterThanOrEqual(paneBox.top - 1)
+      expect(box.bottom).toBeLessThanOrEqual(paneBox.bottom + 1)
+    }
+    expect(laid).toBe(before)
+  })
+})
+
+describe('CanvasViewer in a page whose core did not load (real browser)', () => {
+  it('says why the board is not drawn, in words a reader can see', async () => {
+    // The core a page installs when its wasm failed to load (apps/web's
+    // `unavailableCore`): every layout and every notice is refused.
+    const refused: LayoutRefusal = { code: 'malformed', reason: 'core-unavailable' }
+    const unavailable: LayoutCore = {
+      routing: {
+        routeLayout() {
+          throw new Error('the Rust core did not load')
+        },
+      },
+      layout: { layoutSpatialCanvas: () => ({ refused }) },
+      markdown: { layoutMarkdown: () => ({ refused }) },
+      query: { layoutQuery: () => ({ refused }) },
+    }
+    // Scoped to this render: the file leaves earlier mounts in the document.
+    const { container } = render(
+      <div style={{ width: 400, height: 300 }}>
+        <CanvasViewer
+          core={unavailable}
+          canvas={goldenCanvas}
+          measure={fakeMeasure}
+          testId="no-core"
+        />
+      </div>,
+    )
+    const { title, detail } = refusalCopy(refused)
+    const figure = container.querySelector('[data-testid="no-core"]') as HTMLElement
+    const status = figure.querySelector('[role="status"]') as HTMLElement
+    await expect.element(status).toBeVisible()
+    expect(status.textContent).toBe(`${title}${detail}`)
+    const box = status.getBoundingClientRect()
+    expect(box.width).toBeGreaterThan(0)
+    expect(box.height).toBeGreaterThan(0)
+    expect(figure.querySelector('svg')).toBeNull()
   })
 })

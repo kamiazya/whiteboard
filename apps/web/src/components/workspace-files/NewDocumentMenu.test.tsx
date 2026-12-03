@@ -184,8 +184,72 @@ describe('NewDocumentMenu — the dialog survives a refusal', () => {
 
     expect(onCreate).not.toHaveBeenCalled()
     const alert = (await screen.findByRole('alert')).textContent ?? ''
-    expect(alert).toMatch(/segment/i)
+    expect(alert).toMatch(/letters a–z, digits and hyphens/i)
     expect(alert).not.toMatch(/[{[]/)
+  })
+})
+
+describe('NewDocumentDialog — the path follows the name', () => {
+  const pathForName = (name: string, kind: string) =>
+    `design/${name.toLowerCase().replace(/\s+/g, '-')}-${kind}`
+
+  function renderDialog(onSubmit = vi.fn()) {
+    render(
+      <NewDocumentDialog
+        open
+        defaultPath="design/untitled-2"
+        pathForName={pathForName}
+        onCancel={vi.fn()}
+        onSubmit={onSubmit}
+      />,
+    )
+    return onSubmit
+  }
+  const pathValue = () => (screen.getByLabelText(/^Path/) as HTMLInputElement).value
+
+  it('derives the path from the name as it is typed, and from the kind', async () => {
+    renderDialog()
+    fireEvent.change(await screen.findByLabelText(/^Name/), { target: { value: 'Q3 plan' } })
+    expect(pathValue()).toBe('design/q3-plan-spatial')
+    fireEvent.click(screen.getByRole('radio', { name: 'Markdown note' }))
+    expect(pathValue()).toBe('design/q3-plan-markdown')
+  })
+
+  it('goes back to the default path when the name is cleared', async () => {
+    renderDialog()
+    const name = await screen.findByLabelText(/^Name/)
+    fireEvent.change(name, { target: { value: 'Q3' } })
+    fireEvent.change(name, { target: { value: '' } })
+    expect(pathValue()).toBe('design/untitled-2')
+  })
+
+  it('stops following once the path is edited by hand', async () => {
+    const onSubmit = renderDialog()
+    const name = await screen.findByLabelText(/^Name/)
+    fireEvent.change(name, { target: { value: 'Q3' } })
+    fireEvent.change(screen.getByLabelText(/^Path/), { target: { value: 'plans/q3' } })
+    fireEvent.change(name, { target: { value: 'Q3 hiring' } })
+    expect(pathValue()).toBe('plans/q3')
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }))
+    expect(onSubmit).toHaveBeenCalledWith('spatial', { path: 'plans/q3', name: 'Q3 hiring' })
+  })
+
+  it('states the address rule under the path before anything is typed', async () => {
+    renderDialog()
+    const path = await screen.findByLabelText(/^Path/)
+    const hint = document.getElementById(
+      (path.getAttribute('aria-describedby') ?? '').split(' ').at(-1) ?? '',
+    )
+    expect(hint?.textContent).toMatch(/letters a–z, digits and hyphens; made from the name/i)
+  })
+
+  it('says what is wrong with a path while it is typed, not after Create', async () => {
+    const onSubmit = renderDialog()
+    fireEvent.change(await screen.findByLabelText(/^Path/), { target: { value: '文献/概要' } })
+    expect(screen.getByRole('status').textContent).toMatch(/letters a–z, digits and hyphens/i)
+    expect(onSubmit).not.toHaveBeenCalled()
+    fireEvent.change(screen.getByLabelText(/^Path/), { target: { value: 'notes/gaiyo' } })
+    expect(screen.getByRole('status').textContent).toBe('')
   })
 })
 
@@ -231,5 +295,39 @@ describe('NewDocumentDialog — an open form is not reset underneath the user', 
     )
 
     expect(((await screen.findByLabelText(/^Path/)) as HTMLInputElement).value).toBe('untitled-3')
+  })
+})
+
+describe('NewDocumentMenu — Import file…', () => {
+  it('offers no import when the host cannot take one', async () => {
+    render(<NewDocumentMenu onCreate={vi.fn()} />)
+    open()
+    await screen.findByTestId('new-document-spatial')
+    expect(screen.queryByTestId('new-document-import')).toBeNull()
+  })
+
+  it('opens a picker that accepts the importable extensions and hands over the chosen files', async () => {
+    const onImportFiles = vi.fn()
+    render(<NewDocumentMenu onCreate={vi.fn()} onImportFiles={onImportFiles} />)
+    open()
+    fireEvent.pointerUp(await screen.findByTestId('new-document-import'))
+
+    const input = document.querySelector<HTMLInputElement>('input[type="file"]')
+    expect(input?.accept).toBe('.md,.markdown,.canvas,.json')
+    expect(input?.multiple).toBe(true)
+
+    const file = new File(['# hi'], 'a.md', { type: 'text/markdown' })
+    fireEvent.change(input as HTMLInputElement, { target: { files: [file] } })
+    expect(onImportFiles).toHaveBeenCalledExactlyOnceWith([file])
+  })
+
+  it('is refused while a create is in flight', async () => {
+    const onImportFiles = vi.fn()
+    const click = vi.spyOn(HTMLInputElement.prototype, 'click')
+    render(<NewDocumentMenu onCreate={vi.fn()} onImportFiles={onImportFiles} disabled />)
+    open()
+    fireEvent.pointerUp(await screen.findByTestId('new-document-import'))
+    expect(click).not.toHaveBeenCalled()
+    click.mockRestore()
   })
 })

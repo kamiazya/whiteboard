@@ -10,10 +10,12 @@ import {
 import { EditorView, keymap, placeholder } from '@codemirror/view'
 import { minimalChange } from '@kamiazya/whiteboard-loro-adapter'
 import { GFM } from '@lezer/markdown'
-import { type RefObject, useEffect, useId, useRef } from 'react'
+import { type RefObject, useEffect, useId, useRef, useState } from 'react'
+import { mayAutofocus } from '../../lib/focus-claim.js'
+import { hasCoarsePointer } from '../../lib/platform.js'
 import { externalValue } from '../../lib/text-length-limit.js'
 import { type ActiveMarkdownEditor, clearActiveMarkdownEditor } from './active-markdown-editor.js'
-import { exitEmptyListItem } from './exit-empty-list-item.js'
+import { endListOnEmptyItem } from './exit-empty-list-item.js'
 import {
   activeMarkdownEditorFor,
   followCaret,
@@ -208,6 +210,8 @@ export interface SourcePaneProps {
   variant?: SourcePaneVariant
   /** Focus the editor as soon as it mounts (fresh-note flows). */
   autoFocus?: boolean
+  /** What a screen reader calls the editing surface. */
+  accessibleName?: string
   /** Shown while the document is empty. */
   placeholderText?: string
   /** Receives the imperative API while the view is mounted, null after. */
@@ -233,6 +237,11 @@ export interface SourcePaneProps {
    * the bar wraps instead.
    */
   onRequestLinkPicker?: () => boolean
+  /**
+   * Lets the keyboard-docked bar's Image slot open the editor's picker.
+   * Read at mount: absent, the bar offers no Image slot for this pane.
+   */
+  onRequestImage?: () => void
 }
 
 /**
@@ -247,11 +256,13 @@ export function SourcePane({
   className,
   variant = 'document',
   autoFocus = false,
+  accessibleName = 'Markdown document',
   placeholderText,
   apiRef,
   extensions,
   reconcileExternalValue = true,
   onRequestLinkPicker,
+  onRequestImage,
 }: SourcePaneProps) {
   const hostRef = useRef<HTMLDivElement | null>(null)
   const viewRef = useRef<EditorView | null>(null)
@@ -261,9 +272,15 @@ export function SourcePane({
   onChangeRef.current = onChange
   const onRequestLinkPickerRef = useRef(onRequestLinkPicker)
   onRequestLinkPickerRef.current = onRequestLinkPicker
+  const onRequestImageRef = useRef(onRequestImage)
+  onRequestImageRef.current = onRequestImage
   // Filled once the view exists; the focus/blur handlers below read it lazily.
   const activeRef = useRef<ActiveMarkdownEditor | null>(null)
   const leaveHintId = useId()
+  // The leave hint names keys, so a touch screen keeps it silent until a key
+  // press shows a keyboard is attached. The description link stays constant;
+  // only its words come and go.
+  const [keyboardInUse, setKeyboardInUse] = useState(() => !hasCoarsePointer())
 
   useEffect(() => {
     const host = hostRef.current
@@ -272,9 +289,9 @@ export function SourcePane({
     const state = EditorState.create({
       doc: value,
       extensions: [
-        // GFM, because the preview pane parses through codec's
-        // pipeline (`remark-parse` + `remark-gfm` + `remark-math`) and
-        // `markdown()`'s default base is plain CommonMark. Left unmatched,
+        // GFM, because the preview pane parses through the core's CommonMark,
+        // GFM and math parser and `markdown()`'s default base is plain
+        // CommonMark. Left unmatched,
         // the two panes disagree about what the document even IS: a
         // `~~strikethrough~~` or a table renders in the preview while
         // staying unrecognized, and therefore unstyled, in the source.
@@ -291,8 +308,8 @@ export function SourcePane({
         // an EMPTY list item must delete the marker, not march it down
         // another line. Everywhere else this reports unhandled and
         // continuation runs as usual.
-        Prec.highest(keymap.of([{ key: 'Enter', run: exitEmptyListItem }])),
-        ...markdownEditingBase(),
+        Prec.highest(keymap.of([{ key: 'Enter', run: endListOnEmptyItem }])),
+        ...markdownEditingBase({ announceTasks: variant === 'document' }),
         ...(placeholderText !== undefined ? [placeholder(placeholderText)] : []),
         // Host extensions last, after every built-in: a CRDT binding must
         // observe the final document the built-ins produce.
@@ -345,7 +362,12 @@ export function SourcePane({
         // Tab is indentation here, so a keyboard user who lands in the editor
         // has no way out unless they are told (WCAG 2.1.2). CodeMirror's own
         // Escape-then-Tab escape hatch is the answer; this names it.
-        EditorView.contentAttributes.of({ 'aria-describedby': leaveHintId }),
+        EditorView.contentAttributes.of({
+          'aria-describedby': leaveHintId,
+          // Without a name a textbox is announced by its content, which turns
+          // every re-focus into a read-out of the document.
+          'aria-label': accessibleName,
+        }),
         ...scrollClearance(variant),
       ],
     })
@@ -353,6 +375,9 @@ export function SourcePane({
     viewRef.current = view
     const active = activeMarkdownEditorFor(view, {
       openLinkPicker: () => onRequestLinkPickerRef.current?.() ?? false,
+      ...(onRequestImageRef.current === undefined
+        ? {}
+        : { pickImage: () => onRequestImageRef.current?.() }),
     })
     activeRef.current = active
     if (apiRef) {
@@ -424,11 +449,12 @@ export function SourcePane({
     //   <body>, permanently, since this focus() is one-shot);
     // - the title input the user clicked BEFORE this deferred effect ran —
     //   real; claiming from it steals keystrokes mid-typing.
-    // <body>/null also count as unclaimed.
+    // <body>/null also count as unclaimed — unless the reader has just placed
+    // focus in a field and a remount cleared it (lib/focus-claim.ts).
     const holder = document.activeElement
     const holderIsTransient =
       holder === null || holder === document.body || holder.closest('[role="menu"]') !== null
-    if (autoFocus && holderIsTransient) {
+    if (autoFocus && holderIsTransient && mayAutofocus()) {
       // The caret goes AFTER what the box was handed. CodeMirror's own
       // default is offset 0, which is right for an empty box (a fresh note,
       // a reply) and wrong for one opened on existing prose: pressing Edit
@@ -478,9 +504,10 @@ export function SourcePane({
         className={className}
         style={{ flex: 1, minWidth: 0, height: '100%', overflow: 'hidden' }}
         data-testid="markdown-source-pane"
+        onKeyDownCapture={keyboardInUse ? undefined : () => setKeyboardInUse(true)}
       />
       <span id={leaveHintId} className="sr-only">
-        Press Escape, then Tab, to leave the editor.
+        {keyboardInUse ? 'Press Escape, then Tab or Shift+Tab, to leave the editor.' : ''}
       </span>
     </>
   )

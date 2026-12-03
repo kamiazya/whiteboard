@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { utf16Max } from './utf16-max.js'
 
 // Canonical ULID: 26 chars of Crockford base32 (excludes I, L, O, U to avoid
 // visual confusion with 1, 1, 0, V). The first character is additionally
@@ -51,7 +52,8 @@ export const ID_MAX_CHARS = 256
 export const ID_LIMIT_PHRASE = `the ${ID_MAX_CHARS}-character limit for one id`
 
 /** A node's, edge's or line's id as a tool accepts it for an element it creates. */
-export const nodeIdInputSchema = nodeIdSchema.max(
+export const nodeIdInputSchema = utf16Max(
+  nodeIdSchema,
   ID_MAX_CHARS,
   `an id is longer than ${ID_LIMIT_PHRASE}`,
 )
@@ -76,28 +78,14 @@ export const CONTAINER_NAME_MAX_CHARS = 1024
 export const CONTAINER_NAME_LIMIT_PHRASE = `the ${CONTAINER_NAME_MAX_CHARS}-character limit for the name of one container; a thread or a proposal is named by its id`
 
 /**
- * Legacy workspace identifier shape, retained for the live ids the daemon
- * still holds in its `workspaces.id` column (`'default'` and nanoid-minted
- * strings). The browser keeper no longer needs it: its IndexedDB upgrade
- * re-keys the old hard-coded `'local'` onto a canonical ULID. This codifies the contract already
- * enforced at runtime by mcp-server's `validateWorkspaceId`, which imports
- * `WORKSPACE_ID_PATTERN` from here (`/^[a-zA-Z0-9_-]+$/`, non-empty): workspace ids are used directly as
- * path segments and cache/index keys, so `.`/`/`/whitespace/non-ASCII must
- * stay rejected to prevent path traversal and key collisions.
- *
- * ADR-0019 replaces this single string's three overloaded roles with three
- * separate schemas below (`workspaceCanonicalIdSchema` / `workspaceSegmentSchema`
- * / `workspaceDisplayNameSchema`), mirroring the document layer's id / path /
- * displayName split. This schema's shape is untouched by that decision —
- * it can tighten only once the daemon's live ids are re-keyed onto the
- * canonical-id shape, as the browser's already are.
+ * The character class a VERSION id or a FILE id is held to: both are minted
+ * as nanoids and used directly as path segments and cache keys, so `.`, `/`,
+ * whitespace and non-ASCII stay refused against traversal and key collisions.
+ * Not a workspace id's grammar — a workspace id is a ULID
+ * (`workspaceCanonicalIdSchema`). Shared so the daemon's validator and the
+ * promotion contract that carries a version id cannot disagree.
  */
-export const WORKSPACE_ID_PATTERN = /^[a-zA-Z0-9_-]+$/
-
-export const workspaceIdSchema = z
-  .string()
-  .min(1)
-  .regex(WORKSPACE_ID_PATTERN, 'workspace id must be a path-safe path ([a-zA-Z0-9_-]+)')
+export const PATH_SAFE_ID_PATTERN = /^[a-zA-Z0-9_-]+$/
 
 /**
  * One segment of a document path: ASCII letters and digits, hyphens only in
@@ -125,14 +113,10 @@ export const DOCUMENT_PATH_MAX_LENGTH = 1024
  * a leading, trailing or repeated one is rejected: it would name an empty
  * segment.
  */
-export const documentPathSchema = z
-  .string()
-  .min(1)
-  .max(DOCUMENT_PATH_MAX_LENGTH)
-  .refine(
-    (path) => path.split('/').every((segment) => DOCUMENT_PATH_SEGMENT_PATTERN.test(segment)),
-    'each segment must be non-empty and contain only ASCII letters, digits and interior hyphens',
-  )
+export const documentPathSchema = utf16Max(z.string().min(1), DOCUMENT_PATH_MAX_LENGTH).refine(
+  (path) => path.split('/').every((segment) => DOCUMENT_PATH_SEGMENT_PATTERN.test(segment)),
+  'each segment must be non-empty and contain only ASCII letters, digits and interior hyphens',
+)
 
 /**
  * A workspace's canonical identifier (ADR-0019): a bare ULID, the same
@@ -145,15 +129,21 @@ export const documentPathSchema = z
  * from `documentIdSchema` despite sharing a pattern) and tests, not string
  * shape. This is the only key references, versions, storage rows,
  * and sync ever use — never shown as chrome, never typed by a human.
+ *
+ * It is also the only workspace id there is. What a caller TYPES is an
+ * address (`workspaceAddressInputSchema`: this id, or a segment), and what
+ * anything ANSWERS or stores is this. An id in any other shape — `default`,
+ * a nanoid carrying `_` — is a row from before the re-key onto ULIDs and is
+ * refused where it is read, never resolved.
  */
 export const workspaceCanonicalIdSchema = z.string().regex(ULID_PATTERN, 'must be a canonical ULID')
 
 /**
  * The longest workspace display name a request may carry, and the longest
- * segment. They are one number because a segment is DERIVED from a name
- * (`deriveWorkspaceSegment` replaces each run of characters with one hyphen, so
- * never lengthens it): a name the schema admits then always yields a segment
- * the segment schema admits. 200 holds any title a person writes and keeps a
+ * segment. They are one number because a segment is DERIVED from a name, and
+ * `deriveWorkspaceSegment` cuts its candidate to this bound (a letter it
+ * spells as two, `ß` as `ss`, could otherwise lengthen a name): a name the
+ * schema admits then always yields a segment the segment schema admits. 200 holds any title a person writes and keeps a
  * workspace list a screen can show; a name past it was a paste, not a name.
  */
 export const WORKSPACE_DISPLAY_NAME_MAX_LENGTH = 200
@@ -177,9 +167,7 @@ export const WORKSPACE_SEGMENT_MAX_LENGTH = 200
  * `01ARZ...` — so rejecting only the uppercase form would leave the
  * lowercase spelling resolvable as a segment.
  */
-export const workspaceSegmentSchema = z
-  .string()
-  .max(WORKSPACE_SEGMENT_MAX_LENGTH)
+export const workspaceSegmentSchema = utf16Max(z.string(), WORKSPACE_SEGMENT_MAX_LENGTH)
   .regex(
     DOCUMENT_PATH_SEGMENT_PATTERN,
     'workspace segment must be ASCII letters, digits and interior hyphens',
@@ -196,14 +184,13 @@ export const workspaceSegmentSchema = z
  * (empty-after-trim means "unset", stored as no value at all, not the empty
  * string) — rather than inventing a stronger rule nothing enforces today.
  */
-export const workspaceDisplayNameSchema = z
-  .string()
-  .min(1)
-  .max(WORKSPACE_DISPLAY_NAME_MAX_LENGTH)
-  .refine(
-    (name) => name === name.trim(),
-    'workspace display name must not have leading/trailing whitespace',
-  )
+export const workspaceDisplayNameSchema = utf16Max(
+  z.string().min(1),
+  WORKSPACE_DISPLAY_NAME_MAX_LENGTH,
+).refine(
+  (name) => name === name.trim(),
+  'workspace display name must not have leading/trailing whitespace',
+)
 
 /**
  * The longest document display name a write may carry. A sibling of
@@ -220,10 +207,12 @@ export const DOCUMENT_NAME_MAX_LENGTH = 200
  * contract, and a name stored before the bound must still list, so readers do
  * not take this schema.
  */
-export const documentNameSchema = z
-  .string()
-  .max(DOCUMENT_NAME_MAX_LENGTH, `a display name is at most ${DOCUMENT_NAME_MAX_LENGTH} characters`)
+export const documentNameSchema = utf16Max(
+  z.string(),
+  DOCUMENT_NAME_MAX_LENGTH,
+  `a display name is at most ${DOCUMENT_NAME_MAX_LENGTH} characters`,
+)
 
 export type DocumentId = z.infer<typeof documentIdSchema>
 export type NodeId = z.infer<typeof nodeIdSchema>
-export type WorkspaceId = z.infer<typeof workspaceIdSchema>
+export type WorkspaceId = z.infer<typeof workspaceCanonicalIdSchema>

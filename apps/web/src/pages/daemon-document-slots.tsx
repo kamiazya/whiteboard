@@ -15,8 +15,11 @@ import type { ReactNode } from 'react'
 import { DocumentPageSkeleton } from '../components/DocumentPageSkeleton.js'
 import { LoadDegradedView } from '../components/document-editor/LoadDegradedView.js'
 import { Button } from '../components/ui/button.js'
+import { exportFilenameBaseFor } from '../components/workspace-top-bar/export-filename.js'
 import { linkifyDocumentMentions } from '../lib/daemon-api-client.js'
 import { documentLabel } from '../lib/document-label.js'
+import { documentHeading } from '../lib/document-title.js'
+import type { SaveState } from '../lib/save-indicator.js'
 import type { VersionsBackend } from '../lib/versions-backend.js'
 import type { DaemonPageState } from './daemon-page-state.js'
 import { DaemonTerminalScreen, membershipRefusedScreen } from './daemon-terminal-screens.js'
@@ -181,6 +184,8 @@ export function daemonDocumentLabels(
   documentKey: string
   scopeKey: string | null
   overlayTitle: string
+  /** The name the page's heading carries: the chosen name, else the title box's own placeholder. */
+  headingTitle: string
   exportFilenameBase: string
   registryKey: string | null
   workspaceId: string
@@ -192,6 +197,7 @@ export function daemonDocumentLabels(
       documentKey: 'no-canvas',
       scopeKey: null,
       overlayTitle: 'Untitled',
+      headingTitle: 'Untitled',
       exportFilenameBase: 'canvas',
       registryKey: null,
       workspaceId: '',
@@ -199,15 +205,14 @@ export function daemonDocumentLabels(
       commandCanvas: null,
     }
   }
-  const name = documentLabel(
-    { name: names.recorded === undefined ? names.listed : names.recorded, path: canvas.path },
-    'path',
-  )
+  const chosen = names.recorded === undefined ? names.listed : names.recorded
+  const name = documentLabel({ name: chosen, path: canvas.path }, 'path')
   return {
     documentKey: documentSyncKey(canvas.workspaceId, canvas.path),
     scopeKey: `${canvas.workspaceId}:${canvas.path}`,
     overlayTitle: name,
-    exportFilenameBase: name,
+    headingTitle: documentHeading(chosen, canvas.path),
+    exportFilenameBase: exportFilenameBaseFor(chosen, canvas.path),
     // Identity key = workspaceId+path, matching this page's own canvas.
     registryKey: documentSyncKey(canvas.workspaceId, canvas.path),
     workspaceId: canvas.workspaceId,
@@ -233,18 +238,21 @@ export function daemonDocumentLabels(
 export function daemonVersionsSlot({
   canvas,
   labels,
+  currentDocumentId,
   backend,
   onVersionCreated,
 }: {
   canvas: { workspaceId: string; path: string } | null
   labels: ReturnType<typeof daemonDocumentLabels>
+  /** The listing's id for the open path; the column stays hidden while it is undefined. */
+  currentDocumentId: string | undefined
   backend: VersionsBackend
   onVersionCreated: () => void
 }): DocumentPageModel['versions'] {
   return versionsSlot({
     backend: canvas === null ? null : backend,
     workspaceId: labels.workspaceId,
-    path: labels.path,
+    documentId: currentDocumentId,
     announceRefresh: onVersionCreated,
   })
 }
@@ -281,13 +289,17 @@ export function daemonMarkdownSlot({
  */
 export function daemonTopBarSlot(
   canvas: { workspaceId: string; path: string } | null,
+  documentId: string | undefined,
   onNavigateBack: (() => void) | undefined,
+  saveState?: SaveState,
 ): DocumentPageModel['topBar'] {
   if (canvas === null) return null
   return {
     workspaceId: canvas.workspaceId,
     path: canvas.path,
+    documentId,
     ...(onNavigateBack === undefined ? {} : { onNavigateBack }),
+    ...(saveState === undefined ? {} : { saveState }),
   }
 }
 

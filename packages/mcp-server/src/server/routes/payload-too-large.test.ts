@@ -8,9 +8,14 @@
  * building the body by hand, fails by name. The suites beside each route pin
  * only the code.
  */
+
+import { testLayoutCore } from '@kamiazya/whiteboard-canvas-render/test-utils/node-core'
 import type { ServerDeps } from '@kamiazya/whiteboard-server-core'
+import { Hono } from 'hono'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  createTestDocument,
+  documentIdAt,
   resolveTestServerDeps,
   testDocumentRouterOptions,
   testFilesRouterOptions,
@@ -20,10 +25,15 @@ import {
 
 const tmp = withTempDataDir('whiteboard-payload-too-large-')
 
+const WORKSPACE = '01CEHRD78WBHCGPXDTJQF2GNQD'
+
 let serverDeps: ServerDeps
+let canvasId: string
 beforeEach(async () => {
   serverDeps = await resolveTestServerDeps(tmp.dir)
-  await serverDeps.documentIndex.createWorkspace({ workspaceId: 's1' })
+  await serverDeps.documentIndex.createWorkspace({ workspaceId: WORKSPACE })
+  await createTestDocument(serverDeps, { workspaceId: WORKSPACE, path: 'canvas-a' })
+  canvasId = await documentIdAt(serverDeps, WORKSPACE, 'canvas-a')
 })
 
 vi.mock('../config.js', () => ({
@@ -38,15 +48,27 @@ vi.mock('../config.js', () => ({
 const { createDocumentRouter } = await import('./document.js')
 const { createExportRouter } = await import('./export.js')
 const { createFilesRouter } = await import('./files.js')
+const { resolveDocumentAddress } = await import('./document/path-route.js')
 
 const MIB = 1024 * 1024
+
+// The daemon resolves the document id once ahead of its routers.
+function addressed(router: Hono): Hono {
+  const app = new Hono()
+  app.use(
+    '/api/workspaces/:workspaceId/documents/:documentId/*',
+    resolveDocumentAddress(serverDeps),
+  )
+  app.route('/', router)
+  return app
+}
 
 type Build = () => { request: (path: string, init: RequestInit) => Response | Promise<Response> }
 
 const CASES: readonly {
   readonly route: string
   readonly method: string
-  readonly path: string
+  readonly path: () => string
   readonly build: Build
   readonly limit: number
   readonly noun: string
@@ -54,43 +76,38 @@ const CASES: readonly {
   {
     route: 'file upload',
     method: 'PUT',
-    path: '/api/w/s1/document/canvas-a/file/img1',
-    build: () => createFilesRouter(testFilesRouterOptions(testStoreScope(tmp.dir))),
+    path: () => `/api/workspaces/${WORKSPACE}/documents/${canvasId}/files/img1`,
+    build: () => addressed(createFilesRouter(testFilesRouterOptions(testStoreScope(tmp.dir)))),
     limit: 16 * MIB,
     noun: 'Upload',
   },
   {
     route: 'PNG export',
     method: 'POST',
-    path: '/api/w/s1/document/canvas-a/export',
+    path: () => `/api/workspaces/${WORKSPACE}/documents/${canvasId}/export`,
     build: () =>
-      createExportRouter({
-        liveDocuments: { exists: async () => true },
-        scope: testStoreScope(tmp.dir),
-      }),
+      addressed(
+        createExportRouter({
+          layoutCore: async () => testLayoutCore(),
+          liveDocuments: { exists: async () => true },
+          scope: testStoreScope(tmp.dir),
+        }),
+      ),
     limit: MIB,
     noun: 'Request body',
   },
   {
     route: 'SVG export',
     method: 'POST',
-    path: '/api/w/s1/document/canvas-a/export-svg',
+    path: () => `/api/workspaces/${WORKSPACE}/documents/${canvasId}/export-svg`,
     build: () => createDocumentRouter(testDocumentRouterOptions({ serverDeps })),
     limit: MIB,
     noun: 'Request body',
   },
   {
-    route: 'live document update',
-    method: 'POST',
-    path: '/api/w/s1/document/canvas-a/update',
-    build: () => createDocumentRouter(testDocumentRouterOptions({ serverDeps })),
-    limit: 16 * MIB,
-    noun: 'Update',
-  },
-  {
     route: 'workspace document update',
     method: 'POST',
-    path: '/api/w/s1/workspace-document/update',
+    path: () => '/api/w/01CEHRD78WBHCGPXDTJQF2GNQD/workspace-document/update',
     build: () => createDocumentRouter(testDocumentRouterOptions({ serverDeps })),
     limit: 16 * MIB,
     noun: 'Update',
@@ -98,7 +115,7 @@ const CASES: readonly {
   {
     route: 'workspace promotion',
     method: 'POST',
-    path: '/api/w/s1/workspace-document/promote',
+    path: () => '/api/w/01CEHRD78WBHCGPXDTJQF2GNQD/workspace-document/promote',
     build: () => createDocumentRouter(testDocumentRouterOptions({ serverDeps })),
     limit: 24 * MIB,
     noun: 'Promotion',
@@ -108,7 +125,7 @@ const CASES: readonly {
 describe('an oversized request body', () => {
   for (const { route, method, path, build, limit, noun } of CASES) {
     it(`is 413 payload_too_large on the ${route} route`, async () => {
-      const res = await build().request(path, {
+      const res = await build().request(path(), {
         method,
         headers: { 'Content-Type': 'application/octet-stream' },
         body: new Uint8Array(limit + 1),
@@ -128,7 +145,7 @@ describe('a content route given more than a field-sized body', () => {
   // — and a route that forgot to would refuse every real promotion at a megabyte.
   it('reads a 2 MiB promotion body instead of refusing it as too large', async () => {
     const res = await createDocumentRouter(testDocumentRouterOptions({ serverDeps })).request(
-      '/api/w/s1/workspace-document/promote',
+      '/api/w/01CEHRD78WBHCGPXDTJQF2GNQD/workspace-document/promote',
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

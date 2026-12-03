@@ -6,18 +6,19 @@ import {
   type DocumentBacklinksResponse,
   type DocumentOkfV1Response,
   type DocumentSearchResponse,
+  type DuplicateDocumentRequest,
   type DuplicateDocumentResponse,
   deleteDocumentResponseSchema,
-  documentApiUrl,
   documentBacklinksApiUrl,
   documentBacklinksResponseSchema,
-  documentDuplicateApiUrl,
-  documentNameApiUrl,
+  documentByIdApiUrl,
+  documentDuplicateByIdApiUrl,
+  documentNameByIdApiUrl,
   documentOkfApiUrl,
   documentOkfV1ResponseSchema,
-  documentPathApiUrl,
-  documentPinApiUrl,
-  documentRecordApiUrl,
+  documentPathByIdApiUrl,
+  documentPinByIdApiUrl,
+  documentRecordByIdApiUrl,
   documentSearchResponseSchema,
   documentsV1ApiUrl,
   documentTagsApiUrl,
@@ -47,9 +48,14 @@ import {
   type RestoreTrashResponse,
   renameDocumentPathResponseSchema,
   restoreTrashResponseSchema,
+  type SetFolderNameRequest,
+  type SetTagLibraryV1Request,
   searchApiUrl,
+  setFolderNameResponseSchema,
   type setNameRequestSchema,
   type setPinnedRequestSchema,
+  setTagLibraryResponseSchema,
+  tagLibraryApiUrl,
   trashApiUrl,
   trashEntryApiUrl,
   trashRestoreApiUrl,
@@ -59,6 +65,7 @@ import {
   workspaceApiUrl,
   workspaceDocumentsApiUrl,
   workspaceDocumentTagsResponseSchema,
+  workspaceFolderNameApiUrl,
   workspaceNamesApiUrl,
   workspaceNamesSchema,
   workspaceSummarySchema,
@@ -202,6 +209,8 @@ export function createDocument(
   path: string,
   kind: DocumentKind,
   name?: string,
+  /** A markdown document's OKF text, written by the same create. Ignored for a canvas, whose content the route does not take. */
+  markdown?: string,
 ): Promise<z.infer<typeof createDocumentV1ResponseSchema>> {
   return fetchAndParse(
     fetchFn,
@@ -216,6 +225,7 @@ export function createDocument(
         path,
         kind,
         ...(name === undefined ? {} : { name }),
+        ...(kind === 'markdown' && markdown !== undefined ? { markdown } : {}),
       } satisfies CreateDocumentV1Request),
     },
   )
@@ -224,9 +234,9 @@ export function createDocument(
 /**
  * Move a document, and everything under it, to a new path.
  *
- * The path being MOVED addresses the request and the destination travels in
- * the body: putting the new one in the URL would address a document that
- * does not exist yet. The store plans the whole subtree, so a 409 names the
+ * The document's id addresses the request and the destination travels in
+ * the body: a path in the URL would name where the document stands now, which
+ * a concurrent move can change under the request. The store plans the whole subtree, so a 409 names the
  * PRODUCED path that collided — often not the one the caller asked for,
  * which is why callers must show the server's message rather than rebuild
  * one around `newPath`.
@@ -235,12 +245,12 @@ export function renameDocumentPath(
   fetchFn: typeof globalThis.fetch,
   daemonBaseUrl: string,
   workspaceId: string,
-  path: string,
+  documentId: string,
   newPath: string,
 ): Promise<RenameDocumentPathResponse> {
   return fetchAndParse(
     fetchFn,
-    `${daemonBaseUrl}${documentPathApiUrl(workspaceId, path)}`,
+    `${daemonBaseUrl}${documentPathByIdApiUrl(workspaceId, documentId)}`,
     renameDocumentPathResponseSchema,
     {
       method: 'PUT',
@@ -254,26 +264,26 @@ export function deleteDocument(
   fetchFn: typeof globalThis.fetch,
   daemonBaseUrl: string,
   workspaceId: string,
-  path: string,
+  documentId: string,
 ): Promise<DeleteDocumentResponse> {
   return fetchAndParse(
     fetchFn,
-    `${daemonBaseUrl}${documentRecordApiUrl(workspaceId, path)}`,
+    `${daemonBaseUrl}${documentRecordByIdApiUrl(workspaceId, documentId)}`,
     deleteDocumentResponseSchema,
     { method: 'DELETE' },
   )
 }
 
-// GET /api/w/:workspaceId/document/:path/snapshot returns raw Loro bytes
+// GET /api/workspaces/:workspaceId/documents/:documentId/snapshot returns raw Loro bytes
 // (application/octet-stream), not JSON — kept separate from fetchAndParse,
 // which reads its body as JSON.
 export async function getDocumentSnapshot(
   fetchFn: typeof globalThis.fetch,
   daemonBaseUrl: string,
   workspaceId: string,
-  path: string,
+  documentId: string,
 ): Promise<Uint8Array> {
-  const url = `${daemonBaseUrl}${documentApiUrl(workspaceId, path, 'snapshot')}`
+  const url = `${daemonBaseUrl}${documentByIdApiUrl(workspaceId, documentId, 'snapshot')}`
   const res = await reach(fetchFn(url))
   if (!res.ok) {
     throw new Error((await parseProblemDetails(res)).message)
@@ -284,20 +294,35 @@ export async function getDocumentSnapshot(
 /**
  * Copy a document beside itself, in ONE request: the daemon derives the
  * copy's path and name and writes them with the content as one change, so
- * there is no half-made copy for this side to clean up.
+ * there is no half-made copy for this side to clean up. `request` asks for a
+ * copy without the annotation layer; absent, the copy is whole.
  */
-export function duplicateDocument(
+export async function duplicateDocument(
   fetchFn: typeof globalThis.fetch,
   daemonBaseUrl: string,
   workspaceId: string,
-  path: string,
+  documentId: string,
+  request: DuplicateDocumentRequest = {},
 ): Promise<DuplicateDocumentResponse> {
-  return fetchAndParse(
+  const answered = await fetchAndParse(
     fetchFn,
-    `${daemonBaseUrl}${documentDuplicateApiUrl(workspaceId, path)}`,
+    `${daemonBaseUrl}${documentDuplicateByIdApiUrl(workspaceId, documentId)}`,
     duplicateDocumentResponseSchema,
-    { method: 'POST' },
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(request),
+    },
   )
+  // A daemon that predates the option ignores the body and copies the
+  // comments too. The copy it made is the person's to keep or delete — this
+  // side removes nothing — but it must not be reported as comment-free.
+  if (request.withoutAnnotations === true && answered.withoutAnnotations !== true) {
+    throw new Error(
+      'This daemon is too old to duplicate without comments — update it. The copy it made keeps its comments.',
+    )
+  }
+  return answered
 }
 
 export function getWorkspaceNames(
@@ -356,12 +381,12 @@ export function setDocumentPinned(
   fetchFn: typeof globalThis.fetch,
   daemonBaseUrl: string,
   workspaceId: string,
-  path: string,
+  documentId: string,
   pinned: boolean,
 ): Promise<WorkspaceNames> {
   return fetchAndParse(
     fetchFn,
-    `${daemonBaseUrl}${documentPinApiUrl(workspaceId, path)}`,
+    `${daemonBaseUrl}${documentPinByIdApiUrl(workspaceId, documentId)}`,
     workspaceNamesSchema,
     {
       method: 'PUT',
@@ -375,17 +400,42 @@ export function setDocumentDisplayName(
   fetchFn: typeof globalThis.fetch,
   daemonBaseUrl: string,
   workspaceId: string,
-  path: string,
+  documentId: string,
   name: string,
 ): Promise<WorkspaceNames> {
   return fetchAndParse(
     fetchFn,
-    `${daemonBaseUrl}${documentNameApiUrl(workspaceId, path)}`,
+    `${daemonBaseUrl}${documentNameByIdApiUrl(workspaceId, documentId)}`,
     workspaceNamesSchema,
     {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name } satisfies z.infer<typeof setNameRequestSchema>),
+    },
+  )
+}
+
+/**
+ * Name the folder at `path`, or clear it with `undefined`. The address stays:
+ * a folder's path is fixed when it is made. 409 `display_name_taken` when a
+ * sibling folder already shows the name, 404 where no folder stands.
+ */
+export async function setFolderName(
+  fetchFn: typeof globalThis.fetch,
+  daemonBaseUrl: string,
+  workspaceId: string,
+  path: string,
+  name: string | undefined,
+): Promise<void> {
+  const body: SetFolderNameRequest = name === undefined ? { path } : { path, name }
+  await fetchAndParse(
+    fetchFn,
+    `${daemonBaseUrl}${workspaceFolderNameApiUrl(workspaceId)}`,
+    setFolderNameResponseSchema,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
     },
   )
 }
@@ -431,6 +481,28 @@ export function getWorkspaceDocumentTags(
     fetchImpl,
     `${daemonBaseUrl}${documentTagsApiUrl(workspaceId)}`,
     workspaceDocumentTagsResponseSchema,
+  )
+}
+
+/**
+ * Replace the workspace's declared tag vocabulary (the document at `tags`,
+ * created by the daemon when the workspace has none).
+ */
+export function setWorkspaceTagLibrary(
+  fetchImpl: typeof fetch,
+  daemonBaseUrl: string,
+  workspaceId: string,
+  library: SetTagLibraryV1Request['library'],
+) {
+  return fetchAndParse(
+    fetchImpl,
+    `${daemonBaseUrl}${tagLibraryApiUrl(workspaceId)}`,
+    setTagLibraryResponseSchema,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ library } satisfies SetTagLibraryV1Request),
+    },
   )
 }
 

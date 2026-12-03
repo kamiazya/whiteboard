@@ -1,19 +1,26 @@
 import type {
+  CorePictureAsk,
+  LayoutCore,
+  LayoutRefusal,
   MeasureText,
+  PicturedScene,
   ReferenceSeams,
   Scene,
+  SceneDigest,
   SpatialLayoutDegradation,
   SpatialRenderStyle,
 } from '@kamiazya/whiteboard-canvas-render'
 import {
   type BoundingBox,
   createSpatialTheme,
-  layoutSpatialCanvas,
+  layoutSceneDigest,
+  layoutSpatialCanvasPicture,
   sceneDocumentBounds,
 } from '@kamiazya/whiteboard-canvas-render'
 import type { CommentThread, SpatialCanvas } from '@kamiazya/whiteboard-model'
 import type { TagLibrary } from '@kamiazya/whiteboard-plugin-visual'
 import { getLogger } from '../log.js'
+import { logRefusal } from './refusal-note.js'
 
 // MCP render/digest are deliberately pinned to light (package-canvas-render.md
 // decision #8): a user's ambient UI theme must never change what wb_scene_render
@@ -54,6 +61,11 @@ export interface ComposeCanvasSceneOptions {
   /** The document's conversations, for passage highlights inside text nodes. */
   readonly threads?: readonly CommentThread[]
   /**
+   * Whether the annotation layer is drawn (canvas-render's `commentLayer`).
+   * Absent draws it, as the digest and the editor-shaped callers expect.
+   */
+  readonly commentLayer?: boolean
+  /**
    * Which look to draw (ADR-0030 decision 6). Absent is `'clean'` — the
    * layout's own default, kept explicit here because this composer serves
    * the digest too, and a digest must never move because a theme did.
@@ -73,11 +85,20 @@ export interface ComposeCanvasSceneOptions {
    * document, the library, did.
    */
   readonly tagLibrary?: TagLibrary
+  /** The Rust core (`ServerDeps.layoutCore`, resolved by the caller), which lays the canvas out. */
+  readonly core: LayoutCore
+  /**
+   * Told when the core refused the layout and the scene is the refusal
+   * (canvas-render's `onRefused`); the refusal is logged either way.
+   */
+  readonly onRefused?: (refusal: LayoutRefusal) => void
 }
 
 /**
- * Composes a full-canvas scene from a `SpatialCanvas`. Delegates to
- * canvas-render's `layoutSpatialCanvas` — the single SpatialCanvas -> Scene
+ * Composes a full-canvas scene from a `SpatialCanvas` with its SVG, drawn by
+ * the core in the envelope `svg` names in the same call, so a server picture
+ * never serializes the scene here. Delegates to canvas-render's
+ * `layoutSpatialCanvasPicture`, over `layoutSpatialCanvas` — the single SpatialCanvas -> Scene
  * builder shared by every consumer (package-canvas-render.md decision #7).
  *
  * With no `references`, no file seam is passed at all, which keeps the scene
@@ -91,29 +112,56 @@ export interface ComposeCanvasSceneOptions {
  * rather than a dependency read in here. Resolution is the caller's, also
  * because it is asynchronous while the seams are synchronous by contract.
  */
-export function composeCanvasScene(
+export function composeCanvasPicture(
   canvas: SpatialCanvas,
   measure: MeasureText,
-  options?: ComposeCanvasSceneOptions,
-): Scene {
-  const references = options?.references
-  return layoutSpatialCanvas(canvas, {
+  options: ComposeCanvasSceneOptions,
+  svg: CorePictureAsk,
+): PicturedScene {
+  return layoutSpatialCanvasPicture(canvas, layoutOptionsOf(measure, options), svg)
+}
+
+/**
+ * The spatial digest of the scene `composeCanvasPicture` would compose, read by
+ * the core where it lays the canvas out, so the scene is never built on this
+ * side. The same options, so a digest never describes a different layout than
+ * the picture beside it.
+ */
+export function composeCanvasDigest(
+  canvas: SpatialCanvas,
+  measure: MeasureText,
+  options: ComposeCanvasSceneOptions,
+): SceneDigest {
+  return layoutSceneDigest(canvas, layoutOptionsOf(measure, options))
+}
+
+function layoutOptionsOf(measure: MeasureText, options: ComposeCanvasSceneOptions) {
+  const references = options.references
+  return {
     measure,
     appearance: MCP_SCENE_APPEARANCE,
     onDegrade,
-    ...(options?.style === undefined ? {} : { style: options.style }),
-    ...(options?.fontAvailable === undefined ? {} : { fontAvailable: options.fontAvailable }),
-    ...(options?.threads === undefined ? {} : { threads: options.threads }),
-    ...(options?.tagLibrary === undefined ? {} : { tagLibrary: options.tagLibrary }),
+    onRefused: (refusal: LayoutRefusal) => {
+      logRefusal(refusal)
+      options.onRefused?.(refusal)
+    },
+    ...(options.style === undefined ? {} : { style: options.style }),
+    ...(options.fontAvailable === undefined ? {} : { fontAvailable: options.fontAvailable }),
+    ...(options.threads === undefined ? {} : { threads: options.threads }),
+    ...(options.commentLayer === undefined ? {} : { commentLayer: options.commentLayer }),
+    ...(options.tagLibrary === undefined ? {} : { tagLibrary: options.tagLibrary }),
+    core: options.core,
     // A render has no on-screen size to gate a miniature by, so every
     // resolved canvas reference expands — export's policy, in the editor's
     // words: a node's intrinsic size, not its zoom.
     ...(references === undefined ? {} : { references, expandFileNode: () => true }),
-  })
+  }
 }
 
 /**
- * The box `wb_scene_render`'s SVG is drawn in: the scene's own bounds, so
+ * The box `wb_scene_render`'s SVG is drawn in, and the size it reports: the
+ * core draws the SVG in the same box (`viewBox: 'document'`), and this answers
+ * its width and height. The scene's own bounds, so
  * the viewBox starts where the drawing starts. A container's label sits
  * ABOVE its frame, and an SVG anchored at 0,0 cropped every label of a layer
  * drawn at y=0 — the lane's architecture diagram came back without its

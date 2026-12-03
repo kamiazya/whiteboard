@@ -8,12 +8,17 @@ import {
   trashRestoreRefusal,
 } from '@kamiazya/whiteboard-daemon-client/api-contracts/document'
 import {
+  reconcileSpatialCanvas,
   writeCoreFacets,
   writeFacets,
   writeMarkdownBody,
   writeSpatialCanvas,
 } from '@kamiazya/whiteboard-loro-adapter'
-import type { DocumentKind, SpatialCanvas } from '@kamiazya/whiteboard-model'
+import {
+  type DocumentKind,
+  generateDocumentId,
+  type SpatialCanvas,
+} from '@kamiazya/whiteboard-model'
 import { textNode } from '@kamiazya/whiteboard-model/test-utils'
 import { STENCIL_LIBRARY_PATH, TAG_LIBRARY_PATH } from '@kamiazya/whiteboard-plugin-visual'
 import type { DocumentEntry, ListDocumentsInput } from '@kamiazya/whiteboard-ports'
@@ -23,39 +28,57 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { clearWhiteboardDb } from '../test-utils/browser-document.js'
 import { describeWorkspaceFilesSourceConformance } from '../test-utils/files-source.conformance.js'
 import { claimIsolatedWhiteboardDb } from '../test-utils/isolated-whiteboard-db.js'
-import { expectLoggedFailure } from '../test-utils/logged-failures.js'
+import { loadDocumentContent } from '../test-utils/load-document-content.js'
 import { seedLegacyRow } from '../test-utils/seed-legacy-row.js'
-import { seedSyncDocument } from '../test-utils/seed-sync-document.js'
-import { seedWorkspaceDocumentContent } from '../test-utils/seed-workspace-content.js'
+import { seedRetiredFileRecord } from '../test-utils/seed-retired-sync-row.js'
+import {
+  seedTreeContent,
+  seedTreeDocument,
+  seedWorkspaceDocumentContent,
+} from '../test-utils/seed-workspace-content.js'
+import { BrowserDocumentIndex } from './browser-document-index.js'
 import { ensureBrowserWorkspace } from './browser-document-summary.js'
 import { createBrowserFilesSource } from './browser-files-source.js'
+import { BrowserStorageRefusedError } from './browser-storage-refusal.js'
 import {
   getBrowserWorkspaceId,
   resetBrowserWorkspaceIdForTests,
   resolveBrowserWorkspaceId,
 } from './browser-workspace-id.js'
+import { decodeSpatialSnapshot } from './decode-spatial-snapshot.js'
 import { DocumentFileStore } from './document-file-store.js'
-import { FoldingBrowserIndex } from './folding-browser-index.js'
 import { IdbDocumentIndex } from './idb-document-index.js'
-import { LoroStore } from './loro-store.js'
-import { loadDocumentContent } from './workspace-content.js'
 
 claimIsolatedWhiteboardDb('browser-files-source')
+
+// The document ids each content read asked for, to prove a stamp that stands
+// still costs no read. Hoisted because `vi.mock` is.
+const reads = vi.hoisted(() => [] as string[])
+vi.mock('./workspace-content.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./workspace-content.js')>()
+  return {
+    ...actual,
+    withHeldDocument: (...args: Parameters<typeof actual.withHeldDocument>) => {
+      reads.push(args[1])
+      return actual.withHeldDocument(...args)
+    },
+  }
+})
 
 describe('createBrowserFilesSource', () => {
   beforeEach(clearWhiteboardDb)
 
   it('lists a fresh database as empty, not as missing', async () => {
     // Written as the missing-workspace case first, and the test refuted its
-    // own premise: the v8+ IndexedDB upgrade seeds the browser workspace row
-    // unconditionally, so a fresh database HAS the workspace before anything
+    // own premise: a fresh IndexedDB's baseline seeds the browser workspace
+    // row unconditionally, so a fresh database HAS the workspace before anything
     // else touches it. The `WorkspaceMissingError` mapping in the source
     // stays — it guards a state a hand-edited store can still reach — but the
     // reachable first-run behaviour is an empty list.
     //
     // Nothing seeds a workspace here on purpose — that is the point being
     // tested — so `getBrowserWorkspaceId()` has to read the id the fresh
-    // database's own v14 upgrade actually minted, not the arbitrary id
+    // database's own baseline actually minted, not the arbitrary id
     // `claimIsolatedWhiteboardDb` claimed for tests that create their
     // workspace explicitly under it.
     resetBrowserWorkspaceIdForTests()
@@ -63,31 +86,22 @@ describe('createBrowserFilesSource', () => {
     await expect(createBrowserFilesSource().listDocuments()).resolves.toEqual([])
   })
 
-  it('lists a legacy row-plane document — the startup fold absorbs it into the tree', async () => {
-    // A pre-collapse browser's world: an index row plus a content record,
-    // nothing in the workspace tree. The default source folds on first read,
-    // so the legacy document lists with its name and kind intact.
-    const entry = await seedLegacyRow({
-      workspaceId: getBrowserWorkspaceId(),
-      path: 'a',
-      kind: 'spatial',
-      name: 'A',
-    })
-    await new LoroStore().save(entry.documentId, new Loro().export({ mode: 'snapshot' }))
-
-    const entries = await createBrowserFilesSource().listDocuments()
-    expect(entries.map((e) => ({ path: e.path, name: e.name, kind: e.kind }))).toEqual([
-      { path: 'a', name: 'A', kind: 'spatial' },
-    ])
+  it('refuses a workspace whose documents predate the tree, rather than listing it as empty', async () => {
+    // A pre-tree browser's world: an index row, nothing in the workspace tree.
+    // Listing the tree alone would answer [] over a workspace full of documents.
+    await seedLegacyRow({ workspaceId: getBrowserWorkspaceId(), path: 'a', kind: 'spatial' })
+    await expect(createBrowserFilesSource().listDocuments()).rejects.toBeInstanceOf(
+      BrowserStorageRefusedError,
+    )
   })
 
   it('defaults to the production index: a document only the workspace tree knows is listed', async () => {
-    // Production injects FoldingBrowserIndex (App.tsx), whose creates land
+    // Production injects BrowserDocumentIndex (App.tsx), whose creates land
     // in the workspace tree and write no legacy row. A default of
     // IdbDocumentIndex would silently list a DIFFERENT store than the app
     // writes to — exactly the split the injectable parameter exists to
     // close, reopened by the default.
-    const production = new FoldingBrowserIndex()
+    const production = new BrowserDocumentIndex()
     await production.createWorkspace({ workspaceId: getBrowserWorkspaceId() }).catch(() => {})
     await production.createDocument({
       workspaceId: getBrowserWorkspaceId(),
@@ -113,9 +127,8 @@ describe('createBrowserFilesSource', () => {
     const documentId = entries[0]?.documentId ?? ''
     expect(entries[0]?.updatedAt).toBeDefined()
     expect(await loadDocumentContent(documentId)).not.toBeNull()
-    // And nothing in the retired per-document store, where a second copy
-    // would outlive the document's delete and answer reads for it.
-    expect((await new LoroStore().load(documentId)).kind).toBe('not-found')
+    // And no per-document record, which this build refuses rather than reads.
+    expect(await new IdbDocumentIndex().holdsPreTreeContentRecords()).toBe(false)
   })
 
   it('renames through the index, so the subtree moves with it', async () => {
@@ -151,14 +164,14 @@ describe('createBrowserFilesSource', () => {
 
   it('reads a markdown document body back', async () => {
     const source = createBrowserFilesSource()
-    const entry = await seedLegacyRow({
+    const entry = await seedTreeDocument({
       workspaceId: getBrowserWorkspaceId(),
       path: 'n',
       kind: 'markdown',
     })
     const doc = new Loro()
     doc.getText('body').insert(0, '# Hello from browser')
-    await new LoroStore().save(entry.documentId, doc.export({ mode: 'snapshot' }))
+    await seedTreeContent(entry.documentId, doc.export({ mode: 'snapshot' }))
 
     const markdown = await source.loadMarkdown({ ...entry, kind: 'markdown' })
     expect(markdown.body).toContain('Hello from browser')
@@ -170,7 +183,7 @@ describe('createBrowserFilesSource', () => {
   // test rather than a failing one (coverage-ledger.md).
   it('reads a markdown document’s facets back with its body', async () => {
     const source = createBrowserFilesSource()
-    const entry = await seedLegacyRow({
+    const entry = await seedTreeDocument({
       workspaceId: getBrowserWorkspaceId(),
       path: 'marked',
       kind: 'markdown',
@@ -178,38 +191,11 @@ describe('createBrowserFilesSource', () => {
     const doc = new Loro()
     doc.getText('body').insert(0, '# Marked')
     writeFacets(doc, { 'visual.symbol/v0': { kind: 'emoji', char: '📌' } })
-    await new LoroStore().save(entry.documentId, doc.export({ mode: 'snapshot' }))
+    await seedTreeContent(entry.documentId, doc.export({ mode: 'snapshot' }))
 
     const markdown = await source.loadMarkdown({ ...entry, kind: 'markdown' })
     expect(markdown.body).toContain('Marked')
     expect(markdown.facets).toEqual({ 'visual.symbol/v0': { kind: 'emoji', char: '📌' } })
-  })
-
-  it('answers the CURRENT spatial bytes, deltas folded in', async () => {
-    const source = createBrowserFilesSource()
-    const entry = await seedLegacyRow({
-      workspaceId: getBrowserWorkspaceId(),
-      path: 's',
-      kind: 'spatial',
-    })
-    const doc = new Loro()
-    doc.getList('elements').push({ id: 'a' })
-    doc.commit()
-    const snapshot = doc.export({ mode: 'snapshot' })
-    const before = doc.version()
-    doc.getList('elements').push({ id: 'b' })
-    doc.commit()
-    await seedSyncDocument(entry.documentId, {
-      snapshot,
-      deltas: [doc.export({ mode: 'update', from: before })],
-    })
-
-    const bytes = await source.loadSpatialSnapshot({ ...entry, kind: 'spatial' })
-    const fresh = new Loro()
-    fresh.import(bytes)
-    // Both elements: a thumbnail of the last snapshot alone would show a
-    // document the user is not looking at.
-    expect(fresh.getList('elements').toJSON()).toHaveLength(2)
   })
 })
 
@@ -217,12 +203,12 @@ describe('createBrowserFilesSource tags', () => {
   beforeEach(clearWhiteboardDb)
 
   it('surfaces core-facet tags on markdown entries and omits them elsewhere', async () => {
-    const tagged = await seedLegacyRow({
+    const tagged = await seedTreeDocument({
       workspaceId: getBrowserWorkspaceId(),
       path: 'tagged',
       kind: 'markdown',
     })
-    await seedLegacyRow({
+    await seedTreeDocument({
       workspaceId: getBrowserWorkspaceId(),
       path: 'plain',
       kind: 'markdown',
@@ -230,12 +216,11 @@ describe('createBrowserFilesSource tags', () => {
 
     const doc = new Loro()
     writeCoreFacets(doc, { type: 'note', tags: ['release', 'q3'] })
-    await new LoroStore().save(tagged.documentId, doc.export({ mode: 'snapshot' }))
+    await seedTreeContent(tagged.documentId, doc.export({ mode: 'snapshot' }))
 
     const entries = await createBrowserFilesSource().listDocuments()
     expect(entries.find((e) => e.path === 'tagged')?.tags).toEqual(['release', 'q3'])
     expect(entries.find((e) => e.path === 'plain')?.tags).toBeUndefined()
-    await expectLoggedFailure('startup fold left documents behind')
   })
 })
 
@@ -243,7 +228,7 @@ describe('createBrowserFilesSource trash', () => {
   beforeEach(clearWhiteboardDb)
 
   it('exposes the shared index trash: delete lists it, restore brings it back', async () => {
-    const index = new FoldingBrowserIndex()
+    const index = new BrowserDocumentIndex()
     await ensureBrowserWorkspace(index)
     const entry = await index.createDocument({
       workspaceId: getBrowserWorkspaceId(),
@@ -268,21 +253,21 @@ describe('createBrowserFilesSource trash', () => {
     // that resolves the button's promise and the section reloads with the
     // row still there — a silent no-op. The daemon path already rejects
     // (its route 404s, in the same words); the browser path must agree.
-    const index = new FoldingBrowserIndex()
+    const index = new BrowserDocumentIndex()
     await ensureBrowserWorkspace(index)
     const source = createBrowserFilesSource({ index })
     const absent = '01ARZ3NDEKTSV4RRFFQ69G5FAV'
 
     await expect(source.restoreFromTrash?.(absent)).rejects.toThrow(
-      trashRestoreRefusal(absent, null).title,
+      trashRestoreRefusal(absent, null).message,
     )
-    await expect(source.purgeFromTrash?.(absent)).rejects.toThrow(trashPurgeRefusal(absent).title)
+    await expect(source.purgeFromTrash?.(absent)).rejects.toThrow(trashPurgeRefusal(absent).message)
   })
 
   // The daemon answers 409 in the same words for the same case: the id is
   // live, so the restore has nothing to bring back and "not found" would lie.
   it('refuses to restore a document the workspace already places, naming its path', async () => {
-    const index = new FoldingBrowserIndex()
+    const index = new BrowserDocumentIndex()
     await ensureBrowserWorkspace(index)
     const entry = await index.createDocument({
       workspaceId: getBrowserWorkspaceId(),
@@ -292,7 +277,7 @@ describe('createBrowserFilesSource trash', () => {
     const source = createBrowserFilesSource({ index })
 
     await expect(source.restoreFromTrash?.(entry.documentId)).rejects.toThrow(
-      trashRestoreRefusal(entry.documentId, 'notes/live').title,
+      trashRestoreRefusal(entry.documentId, 'notes/live').message,
     )
   })
 
@@ -320,7 +305,7 @@ describe('createBrowserFilesSource search', () => {
    * whose point is the picture was findable by nothing.
    */
   it('finds a document by what its emoji is called, in either language', async () => {
-    const index = new FoldingBrowserIndex()
+    const index = new BrowserDocumentIndex()
     await ensureBrowserWorkspace(index)
     const entry = await index.createDocument({
       workspaceId: getBrowserWorkspaceId(),
@@ -343,7 +328,7 @@ describe('createBrowserFilesSource search', () => {
   // The daemon's spelling is `extract.test.ts`: both keepers read content
   // through `readDocumentContent`, and this holds the browser's half.
   it('finds a document by a word only its description holds', async () => {
-    const index = new FoldingBrowserIndex()
+    const index = new BrowserDocumentIndex()
     await ensureBrowserWorkspace(index)
     const entry = await index.createDocument({
       workspaceId: getBrowserWorkspaceId(),
@@ -375,12 +360,7 @@ describe('createBrowserFilesSource search', () => {
       const notes = (await searching.listDocuments()).find((entry) => entry.path === 'notes')
       const doc = new Loro()
       writeMarkdownBody(doc, 'see [[design/login]] for the flow')
-      expect(
-        await seedWorkspaceDocumentContent(
-          notes?.documentId ?? '',
-          doc.export({ mode: 'snapshot' }),
-        ),
-      ).toBe(true)
+      await seedTreeContent(notes?.documentId ?? '', doc.export({ mode: 'snapshot' }))
       const paths = async (query: string) =>
         (await searching.searchDocuments(query)).map((hit) => hit.document.path)
       // Searched once first, so the old body is what the corpus holds.
@@ -403,20 +383,19 @@ describe('createBrowserFilesSource board tags and the vocabulary in use', () => 
   beforeEach(clearWhiteboardDb)
 
   it('lists a board’s own tags on its entry and counts every bearer in listTagsInUse', async () => {
-    const note = await seedLegacyRow({
+    const note = await seedTreeDocument({
       workspaceId: getBrowserWorkspaceId(),
       path: 'note',
       kind: 'markdown',
     })
-    const board = await seedLegacyRow({
+    const board = await seedTreeDocument({
       workspaceId: getBrowserWorkspaceId(),
       path: 'board',
       kind: 'spatial',
     })
-    const store = new LoroStore()
     const noteDoc = new Loro()
     writeCoreFacets(noteDoc, { type: 'note', tags: ['q3'] })
-    await store.save(note.documentId, noteDoc.export({ mode: 'snapshot' }))
+    await seedTreeContent(note.documentId, noteDoc.export({ mode: 'snapshot' }))
     const boardDoc = new Loro()
     writeSpatialCanvas(boardDoc, {
       tags: ['team:core', 'q3'],
@@ -426,7 +405,7 @@ describe('createBrowserFilesSource board tags and the vocabulary in use', () => 
       ],
       edges: [{ id: 'e', from: { node: 'a' }, to: { node: 'b' }, tags: ['link:slow'] }],
     })
-    await store.save(board.documentId, boardDoc.export({ mode: 'snapshot' }))
+    await seedTreeContent(board.documentId, boardDoc.export({ mode: 'snapshot' }))
 
     const source = createBrowserFilesSource()
     const entries = await source.listDocuments()
@@ -443,12 +422,56 @@ describe('createBrowserFilesSource board tags and the vocabulary in use', () => 
     ])
   })
 
+  it('lists a board tag added after the first listing, under the real content clock', async () => {
+    const board = await seedTreeDocument({
+      workspaceId: getBrowserWorkspaceId(),
+      path: 'home-board',
+      kind: 'spatial',
+    })
+    const doc = new Loro()
+    writeSpatialCanvas(doc, { nodes: [], edges: [] })
+    await seedTreeContent(board.documentId, doc.export({ mode: 'snapshot' }))
+
+    const source = createBrowserFilesSource()
+    expect((await source.listDocuments())[0]?.tags).toBeUndefined()
+    expect(await source.listTagsInUse?.()).toEqual([])
+
+    // The content stamp is a millisecond clock: move it past the first write's.
+    for (const t = Date.now(); Date.now() === t; ) {}
+    reconcileSpatialCanvas(doc, { nodes: [], edges: [] }, { nodes: [], edges: [], tags: ['home'] })
+    await seedTreeContent(board.documentId, doc.export({ mode: 'snapshot' }))
+
+    expect((await source.listDocuments())[0]?.tags).toEqual(['home'])
+    expect((await source.listTagsInUse?.())?.map((row) => row.tag)).toEqual(['home'])
+  })
+
+  it('hands a board as snapshot bytes that decode to its canvas, and refuses a document the record lacks', async () => {
+    const board = await seedTreeDocument({
+      workspaceId: getBrowserWorkspaceId(),
+      path: 'snapshot-board',
+      kind: 'spatial',
+    })
+    const doc = new Loro()
+    writeSpatialCanvas(doc, {
+      nodes: [textNode({ id: 'a', x: 0, y: 0, width: 100, height: 50, text: 'hello' })],
+      edges: [],
+    })
+    await seedTreeContent(board.documentId, doc.export({ mode: 'snapshot' }))
+    const source = createBrowserFilesSource()
+
+    const bytes = await source.loadSpatialSnapshot(board)
+
+    expect((await decodeSpatialSnapshot(bytes)).nodes.map((node) => node.id)).toEqual(['a'])
+    await expect(
+      source.loadSpatialSnapshot({ documentId: generateDocumentId(), path: 'gone' }),
+    ).rejects.toThrow(/holds no readable content/)
+  })
+
   it('reads the tag library the document at the tag library path declares, and answers none without one', async () => {
     await new IdbDocumentIndex().createWorkspace({ workspaceId: getBrowserWorkspaceId() })
-    const store = new LoroStore()
     const before = createBrowserFilesSource()
     await expect(before.readTagLibrary?.()).resolves.toEqual({})
-    const library = await seedLegacyRow({
+    const library = await seedTreeDocument({
       workspaceId: getBrowserWorkspaceId(),
       path: TAG_LIBRARY_PATH,
       kind: 'markdown',
@@ -457,7 +480,7 @@ describe('createBrowserFilesSource board tags and the vocabulary in use', () => 
     writeFacets(doc, {
       'visual.tags/v0': { keys: { health: { exclusive: true, values: { ok: { color: '4' } } } } },
     } as never)
-    await store.save(library.documentId, doc.export({ mode: 'snapshot' }))
+    await seedTreeContent(library.documentId, doc.export({ mode: 'snapshot' }))
     const source = createBrowserFilesSource()
     await expect(source.readTagLibrary?.()).resolves.toEqual({
       health: { exclusive: true, values: { ok: { color: '4' } } },
@@ -466,9 +489,8 @@ describe('createBrowserFilesSource board tags and the vocabulary in use', () => 
 
   it('reads the stencil library the document at the stencil library path declares, and answers none without one', async () => {
     await new IdbDocumentIndex().createWorkspace({ workspaceId: getBrowserWorkspaceId() })
-    const store = new LoroStore()
     await expect(createBrowserFilesSource().readStencilLibrary?.()).resolves.toEqual({})
-    const library = await seedLegacyRow({
+    const library = await seedTreeDocument({
       workspaceId: getBrowserWorkspaceId(),
       path: STENCIL_LIBRARY_PATH,
       kind: 'markdown',
@@ -477,63 +499,29 @@ describe('createBrowserFilesSource board tags and the vocabulary in use', () => 
     writeFacets(doc, {
       'visual.stencils/v0': { stencils: { lakehouse: { displayName: 'Lakehouse', color: '3' } } },
     } as never)
-    await store.save(library.documentId, doc.export({ mode: 'snapshot' }))
+    await seedTreeContent(library.documentId, doc.export({ mode: 'snapshot' }))
     await expect(createBrowserFilesSource().readStencilLibrary?.()).resolves.toEqual({
       lakehouse: { displayName: 'Lakehouse', color: '3', facets: {} },
     })
-  })
-
-  it('reads a library document whose stored bytes cannot be decoded as no library, not as a failure', async () => {
-    const store = new LoroStore()
-    for (const path of [TAG_LIBRARY_PATH, STENCIL_LIBRARY_PATH]) {
-      const entry = await seedLegacyRow({
-        workspaceId: getBrowserWorkspaceId(),
-        path,
-        kind: 'markdown',
-      })
-      await store.save(entry.documentId, new Uint8Array([1, 2, 3, 4]))
-    }
-    const source = createBrowserFilesSource()
-    await expect(source.readTagLibrary?.()).resolves.toEqual({})
-    await expect(source.readStencilLibrary?.()).resolves.toEqual({})
-    await expectLoggedFailure('startup fold left documents behind')
   })
 })
 
 describe('createBrowserFilesSource tag cache', () => {
   beforeEach(clearWhiteboardDb)
 
-  /**
-   * Two tagged notes over an index with no workspace tree behind it, so every
-   * content read falls through to the per-document store — and through the
-   * counting one this hands the source.
-   */
+  /** Two tagged notes in the workspace tree, with every content read counted. */
   async function twoTaggedNotes() {
-    const index = new InMemoryDocumentIndex()
-    await ensureBrowserWorkspace(index)
-    const real = new LoroStore()
-    const loads: string[] = []
-    const loro = {
-      save: (id: string, snapshot: Uint8Array) => real.save(id, snapshot),
-      createEmptySnapshot: () => real.createEmptySnapshot(),
-      load: (id: string) => {
-        loads.push(id)
-        return real.load(id)
-      },
-    }
+    const index = new BrowserDocumentIndex()
+    reads.length = 0
+    const loads = reads
     const ids: Record<string, string> = {}
     for (const path of ['one', 'two']) {
-      const entry = await index.createDocument({
-        workspaceId: getBrowserWorkspaceId(),
-        path,
-        kind: 'markdown',
-      })
-      ids[path] = entry.documentId
+      ids[path] = (await seedTreeDocument({ path, kind: 'markdown' })).documentId
     }
     const write = async (path: string, tags: string[]) => {
       const doc = new Loro()
       writeCoreFacets(doc, { type: 'note', tags })
-      await real.save(ids[path] as string, doc.export({ mode: 'snapshot' }))
+      await seedTreeContent(ids[path] as string, doc.export({ mode: 'snapshot' }))
     }
     await write('one', ['q3'])
     await write('two', ['q4'])
@@ -541,7 +529,7 @@ describe('createBrowserFilesSource tag cache', () => {
       [ids.one as string, 'stamp-1'],
       [ids.two as string, 'stamp-1'],
     ])
-    const source = createBrowserFilesSource({ index, loro, clock: async () => new Map(stamps) })
+    const source = createBrowserFilesSource({ index, clock: async () => new Map(stamps) })
     return { source, loads, ids, stamps, write }
   }
 
@@ -586,18 +574,12 @@ describe('createBrowserFilesSource tag cache', () => {
     // A document that records no kind is whatever its row says, so what it
     // bears depends on the row as well as on the content.
     const rowKind: { value: DocumentKind } = { value: 'spatial' }
-    const index = new (class extends InMemoryDocumentIndex {
+    const index = new (class extends BrowserDocumentIndex {
       override async listDocuments(input: ListDocumentsInput): Promise<DocumentEntry[]> {
         return (await super.listDocuments(input)).map((row) => ({ ...row, kind: rowKind.value }))
       }
     })()
-    await ensureBrowserWorkspace(index)
-    const entry = await index.createDocument({
-      workspaceId: getBrowserWorkspaceId(),
-      path: 'shape-shifter',
-      kind: 'spatial',
-    })
-    const store = new LoroStore()
+    const entry = await seedTreeDocument({ path: 'shape-shifter', kind: 'spatial' })
     const doc = new Loro()
     writeSpatialCanvas(doc, {
       nodes: [
@@ -605,7 +587,7 @@ describe('createBrowserFilesSource tag cache', () => {
       ],
       edges: [],
     })
-    await store.save(entry.documentId, doc.export({ mode: 'snapshot' }))
+    await seedTreeContent(entry.documentId, doc.export({ mode: 'snapshot' }))
     const source = createBrowserFilesSource({
       index,
       clock: async () => new Map([[entry.documentId, 'stamp-1']]),
@@ -632,7 +614,7 @@ describe('createBrowserFilesSource over a row that names no kind', () => {
     // The row of a document written before kinds existed. Whatever the content
     // holds, `readDocumentContent` says what such a document is, and every walk
     // in the source has to agree with it rather than each choosing its own.
-    const index = new FoldingBrowserIndex()
+    const index = new BrowserDocumentIndex()
     await ensureBrowserWorkspace(index)
     const entry = await index.createDocument({
       workspaceId: getBrowserWorkspaceId(),
@@ -662,7 +644,7 @@ describe('createBrowserFilesSource over a row that names no kind', () => {
         value: async (input: Parameters<typeof index.listDocuments>[0]) =>
           (await index.listDocuments(input)).map(({ kind: _kind, ...row }) => row),
       },
-    }) as FoldingBrowserIndex
+    }) as BrowserDocumentIndex
     const source = createBrowserFilesSource({ index: kindless })
 
     const [listed] = await source.listDocuments()
@@ -706,7 +688,7 @@ describe('createBrowserFilesSource conformance', () => {
   beforeEach(clearWhiteboardDb)
 
   describeWorkspaceFilesSourceConformance('createBrowserFilesSource', async (fixture) => {
-    const index = new FoldingBrowserIndex()
+    const index = new BrowserDocumentIndex()
     await ensureBrowserWorkspace(index)
     const workspaceId = getBrowserWorkspaceId()
     for (const document of fixture.documents ?? []) {
@@ -760,6 +742,13 @@ describe('createBrowserFilesSource stored pictures', () => {
       new Uint8Array([1, 2, 3]),
     )
     await expect(source.loadImage?.(row, 'asset:never-stored')).resolves.toBeUndefined()
+  })
+
+  it('draws nothing for a picture saved in a retired form, as for one it does not hold', async () => {
+    await seedRetiredFileRecord('asset:old', new Uint8Array([1, 2, 3]))
+    const source = createBrowserFilesSource()
+
+    await expect(source.loadImage?.(row, 'asset:old')).resolves.toBeUndefined()
   })
 
   it('rejects when the file store cannot be read', async () => {

@@ -64,8 +64,20 @@ const WORKSPACE_EDIT = 'raised by wb_workspace_edit batch ops; /api/v1 mounts no
 
 /** A class with no arm in create-server.ts, and why no /api/v1 operation can raise it. */
 const EXEMPT: Readonly<Record<string, string>> = {
+  CoreUnaskable:
+    'thrown for layout options no core request can carry (a function seam), which only a test passes: every root, /api/v1 included, builds its options from data, so it is a wiring defect and never an input the caller can fix',
+  FacetWriteCoreNotInstalled:
+    'a wiring defect of the realm (no Rust core was installed, which the daemon refuses to boot without), never an input the caller can fix; it is the 500 it is, and the tool tests hold the named failure',
+  RecordBytesRejectedError:
+    "a record kind refusing stored bytes; the record store catches it and raises ports' StoredDocumentUnreadableError, which carries the answer, so it never leaves the store",
+  WriteRefusedError:
+    'thrown by the host kit over an engine lease when a batch breaks a sync limit; no /api/v1 route writes through a lease yet, and the route that does maps the breach it carries',
   CausalGapError:
     'raised only by the sync update routes, which import Loro bytes; /api/v1 writes documents from JSON and imports no update',
+  StoredWorkspaceKeyError:
+    'raised only where a keeper reads its OWN record keys back (the browser replica router and file sweep); /api/v1 is answered from ids it has already resolved and reads no stored key',
+  FolderNameRefusedError:
+    'raised only by the sync update routes judging a folder name in imported Loro bytes; /api/v1 names no folder',
   UnjudgedImportError:
     'a judge that threw rather than answered, which is the keeper failing and not the caller; it reaches /api/v1 only through a trash restore and is answered as the 500 it is',
   WorkspaceNotHeldError:
@@ -81,8 +93,6 @@ const EXEMPT: Readonly<Record<string, string>> = {
   NotASpatialDocumentError: 'raised by the render tools on a document that is not spatial',
   TooManyVersionsError:
     'raised by a manual version save — the daemon versions route and wb_version_save; /api/v1 saves no version',
-  DocumentCreationRefusedError:
-    'raised only by the per-document sync update’s lazy create, a daemon route; /api/v1 creates documents by POST …/documents',
   FragmentNotFoundError: CANVAS_TOOLS,
   ThreadEditError: CANVAS_TOOLS,
   CanvasEditError: CANVAS_TOOLS,
@@ -106,6 +116,7 @@ const EXEMPT: Readonly<Record<string, string>> = {
     'raised by the restore operation, which wb_version_restore and the daemon restore route call; /api/v1 mounts no restore',
   UnknownRenderStyleError: CANVAS_TOOLS,
   DocumentMoveNeedsTargetError: WORKSPACE_EDIT,
+  FoldersNotNamedError: WORKSPACE_EDIT,
   WorkspaceEditError: WORKSPACE_EDIT,
   DocumentKindUnknownError: 'raised by wb_document_get reading a document of no known kind',
   MarkdownBodyTooLargeError:
@@ -140,6 +151,10 @@ const EXEMPT: Readonly<Record<string, string>> = {
     'raised by the sync operations (document and workspace-document update, promote) on a CRDT update; /api/v1 takes no CRDT bytes',
   ReservedMapKeyError:
     'raised by the sync operations (document and workspace-document update, promote) on a CRDT update; /api/v1 takes no CRDT bytes and its writes go through schemas that drop a __proto__ key',
+  RetiredShapeWrittenError:
+    'raised by the sync operations (workspace-document update, promote) on a CRDT update; /api/v1 writes documents from JSON, through readers that refuse a retired shape on read',
+  RetiredCommentPlaneWrittenError:
+    'raised by the sync operations (workspace-document update, promote) on a CRDT update; /api/v1 writes documents from JSON, through readers that refuse a retired comment plane on read',
   UnreadableDocumentContentError:
     "raised by opening a tree document's container over a key holding another kind (documentContainers, nodeRoots); /api/v1 reads through the projection, and its whole-content write leaves such a key alone and a trash copy drops it",
   OpenChangesCeilingError:
@@ -156,8 +171,12 @@ const EXEMPT: Readonly<Record<string, string>> = {
     'raised by applyWorkspaceDocumentUpdate on a CRDT update; /api/v1 takes no CRDT bytes and validates paths through its schemas',
   DocumentKindChangedError:
     "raised by the sync update operations on a CRDT update; /api/v1 takes no CRDT bytes, and its writes set a document's kind only at creation",
-  RootNoDocumentHoldsError:
-    'raised by applyDocumentUpdate on a CRDT update; /api/v1 takes no CRDT bytes and writes content through the bridge, which names only the content containers',
+  OkfCoreNotInstalled:
+    'a wiring defect of the realm, never an input: the daemon installs the Rust core at boot and refuses to start without it, so no /api/v1 operation can reach a parseOkf or serializeOkf with no core',
+  SpatialCoreNotInstalled:
+    'a wiring defect of the realm, never an input: the daemon installs the Rust core at boot and refuses to start without it, so no /api/v1 operation can reach a parseSpatial or serializeSpatial with no core',
+  SearchCoreNotInstalled:
+    'a wiring defect of the realm, never an input: the daemon installs the Rust core at boot and refuses to start without it, so no /api/v1 operation can reach a search function with no core',
   OkfNotYamlSafeError:
     'serializeOkf throws it; the OKF projection wraps it as DocumentSerializeError (which has an arm) and wb_document_set re-raises it as OkfParseError, so it never reaches a handler bare',
 }

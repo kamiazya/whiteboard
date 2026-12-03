@@ -1,17 +1,16 @@
 import {
-  type CanvasComment,
   type CommentMessage,
   type CommentThread,
   type CommentThreadStatus,
-  canvasCommentSchema,
   commentMessageSchema,
   commentThreadSchema,
   compareCodeUnit,
   compareMessages,
-  threadFromCanvasComment,
+  movedAnchor,
+  type PinDrop,
 } from '@kamiazya/whiteboard-model'
 import { LoroMap } from 'loro-crdt'
-import { COMMENTS_KEY, type DocumentContainers, THREADS_KEY } from './containers.js'
+import { type DocumentContainers, peekMapOf, THREADS_KEY } from './containers.js'
 import { acceptedEntries } from './lenient-read.js'
 import { openMergeableMap } from './mergeable-containers.js'
 
@@ -22,8 +21,10 @@ export const ANCHOR_FIELD = 'anchor'
 const STATUS_FIELD = 'status'
 const CREATED_AT_FIELD = 'createdAt'
 
+const peekThreads = (doc: DocumentContainers): LoroMap | undefined => peekMapOf(doc, THREADS_KEY)
+
 function threadContainer(doc: DocumentContainers, threadId: string): LoroMap | undefined {
-  const stored = doc.getMap(THREADS_KEY).get(threadId)
+  const stored = peekThreads(doc)?.get(threadId)
   return stored instanceof LoroMap ? stored : undefined
 }
 
@@ -52,6 +53,13 @@ function assertFiniteAnchor(thread: CommentThread): void {
         `comment thread "${thread.id}" has a non-finite ${field} (${value}); the anchor must be finite`,
       )
     }
+    // The schema stores whole pixels, so a fractional anchor is dropped on
+    // read exactly as a non-finite one is.
+    if (!Number.isInteger(value)) {
+      throw new TypeError(
+        `comment thread "${thread.id}" has a non-integer ${field} (${value}); the anchor must be whole pixels`,
+      )
+    }
   }
 }
 
@@ -69,17 +77,6 @@ function assertFiniteAnchor(thread: CommentThread): void {
  * conversation. `writeThreadMessage` returns without writing instead.
  */
 export function writeCommentThread(doc: DocumentContainers, thread: CommentThread): void {
-  writeThreadInto(doc, thread)
-  doc.commit()
-}
-
-/**
- * The same write without the commit, for a caller that owns the commit
- * boundary — `withSpatialBatch`, where an extra commit would split one user
- * action into two undo steps, and the migration below, which is always run
- * from a seam that commits after it.
- */
-export function writeThreadInto(doc: DocumentContainers, thread: CommentThread): void {
   assertFiniteAnchor(thread)
   const container = openMergeableMap(doc.getMap(THREADS_KEY), thread.id)
   container.set(ANCHOR_FIELD, thread.anchor)
@@ -87,6 +84,7 @@ export function writeThreadInto(doc: DocumentContainers, thread: CommentThread):
   if (thread.createdAt !== undefined) container.set(CREATED_AT_FIELD, thread.createdAt)
   const messages = openMergeableMap(container, MESSAGES_KEY)
   for (const message of thread.messages) messages.set(message.id, messageToFields(message))
+  doc.commit()
 }
 
 /**
@@ -113,9 +111,8 @@ export function writeThreadMessage(
  * status needs: two peers resolving concurrently agree, and neither touches
  * the messages beneath.
  *
- * Answers whether it wrote: a thread this replica does not hold in the
- * threads plane — a legacy comment no writer has migrated — has no status to
- * set, and a caller counting open threads must not count it as changed.
+ * Answers whether it wrote: a thread this replica does not hold has no status
+ * to set, and a caller counting open threads must not count it as changed.
  */
 export function setCommentThreadStatus(
   doc: DocumentContainers,
@@ -130,6 +127,28 @@ export function setCommentThreadStatus(
 }
 
 /**
+ * A thread's pin dropped at `drop` (`movedAnchor` decides what it becomes). One
+ * key, last-writer-wins, like the status: the messages beneath are untouched.
+ * Answers whether it wrote — nothing for a thread this replica does not hold
+ * (for `writeThreadMessage`'s reason), or one whose anchor stays put.
+ */
+export function moveCommentThread(
+  doc: DocumentContainers,
+  threadId: string,
+  drop: PinDrop,
+): boolean {
+  const held = readCommentThread(doc, threadId)
+  const container = threadContainer(doc, threadId)
+  if (held === undefined || container === undefined) return false
+  const anchor = movedAnchor(held.anchor, drop)
+  if (anchor === held.anchor) return false
+  assertFiniteAnchor({ ...held, anchor })
+  container.set(ANCHOR_FIELD, anchor)
+  doc.commit()
+  return true
+}
+
+/**
  * Every thread the document holds, ordered by id and with each thread's
  * messages in `compareMessages` order, so two replicas that merged the same
  * writes render the same conversation.
@@ -139,7 +158,7 @@ export function setCommentThreadStatus(
  */
 export function readCommentThreads(doc: DocumentContainers): CommentThread[] {
   const threads: CommentThread[] = []
-  for (const threadId of doc.getMap(THREADS_KEY).keys()) {
+  for (const threadId of peekThreads(doc)?.keys() ?? []) {
     const thread = readCommentThread(doc, threadId)
     if (thread !== undefined) threads.push(thread)
   }
@@ -151,10 +170,7 @@ export function readCommentThreads(doc: DocumentContainers): CommentThread[] {
  * writer that rewrites one thread and must not pay for the whole plane.
  * Absent, or rejected by the schema, it is `undefined`.
  */
-export function readCommentThread(
-  doc: DocumentContainers,
-  threadId: string,
-): CommentThread | undefined {
+function readCommentThread(doc: DocumentContainers, threadId: string): CommentThread | undefined {
   const container = threadContainer(doc, threadId)
   if (container === undefined) return undefined
   const messagesContainer = container.get(MESSAGES_KEY)
@@ -174,49 +190,26 @@ export function readCommentThread(
 }
 
 /**
- * Reads every stored canvas comment as the one-message thread it always was,
- * clears the legacy `comments` map, and returns how many it converted.
- *
- * Idempotent, and destructive on purpose now that every writer puts comments
- * in the threads plane: a legacy row left behind would outlive the thread it
- * became, and come back through `readSpatialCanvas`'s fallback as a comment
- * the user had closed. An id that ALREADY has a thread is dropped rather than
- * rewritten — a second pass must not clobber a reply written since the first.
- *
- * A row the schema rejects is dropped too. It was already unreadable (every
- * reader parses before projecting), so keeping it would preserve nothing but
- * the fallback's reason to exist.
- *
- * Does NOT commit: every caller is a write seam that commits after it, and
- * one of them is `withSpatialBatch`, where an extra commit would split a user
- * action into two undo steps.
- */
-export function migrateCanvasCommentsToThreads(doc: DocumentContainers): number {
-  const commentsMap = doc.getMap(COMMENTS_KEY)
-  // Every write seam calls this, once per comment it writes, so the common
-  // case — nothing left to migrate — must not materialise the thread ids.
-  if (commentsMap.size === 0) return 0
-  const existing = new Set(doc.getMap(THREADS_KEY).keys())
-  let migrated = 0
-  for (const commentId of commentsMap.keys()) {
-    const parsed = canvasCommentSchema.safeParse(commentsMap.get(commentId))
-    if (parsed.success && !existing.has(commentId)) {
-      writeThreadInto(doc, threadFromCanvasComment(parsed.data satisfies CanvasComment))
-      migrated += 1
-    }
-    commentsMap.delete(commentId)
-  }
-  return migrated
-}
-
-/**
  * How many messages one thread STORES, readable or not — the count the sync
  * judge holds a thread's ceiling to, so a writer that counts only what the
  * schema accepts cannot take a thread past it.
  */
-export function storedThreadMessageCount(doc: DocumentContainers, threadId: string): number {
+function storedThreadMessageCount(doc: DocumentContainers, threadId: string): number {
   const messages = threadContainer(doc, threadId)?.get(MESSAGES_KEY)
   return messages instanceof LoroMap ? messages.size : 0
+}
+
+/**
+ * What each thread STORES, by id, for every thread the document holds
+ * (readable or not): the counts a ceiling on a thread's messages is judged
+ * from, in one read rather than one lookup per thread.
+ */
+export function threadMessageCounts(doc: DocumentContainers): Record<string, number> {
+  const counts: Record<string, number> = {}
+  for (const threadId of peekThreads(doc)?.keys() ?? []) {
+    counts[threadId] = storedThreadMessageCount(doc, threadId)
+  }
+  return counts
 }
 
 /**

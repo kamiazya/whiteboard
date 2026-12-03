@@ -113,6 +113,24 @@ describe('useSceneExport', () => {
     await waitFor(() => expect(revokeObjectURL).toHaveBeenCalledWith('blob:mock-url'))
   })
 
+  it.each([
+    ['png-comments', 'my-canvas.png', 'Exported as PNG (with comments)'],
+    ['svg-comments', 'my-canvas.svg', 'Exported as SVG (with comments)'],
+  ] as const)('downloads %s under the plain extension and says what it carried', async (format, file, message) => {
+    const { downloads } = stubDownloads()
+    const onExported = vi.fn()
+    const onExport = vi.fn().mockResolvedValue(new Blob(['x']))
+    const { result } = renderHook(() =>
+      useSceneExport({ onExport, filenameBase: 'my-canvas', onExported }),
+    )
+    await act(async () => {
+      await result.current.handleExport(format)
+    })
+    expect(onExport).toHaveBeenCalledWith(format)
+    expect(downloads).toEqual([file])
+    expect(onExported).toHaveBeenCalledWith(message)
+  })
+
   it('is a no-op when onExport is undefined', async () => {
     const { result } = renderHook(() =>
       useSceneExport({ onExport: undefined, filenameBase: 'my-canvas' }),
@@ -144,5 +162,65 @@ describe('useSceneExport', () => {
       await ok.result.current.handleExport('png')
     })
     expect(onExported).toHaveBeenCalledExactlyOnceWith('Exported as PNG')
+  })
+
+  it('downloads a note as .md and says it was saved as Markdown', async () => {
+    const { downloads } = stubDownloads()
+    const onExported = vi.fn()
+    const onExport = vi.fn().mockResolvedValue(new Blob(['---\ntype: note\n---\n']))
+    const { result } = renderHook(() =>
+      useSceneExport({ onExport, filenameBase: 'my-note', onExported }),
+    )
+    await act(async () => {
+      await result.current.handleExport('md')
+    })
+    expect(downloads).toEqual(['my-note.md'])
+    expect(onExported).toHaveBeenCalledExactlyOnceWith('Saved as Markdown')
+  })
+
+  it('says the pictures and embedded diagrams of a note are not in its .md', async () => {
+    stubDownloads()
+    const onExported = vi.fn()
+    const onExport = vi
+      .fn()
+      .mockResolvedValueOnce(new Blob(['# Week 1\n\n![diagram](asset:b2f6)\n']))
+      .mockResolvedValueOnce(new Blob(['See ![[water-cycle/diagram|Diagram]]\n']))
+      .mockResolvedValueOnce(new Blob(['[a link](x) and [[a note]]\n']))
+    const { result } = renderHook(() =>
+      useSceneExport({ onExport, filenameBase: 'week-1', onExported }),
+    )
+    for (let i = 0; i < 3; i++) {
+      await act(async () => {
+        await result.current.handleExport('md')
+      })
+    }
+    const leftOut =
+      'Saved as Markdown — pictures and embedded diagrams are not included; for a handout, use Print / Save as PDF'
+    expect(onExported).toHaveBeenNthCalledWith(1, leftOut)
+    expect(onExported).toHaveBeenNthCalledWith(2, leftOut)
+    expect(onExported).toHaveBeenNthCalledWith(3, 'Saved as Markdown')
+  })
+
+  it('downloads a canvas as .canvas and says images are referenced when it names one', async () => {
+    const { downloads } = stubDownloads()
+    const onExported = vi.fn()
+    const withImage = new Blob(['{"nodes":[{"file":"asset:abc"}]}'])
+    const plain = new Blob(['{"nodes":[],"edges":[]}'])
+    const onExport = vi.fn().mockResolvedValueOnce(withImage).mockResolvedValueOnce(plain)
+    const { result } = renderHook(() =>
+      useSceneExport({ onExport, filenameBase: 'board', onExported }),
+    )
+    await act(async () => {
+      await result.current.handleExport('canvas')
+    })
+    await act(async () => {
+      await result.current.handleExport('canvas')
+    })
+    expect(downloads).toEqual(['board.canvas', 'board.canvas'])
+    expect(onExported).toHaveBeenNthCalledWith(
+      1,
+      'Saved as JSON Canvas — images are referenced, not embedded',
+    )
+    expect(onExported).toHaveBeenNthCalledWith(2, 'Saved as JSON Canvas')
   })
 })

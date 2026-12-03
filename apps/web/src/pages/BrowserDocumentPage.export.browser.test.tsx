@@ -1,20 +1,22 @@
 import { writeSpatialCanvas } from '@kamiazya/whiteboard-loro-adapter'
 import { newImageRef, type SpatialCanvas } from '@kamiazya/whiteboard-model'
-import { fileNode } from '@kamiazya/whiteboard-model/test-utils'
+import { fileNode, textNode } from '@kamiazya/whiteboard-model/test-utils'
 import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
 import { Loro } from 'loro-crdt'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import shippedHeaders from '../../public/_headers?raw'
+import { BrowserDocumentIndex } from '../lib/browser-document-index.js'
 import { DocumentFileStore } from '../lib/document-file-store.js'
-import { FoldingBrowserIndex } from '../lib/folding-browser-index.js'
-import { LoroStore } from '../lib/loro-store.js'
 import { extractTextFromPng } from '../lib/png-embed.js'
 import { BrowserDocumentPage } from './BrowserDocumentPage.js'
 import '../index.css'
+import { STORAGE_KEY } from '../lib/user-settings-store.js'
 import { clearWhiteboardDb } from '../test-utils/browser-document.js'
 import { renderPage } from '../test-utils/daemon-page-harness.js'
 import { claimIsolatedWhiteboardDb } from '../test-utils/isolated-whiteboard-db.js'
 import { seedIdbDocument } from '../test-utils/seed-idb-document.js'
+import { seedTreeContent } from '../test-utils/seed-workspace-content.js'
+import { selectAt } from '../test-utils/spatial-editor-pointer.js'
 
 // The claim seeds the db-name seam every opener in this page resolves;
 // nothing here needs the name itself now that clearWhiteboardDb reads it.
@@ -44,7 +46,7 @@ function captureExportedBlobs(): { blobs: Blob[] } {
 }
 
 async function renderLoaded(): Promise<void> {
-  renderPage(<BrowserDocumentPage store={new FoldingBrowserIndex()} />)
+  renderPage(<BrowserDocumentPage store={new BrowserDocumentIndex()} />)
   await waitFor(() => expect(screen.getByTestId('spatial-editor-container')).toBeInTheDocument(), {
     timeout: 5000,
   })
@@ -52,7 +54,7 @@ async function renderLoaded(): Promise<void> {
 
 /** The page on a markdown note: loaded once its source pane has mounted. */
 async function renderNoteLoaded(): Promise<void> {
-  renderPage(<BrowserDocumentPage store={new FoldingBrowserIndex()} />)
+  renderPage(<BrowserDocumentPage store={new BrowserDocumentIndex()} />)
   await waitFor(() => expect(document.querySelector('.cm-content')).not.toBeNull(), {
     timeout: 10_000,
   })
@@ -191,18 +193,69 @@ describe('BrowserDocumentPage export (browser — real SpatialEditor, no Excalid
   })
 })
 
+/** The pixel width a PNG's header declares. */
+function pngWidth(bytes: Uint8Array): number {
+  return new DataView(bytes.buffer, bytes.byteOffset).getUint32(16)
+}
+
+describe('BrowserDocumentPage export options', () => {
+  beforeEach(async () => {
+    await clearWhiteboardDb()
+    localStorage.removeItem(STORAGE_KEY)
+  })
+
+  afterEach(() => {
+    cleanup()
+    vi.restoreAllMocks()
+    localStorage.removeItem(STORAGE_KEY)
+  })
+
+  it('fills the SVG with the paper by default, and leaves it transparent once the option is off', async () => {
+    await renderLoaded()
+    expect(await exportSvgText()).toContain('role="presentation"')
+
+    cleanup()
+    vi.restoreAllMocks()
+    await renderLoaded()
+    fireEvent.pointerUp(await openExportMenuItem('With background'))
+    cleanup()
+    await renderLoaded()
+    expect(await exportSvgText()).not.toContain('role="presentation"')
+  })
+
+  it('rasterises a PNG twice as wide once 2× resolution is on', async () => {
+    const widthOfPng = async (): Promise<number> => {
+      const { blobs } = captureExportedBlobs()
+      const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+      fireEvent.pointerUp(await openExportMenuItem('Export as PNG'))
+      await waitFor(() => expect(clickSpy).toHaveBeenCalled(), { timeout: EXPORT_TIMEOUT_MS })
+      return pngWidth(new Uint8Array(await blobs[blobs.length - 1]!.arrayBuffer()))
+    }
+    await renderLoaded()
+    const at1x = await widthOfPng()
+    cleanup()
+    vi.restoreAllMocks()
+
+    await renderLoaded()
+    fireEvent.pointerUp(await openExportMenuItem('2× resolution (PNG)'))
+    cleanup()
+    await renderLoaded()
+    expect(await widthOfPng()).toBe(at1x * 2)
+  })
+})
+
 /** Seeds a document's content through the same store the page loads it from. */
 async function seedContent(documentId: string, write: (doc: Loro) => void): Promise<void> {
   const doc = new Loro()
   write(doc)
-  await new LoroStore().save(documentId, doc.export({ mode: 'snapshot' }))
+  await seedTreeContent(documentId, doc.export({ mode: 'snapshot' }))
 }
 
 /** Exports SVG through the menu and answers the downloaded document's text. */
-async function exportSvgText(remount?: () => Promise<void>): Promise<string> {
+async function exportSvgText(): Promise<string> {
   const { blobs } = captureExportedBlobs()
   const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
-  fireEvent.pointerUp(await openExportMenuItem('Export as SVG', remount))
+  fireEvent.pointerUp(await openExportMenuItem('Export as SVG'))
   await waitFor(() => expect(clickSpy).toHaveBeenCalled(), { timeout: EXPORT_TIMEOUT_MS })
   const blob = blobs[blobs.length - 1]
   expect(blob?.type).toBe('image/svg+xml')
@@ -259,18 +312,22 @@ describe('BrowserDocumentPage export draws what the screen shows', () => {
     vi.restoreAllMocks()
   })
 
-  it('a markdown note exports its body, not an empty 1x1 picture', async () => {
+  it('a markdown note exports as its .md source, and offers no picture', async () => {
     const noteId = await seedIdbDocument({ path: 'note', kind: 'markdown', makeDefault: true })
     await seedContent(noteId, (doc) => {
       doc.getText('body').insert(0, '# Exportedheading\n\nSome exported prose.\n')
     })
     await renderNoteLoaded()
+    const { blobs } = captureExportedBlobs()
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
 
-    const svg = await exportSvgText(renderNoteLoaded)
-    const root = new DOMParser().parseFromString(svg, 'image/svg+xml').documentElement
-    expect(root.textContent).toContain('Exportedheading')
-    expect(Number(root.getAttribute('width'))).toBeGreaterThan(1)
-    expect(Number(root.getAttribute('height'))).toBeGreaterThan(1)
+    const save = await openExportMenuItem('Save as Markdown (.md)', renderNoteLoaded)
+    expect(screen.queryByText('Export as PNG')).toBeNull()
+    expect(screen.queryByText('Export as SVG')).toBeNull()
+    fireEvent.pointerUp(save)
+
+    await waitFor(() => expect(clickSpy).toHaveBeenCalled(), { timeout: EXPORT_TIMEOUT_MS })
+    expect(await blobs[blobs.length - 1]?.text()).toContain('# Exportedheading')
   })
 
   it('a stored image exports as inline bytes, not its asset id', async () => {
@@ -322,5 +379,40 @@ describe('BrowserDocumentPage export draws what the screen shows', () => {
     const svg = await exportSvgText()
     const root = new DOMParser().parseFromString(svg, 'image/svg+xml').documentElement
     expect(root.textContent).toContain('Unmistakablefilebody')
+  })
+
+  it('exports only the selected node once Selection only is on', async () => {
+    const boardId = await seedIdbDocument({ path: 'board', makeDefault: true })
+    const board: SpatialCanvas = {
+      nodes: [
+        textNode({ id: 'keep', x: 0, y: 0, width: 200, height: 100, text: 'Keepthisone' }),
+        textNode({ id: 'drop', x: 320, y: 0, width: 200, height: 100, text: 'Leavethisout' }),
+      ],
+      edges: [],
+    }
+    await seedContent(boardId, (doc) => writeSpatialCanvas(doc, board))
+    await renderLoaded()
+    await waitFor(() => expect(editorSurfaceText()).toContain('Keepthisone'), { timeout: 10_000 })
+    fireEvent.click(screen.getByRole('button', { name: 'Select' }))
+    const root = screen.getByTestId('spatial-editor')
+    // The text reaches the accessibility tree before the scene's SVG is drawn,
+    // so wait for the box itself rather than its words.
+    const rect = await waitFor(
+      () => {
+        const found = document.querySelector('svg g[data-wb-key="keep"] rect')
+        expect(found).not.toBeNull()
+        return found as SVGRectElement
+      },
+      { timeout: 10_000 },
+    )
+    const box = rect.getBoundingClientRect()
+    const at = root.getBoundingClientRect()
+    selectAt(root, box.x + box.width / 2 - at.x, box.y + box.height / 2 - at.y)
+
+    fireEvent.pointerUp(await openExportMenuItem('Selection only (1 item, PNG/SVG)'))
+    const svg = await exportSvgText()
+    const text = new DOMParser().parseFromString(svg, 'image/svg+xml').documentElement.textContent
+    expect(text).toContain('Keepthisone')
+    expect(text).not.toContain('Leavethisout')
   })
 })

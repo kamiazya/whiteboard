@@ -1,14 +1,15 @@
 import {
-  describeThrown,
   documentIdSchema,
   documentNameSchema,
   documentPathSchema,
+  folderNameSchema,
   markdownInputSchema,
   OPS_PER_CALL_LIMIT_PHRASE,
   OPS_PER_CALL_MAX,
   okfActorInputSchema,
-  workspaceIdSchema,
+  workspaceCanonicalIdSchema,
 } from '@kamiazya/whiteboard-model'
+import { hasDocumentFolders } from '@kamiazya/whiteboard-ports'
 import { z } from 'zod'
 import type { ServerDeps } from '../server-deps.js'
 import { resolveWorkspaceFor } from './caller-namespace.js'
@@ -21,48 +22,13 @@ import { type WbDocumentMoveResult, wbDocumentMove } from './document-move.js'
 import { createDocumentSetOperation } from './document-set.js'
 import { reportedFaultText } from './errors.js'
 import { workspaceAddressArgSchema } from './workspace-address-arg.js'
+import { DocumentMoveNeedsTargetError, WorkspaceEditError } from './workspace-edit-error.js'
 
-/** A `document.move` that names neither where to move nor what to rename to. */
-class DocumentMoveNeedsTargetError extends Error {
+/** A `folder.rename` against a keeper whose index keeps no folders to name. */
+class FoldersNotNamedError extends Error {
   constructor() {
-    super('a move needs a `path` to move it, a `name` to rename it, or both')
-    this.name = 'DocumentMoveNeedsTargetError'
-  }
-}
-
-/**
- * Thrown when one op in a batch cannot apply.
- *
- * Deliberately NOT `wb_canvas_edit`'s "Nothing was written". That tool edits
- * ONE document, so its whole batch is one load and one save and it can
- * honestly promise all-or-nothing. A workspace batch spans documents, and
- * each document is its own Loro doc with its own snapshot — so the ops
- * before the failure have already been saved and there is no transaction to
- * roll them back. Claiming otherwise would be a lie a caller acts on: they
- * would retry the whole batch and create the first documents twice.
- *
- * A `detail` that already ends in a full stop (an index's refusal reads as a
- * sentence) is joined without doubling it.
- *
- * `opIndex` and the applied count are in the MESSAGE as well as on the
- * class, because only `.message` survives the MCP error path and a caller
- * repairing a rejected batch needs to know where to resume.
- */
-class WorkspaceEditError extends Error {
-  constructor(
-    readonly opIndex: number,
-    readonly op: string,
-    readonly applied: number,
-    cause: unknown,
-  ) {
-    super(
-      `ops[${opIndex}] (${op}) could not be applied: ${describeThrown(cause).replace(/\.$/, '')}. ` +
-        `${applied} op(s) before it were applied and stand; ops after it were not run. ` +
-        'Resume from this index rather than resending the batch.',
-      // Kept so a surface that must not quote a fault can see what it quotes.
-      { cause },
-    )
-    this.name = 'WorkspaceEditError'
+    super('This keeper does not name folders')
+    this.name = 'FoldersNotNamedError'
   }
 }
 
@@ -144,6 +110,13 @@ const workspaceOpSchema = z.discriminatedUnion('op', [
     })
     .strict(),
   z.object({ op: z.literal('document.delete'), documentId: documentIdSchema }).strict(),
+  z
+    .object({
+      op: z.literal('folder.rename'),
+      path: documentPathSchema.describe('The folder; nothing moves.'),
+      name: folderNameSchema.optional().describe('Omit to clear; no `/`.'),
+    })
+    .strict(),
 ])
 
 export const workspaceEditInputSchema = z
@@ -190,7 +163,7 @@ const workspaceEditOutputSchema = z
      * a bootstrapping create was — the server picks an id,
      * files the whole batch under it, and never says which.
      */
-    workspaceId: workspaceIdSchema,
+    workspaceId: workspaceCanonicalIdSchema,
     applied: z
       .number()
       .int()
@@ -362,6 +335,19 @@ const WORKSPACE_EDIT_HANDLERS: {
     }
   },
 
+  // The index refuses a path no folder stands at and a name a sibling
+  // folder already shows; this op only reaches it.
+  'folder.rename': async (ctx, op) => {
+    const index = ctx.deps.documentIndex
+    if (!hasDocumentFolders(index)) throw new FoldersNotNamedError()
+    await index.setFolderName({
+      workspaceId: ctx.workspaceId,
+      path: op.path,
+      ...(op.name === undefined ? {} : { name: op.name }),
+    })
+    return { result: { op: op.op, path: op.path } }
+  },
+
   'document.delete': async (ctx, op) => {
     await wbDocumentDelete(ctx.deps, {
       workspaceId: ctx.workspaceId,
@@ -414,7 +400,7 @@ export function createWorkspaceEditTool(deps: ServerDeps) {
   return {
     name: 'wb_workspace_edit' as const,
     description:
-      'Create, replace, move (or rename) and delete several documents in one call. Ops apply in order; a failing op stops the run and the ops before it stand, because documents are separate CRDTs and a batch across them is not one transaction. Returns the ids it minted.',
+      'Create, replace, move (or rename) and delete several documents, and name folders, in one call. Ops apply in order; a failing op stops the run and the ops before it stand, because documents are separate CRDTs and a batch across them is not one transaction. Returns the ids it minted.',
     inputSchema: workspaceEditInputSchema,
     outputSchema: workspaceEditOutputSchema,
     execute: async (rawInput: WorkspaceEditInput): Promise<WorkspaceEditOutput> => {

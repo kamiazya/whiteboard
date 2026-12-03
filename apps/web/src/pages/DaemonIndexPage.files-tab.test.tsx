@@ -13,6 +13,7 @@ import {
 import type { ReactElement } from 'react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { forgetSearchQueries } from '../lib/search-query-memory.js'
 import { type FakeDaemonRoutes, installFakeDaemonFetch } from '../test-utils/fake-daemon-fetch.js'
 import { jsonResponse } from '../test-utils/json-response.js'
 import { pickNewDocumentKind } from '../test-utils/new-document-menu.js'
@@ -70,6 +71,7 @@ function installFetchMock(
 
 afterEach(() => {
   cleanup()
+  forgetSearchQueries()
   vi.unstubAllGlobals()
 })
 
@@ -154,8 +156,8 @@ describe('DaemonIndexPage tree view', () => {
     // The document one level down is reachable without navigating into it.
     const tree = screen.getByRole('tree')
     expect(within(tree).getByText('design')).not.toBeNull()
-    // And the trail belongs to whatever narrows the view, which here nothing does.
-    expect(screen.queryByRole('navigation', { name: 'Folder path' })).toBeNull()
+    // The trail stays: it still says where you are and where a new document lands.
+    expect(screen.getByRole('navigation', { name: 'Folder path' })).not.toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: 'Two columns' }))
     await screen.findByTestId('folder-contents')
@@ -253,7 +255,7 @@ describe('DaemonIndexPage tree view', () => {
   it('shows the server’s refusal when the new path collides', async () => {
     installFetchMock(undefined, {
       onRenameDocumentPath: () =>
-        jsonResponse({ title: 'Path "archive/design/x" already exists' }, 409),
+        jsonResponse({ error: 'refused', message: 'Path "archive/design/x" already exists' }, 409),
     })
 
     render(<DaemonIndexPage daemonBaseUrl={DAEMON_BASE_URL} onOpenDocument={() => {}} />)
@@ -381,7 +383,7 @@ describe('DaemonIndexPage tree view', () => {
       onCreateDocument: () => {
         if (!failNext) return undefined
         failNext = false
-        return jsonResponse({ title: 'nope' }, 500)
+        return jsonResponse({ error: 'refused', message: 'nope' }, 500)
       },
     })
 
@@ -390,7 +392,7 @@ describe('DaemonIndexPage tree view', () => {
 
     await pickNewDocumentKind('markdown')
     const alert = await screen.findByText(/Could not create/)
-    expect(alert.textContent).toContain('markdown')
+    expect(alert.textContent).toContain('a note')
 
     await pickNewDocumentKind('markdown')
     await waitFor(() => {
@@ -497,12 +499,16 @@ describe('DaemonIndexPage tree view', () => {
     // Standing at the root, where `notes/design` is NOT listed.
     expect(contents.textContent).not.toContain('design')
 
-    fireEvent.change(screen.getByRole('searchbox', { name: 'Search documents' }), {
+    fireEvent.change(screen.getByRole('combobox', { name: 'Search documents' }), {
       target: { value: 'design' },
     })
 
     const results = await screen.findByTestId('search-results')
-    expect(results.textContent).toContain('notes/design')
+    // Where it is, said by folder: the row stands in `notes`.
+    await waitFor(() => {
+      const row = results.querySelector('[data-doc-path="notes/design"]')
+      expect(row?.querySelector('[data-testid="result-location"]')?.textContent).toBe('notes')
+    })
     // The folder view is replaced, not shown beside the results.
     expect(screen.queryByTestId('folder-contents')).toBeNull()
     // And the trail is gone, because the results are not confined to a folder.
@@ -514,11 +520,11 @@ describe('DaemonIndexPage tree view', () => {
     render(<DaemonIndexPage daemonBaseUrl={DAEMON_BASE_URL} onOpenDocument={() => {}} />)
     await screen.findByTestId('folder-contents')
 
-    const box = screen.getByRole('searchbox', { name: 'Search documents' })
+    const box = screen.getByRole('combobox', { name: 'Search documents' })
     fireEvent.change(box, { target: { value: 'design' } })
     const results = await screen.findByTestId('search-results')
 
-    fireEvent.click(within(results).getByRole('button', { name: /design/ }))
+    fireEvent.click(within(results).getByRole('option', { name: /design/ }))
     await waitFor(() => {
       expect(screen.getByTestId('okf-preview').textContent).toContain('notes/design')
     })
@@ -536,10 +542,10 @@ describe('DaemonIndexPage tree view', () => {
     render(<DaemonIndexPage daemonBaseUrl={DAEMON_BASE_URL} onOpenDocument={() => {}} />)
     await screen.findByTestId('folder-contents')
 
-    const box = screen.getByRole('searchbox', { name: 'Search documents' })
+    const box = screen.getByRole('combobox', { name: 'Search documents' })
     fireEvent.change(box, { target: { value: 'design' } })
     const results = await screen.findByTestId('search-results')
-    fireEvent.click(within(results).getByRole('button', { name: /design/ }))
+    fireEvent.click(within(results).getByRole('option', { name: /design/ }))
     await waitFor(() => {
       expect(screen.getByTestId('okf-preview').textContent).toContain('notes/design')
     })
@@ -561,10 +567,10 @@ describe('DaemonIndexPage tree view', () => {
       expect(screen.getByTestId('folder-contents').textContent).toContain('design')
     })
 
-    const box = screen.getByRole('searchbox', { name: 'Search documents' })
+    const box = screen.getByRole('combobox', { name: 'Search documents' })
     fireEvent.change(box, { target: { value: 'design' } })
     const results = await screen.findByTestId('search-results')
-    fireEvent.click(within(results).getByRole('button', { name: /design/ }))
+    fireEvent.click(within(results).getByRole('option', { name: /design/ }))
     await waitFor(() => {
       expect(screen.getByTestId('okf-preview').textContent).toContain('notes/design')
     })
@@ -579,10 +585,12 @@ describe('DaemonIndexPage tree view', () => {
     render(<DaemonIndexPage daemonBaseUrl={DAEMON_BASE_URL} onOpenDocument={() => {}} />)
     await screen.findByTestId('folder-contents')
 
-    fireEvent.change(screen.getByRole('searchbox', { name: 'Search documents' }), {
+    fireEvent.change(screen.getByRole('combobox', { name: 'Search documents' }), {
       target: { value: 'zzzz' },
     })
-    expect((await screen.findByTestId('search-results')).textContent).toContain('Nothing matches')
+    const results = await screen.findByTestId('search-results')
+    // Once the answer is in: until then nothing has been found not to match.
+    await waitFor(() => expect(results.textContent).toContain('Nothing matches'))
   })
 
   it('still shows the failure alert when the list fails for a non-404 reason', async () => {

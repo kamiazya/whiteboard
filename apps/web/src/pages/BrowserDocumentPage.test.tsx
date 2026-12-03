@@ -7,7 +7,6 @@ import {
   screen,
   waitFor,
 } from '@testing-library/react'
-import { Loro } from 'loro-crdt'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // Statically imported so the chunk's transform-and-load happens in the
@@ -20,7 +19,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // unused by name on purpose — being in the module graph is the fix.
 import '../components/workspace-top-bar/WorkspaceTopBar.js'
 import { writeLastTool } from '../lib/initial-tool.js'
-import type { LoroLoadResult } from '../lib/loro-store.js'
 import { nothingHeldInTab } from '../lib/nothing-held-in-tab.js'
 import { getShellConnection, resetShellStatusForTests } from '../lib/shell-status-store.js'
 import type { DocumentSnapshot } from '../lib/whiteboard-client.js'
@@ -29,26 +27,6 @@ import { openDocumentOpsMenu, renderInRouter } from '../test-utils/daemon-page-h
 import { expectLoggedFailure } from '../test-utils/logged-failures.js'
 import { assertNoSetStateInRenderWarning } from '../test-utils/no-setstate-in-render.js'
 import { BrowserDocumentPage } from './BrowserDocumentPage.js'
-import type { LoroStoreLike } from './use-browser-document-controller.js'
-
-// createDocument seeds an empty Loro doc; the real LoroStore touches IndexedDB,
-// which jsdom does not implement. A fake keeps these page-level tests scoped
-// to the switcher/create UI wiring, matching the controller test's own fake.
-class FakeLoroStore implements LoroStoreLike {
-  private byId = new Map<string, Uint8Array>()
-
-  async save(id: string, bytes: Uint8Array): Promise<void> {
-    this.byId.set(id, bytes)
-  }
-  createEmptySnapshot(): Uint8Array {
-    return new Uint8Array([1, 2, 3])
-  }
-  async load(id: string): Promise<LoroLoadResult> {
-    const bytes = this.byId.get(id)
-    if (bytes === undefined) return { kind: 'not-found' }
-    return { kind: 'ok', snapshot: bytes }
-  }
-}
 
 // The real backend does IndexedDB + the startup fold; the double delivers
 // the same workspace-shaped snapshot (the page's session is scoped to the
@@ -70,7 +48,7 @@ const snap: DocumentSnapshot = {
   kind: 'spatial' as const,
 }
 
-function documentOpsItem(name: RegExp) {
+function documentOpsItem(name: RegExp | string) {
   return screen.findByRole('menuitem', { name })
 }
 
@@ -93,12 +71,7 @@ describe('BrowserDocumentPage', () => {
   it('renders loading state before canvas is loaded', () => {
     const store = new BrowserStoreDouble()
     renderInRouter(
-      <BrowserDocumentPage
-        loro={store.loro}
-        store={store.index}
-        pointer={store.pointer}
-        clock={store.clock}
-      />,
+      <BrowserDocumentPage store={store.index} pointer={store.pointer} clock={store.clock} />,
     )
     expect(screen.getByRole('status')).toBeTruthy()
   })
@@ -109,12 +82,7 @@ describe('BrowserDocumentPage', () => {
     await store.save(snap)
     await act(async () => {
       renderInRouter(
-        <BrowserDocumentPage
-          loro={store.loro}
-          store={store.index}
-          pointer={store.pointer}
-          clock={store.clock}
-        />,
+        <BrowserDocumentPage store={store.index} pointer={store.pointer} clock={store.clock} />,
       )
     })
     expect(screen.getByRole('main')).toBeTruthy()
@@ -131,12 +99,7 @@ describe('BrowserDocumentPage', () => {
     )
     await act(async () => {
       renderInRouter(
-        <BrowserDocumentPage
-          loro={store.loro}
-          store={store.index}
-          pointer={store.pointer}
-          clock={store.clock}
-        />,
+        <BrowserDocumentPage store={store.index} pointer={store.pointer} clock={store.clock} />,
       )
     })
     expect(screen.getByRole('alert')).toBeTruthy()
@@ -157,12 +120,7 @@ describe('BrowserDocumentPage', () => {
     )
     await act(async () => {
       renderInRouter(
-        <BrowserDocumentPage
-          loro={store.loro}
-          store={store.index}
-          pointer={store.pointer}
-          clock={store.clock}
-        />,
+        <BrowserDocumentPage store={store.index} pointer={store.pointer} clock={store.clock} />,
       )
     })
     // The degraded banner must not be a dead end: a recovery action mints a fresh canvas.
@@ -190,12 +148,7 @@ describe('BrowserDocumentPage', () => {
     }
     await act(async () => {
       renderInRouter(
-        <BrowserDocumentPage
-          loro={store.loro}
-          store={store.index}
-          pointer={store.pointer}
-          clock={store.clock}
-        />,
+        <BrowserDocumentPage store={store.index} pointer={store.pointer} clock={store.clock} />,
       )
     })
     const startFresh = screen.getByRole('button', { name: /start fresh/i })
@@ -216,12 +169,7 @@ describe('BrowserDocumentPage', () => {
     await store.save(snap)
     await act(async () => {
       renderInRouter(
-        <BrowserDocumentPage
-          loro={store.loro}
-          store={store.index}
-          pointer={store.pointer}
-          clock={store.clock}
-        />,
+        <BrowserDocumentPage store={store.index} pointer={store.pointer} clock={store.clock} />,
       )
     })
     // The kebab lives in the LAZY WorkspaceTopBar: findByRole inside act()
@@ -246,12 +194,7 @@ describe('BrowserDocumentPage', () => {
     await store.save(snap)
     await act(async () => {
       renderInRouter(
-        <BrowserDocumentPage
-          loro={store.loro}
-          store={store.index}
-          pointer={store.pointer}
-          clock={store.clock}
-        />,
+        <BrowserDocumentPage store={store.index} pointer={store.pointer} clock={store.clock} />,
       )
     })
     await openDeleteConfirm()
@@ -270,25 +213,35 @@ describe('BrowserDocumentPage', () => {
     const store = new BrowserStoreDouble()
     await store.setDefaultDocumentId('069CFJNRVY147ADGKPSWZ258BE')
     await store.save(snap)
-    const loro = store.loro
-    const seed = new Loro()
-    seed.getList('elements').push({ id: 'rect-1' })
-    await loro.save('069CFJNRVY147ADGKPSWZ258BE', seed.export({ mode: 'snapshot' }))
     await act(async () => {
       renderInRouter(
-        <BrowserDocumentPage
-          store={store.index}
-          pointer={store.pointer}
-          clock={store.clock}
-          loro={loro}
-        />,
+        <BrowserDocumentPage store={store.index} pointer={store.pointer} clock={store.clock} />,
       )
     })
     await openDocumentOpsMenu()
-    fireEvent.pointerUp(await documentOpsItem(/duplicate/i))
+    fireEvent.pointerUp(await documentOpsItem('Duplicate'))
     await waitFor(() => {
-      expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('untitled (copy)')
+      expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Untitled (copy)')
     })
+  })
+
+  it('asks for a copy without comments from More actions and switches to it', async () => {
+    vi.useRealTimers()
+    const store = new BrowserStoreDouble()
+    await store.setDefaultDocumentId('069CFJNRVY147ADGKPSWZ258BE')
+    await store.save(snap)
+    const asked = vi.spyOn(store.index, 'duplicateDocument')
+    await act(async () => {
+      renderInRouter(
+        <BrowserDocumentPage store={store.index} pointer={store.pointer} clock={store.clock} />,
+      )
+    })
+    await openDocumentOpsMenu()
+    fireEvent.pointerUp(await documentOpsItem('Duplicate without comments'))
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Untitled (copy)')
+    })
+    expect(asked).toHaveBeenCalledWith(expect.objectContaining({ withoutAnnotations: true }))
   })
 
   it('disables the Duplicate button while a duplicate is in flight, and double-clicking produces exactly one copy', async () => {
@@ -296,10 +249,6 @@ describe('BrowserDocumentPage', () => {
     const store = new BrowserStoreDouble()
     await store.setDefaultDocumentId('069CFJNRVY147ADGKPSWZ258BE')
     await store.save(snap)
-    const loro = store.loro
-    const seed = new Loro()
-    seed.getList('elements').push({ id: 'rect-1' })
-    await loro.save('069CFJNRVY147ADGKPSWZ258BE', seed.export({ mode: 'snapshot' }))
     // Hold the copy so the in-flight window is observable and long enough
     // for a second click to land before the first duplicate resolves.
     let releaseCopy: (() => void) | undefined
@@ -312,34 +261,29 @@ describe('BrowserDocumentPage', () => {
     }
     await act(async () => {
       renderInRouter(
-        <BrowserDocumentPage
-          store={store.index}
-          pointer={store.pointer}
-          clock={store.clock}
-          loro={loro}
-        />,
+        <BrowserDocumentPage store={store.index} pointer={store.pointer} clock={store.clock} />,
       )
     })
     await openDocumentOpsMenu()
-    fireEvent.pointerUp(await documentOpsItem(/duplicate/i))
+    fireEvent.pointerUp(await documentOpsItem('Duplicate'))
     // The menu closes on select; while the duplicate is in flight the item
     // is disabled, so a second attempt from the reopened menu is inert.
     await openDocumentOpsMenu()
-    const inFlightItem = await documentOpsItem(/duplicate/i)
+    const inFlightItem = await documentOpsItem('Duplicate')
     await waitFor(() => expect(inFlightItem.getAttribute('aria-disabled')).toBe('true'))
     fireEvent.pointerUp(inFlightItem)
     await act(async () => {
       releaseCopy?.()
     })
     await waitFor(() => {
-      expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('untitled (copy)')
+      expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Untitled (copy)')
     })
     // The row remounts with the copy (keyed on canvas identity): the fresh
     // menu offers Duplicate enabled again.
     await openDocumentOpsMenu()
-    expect((await documentOpsItem(/duplicate/i)).getAttribute('aria-disabled')).toBeNull()
+    expect((await documentOpsItem('Duplicate')).getAttribute('aria-disabled')).toBeNull()
     const list = await store.listDocuments()
-    expect(list.filter((c) => c.name === 'untitled (copy)')).toHaveLength(1)
+    expect(list.filter((c) => c.name === 'Untitled (copy)')).toHaveLength(1)
   })
 
   it('shows an alert and re-enables the Duplicate button when duplicateDocument fails', async () => {
@@ -347,30 +291,23 @@ describe('BrowserDocumentPage', () => {
     const store = new BrowserStoreDouble()
     await store.setDefaultDocumentId('069CFJNRVY147ADGKPSWZ258BE')
     await store.save(snap)
-    const loro = store.loro
-    await loro.save('069CFJNRVY147ADGKPSWZ258BE', new Loro().export({ mode: 'snapshot' }))
     await act(async () => {
       renderInRouter(
-        <BrowserDocumentPage
-          store={store.index}
-          pointer={store.pointer}
-          clock={store.clock}
-          loro={loro}
-        />,
+        <BrowserDocumentPage store={store.index} pointer={store.pointer} clock={store.clock} />,
       )
     })
-    // Break the content write only once the canvas has loaded, so the
-    // operations kebab is offered and the refused copy surfaces as an alert
-    // on an otherwise healthy page.
-    loro.shouldThrow = true
+    // Break the copy only once the canvas has loaded, so the operations kebab
+    // is offered and the refused copy surfaces as an alert on an otherwise
+    // healthy page.
+    store.index.duplicateDocument = () => Promise.reject(new Error('duplicate failed'))
     await openDocumentOpsMenu()
-    fireEvent.pointerUp(await documentOpsItem(/duplicate/i))
-    expect((await screen.findByRole('alert')).textContent).toContain('loro save failed')
+    fireEvent.pointerUp(await documentOpsItem('Duplicate'))
+    expect((await screen.findByRole('alert')).textContent).toContain('duplicate failed')
     // No switch happened — still on the source canvas. (Asserted before
     // reopening the menu: Radix's modal dropdown aria-hides the page.)
-    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('untitled')
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Untitled')
     await openDocumentOpsMenu()
-    expect((await documentOpsItem(/duplicate/i)).getAttribute('aria-disabled')).toBeNull()
+    expect((await documentOpsItem('Duplicate')).getAttribute('aria-disabled')).toBeNull()
   })
 
   it('Copy as JSON Canvas puts the extended document on the clipboard', async () => {
@@ -389,12 +326,7 @@ describe('BrowserDocumentPage', () => {
     })
     await act(async () => {
       renderInRouter(
-        <BrowserDocumentPage
-          loro={store.loro}
-          store={store.index}
-          pointer={store.pointer}
-          clock={store.clock}
-        />,
+        <BrowserDocumentPage store={store.index} pointer={store.pointer} clock={store.clock} />,
       )
     })
     await openDocumentOpsMenu()
@@ -412,12 +344,7 @@ describe('BrowserDocumentPage', () => {
     await store.save(snap)
     await act(async () => {
       renderInRouter(
-        <BrowserDocumentPage
-          loro={store.loro}
-          store={store.index}
-          pointer={store.pointer}
-          clock={store.clock}
-        />,
+        <BrowserDocumentPage store={store.index} pointer={store.pointer} clock={store.clock} />,
       )
     })
     // One object, one action menu (ADR-0006). Counted BEFORE opening: an open
@@ -433,7 +360,7 @@ describe('BrowserDocumentPage', () => {
     // so what this page owns is that the row is HERE and nowhere else.
     expect(await documentOpsItem(/^export…$/i)).toBeTruthy()
     expect(screen.queryByText(/export as png/i)).toBeNull()
-    expect(await documentOpsItem(/duplicate/i)).toBeTruthy()
+    expect(await documentOpsItem('Duplicate')).toBeTruthy()
     expect(await documentOpsItem(/^delete$/i)).toBeTruthy()
   })
 
@@ -443,12 +370,7 @@ describe('BrowserDocumentPage', () => {
     await store.save(snap)
     await act(async () => {
       renderInRouter(
-        <BrowserDocumentPage
-          loro={store.loro}
-          store={store.index}
-          pointer={store.pointer}
-          clock={store.clock}
-        />,
+        <BrowserDocumentPage store={store.index} pointer={store.pointer} clock={store.clock} />,
       )
     })
     // No save state is drawn for a document whose writes land: neither a
@@ -466,12 +388,7 @@ describe('BrowserDocumentPage', () => {
     await store.save(snap)
     await act(async () => {
       renderInRouter(
-        <BrowserDocumentPage
-          loro={store.loro}
-          store={store.index}
-          pointer={store.pointer}
-          clock={store.clock}
-        />,
+        <BrowserDocumentPage store={store.index} pointer={store.pointer} clock={store.clock} />,
       )
     })
     // No save state in the row: the shell mark answers for the keeper, and
@@ -516,12 +433,7 @@ describe('BrowserDocumentPage', () => {
     }
     await act(async () => {
       renderInRouter(
-        <BrowserDocumentPage
-          loro={base.loro}
-          store={base.index}
-          pointer={base.pointer}
-          clock={base.clock}
-        />,
+        <BrowserDocumentPage store={base.index} pointer={base.pointer} clock={base.clock} />,
       )
     })
     // A real save-failure round trip through SpatialEditor's onChange needs a
@@ -552,12 +464,7 @@ describe('BrowserDocumentPage', () => {
     observer.observe(document.body, { childList: true, subtree: true })
     try {
       renderInRouter(
-        <BrowserDocumentPage
-          loro={base.loro}
-          store={base.index}
-          pointer={base.pointer}
-          clock={base.clock}
-        />,
+        <BrowserDocumentPage store={base.index} pointer={base.pointer} clock={base.clock} />,
       )
       const title = await screen.findByRole('textbox', { name: /title/i })
       fireEvent.change(title, { target: { value: 'Renamed while the store is down' } })
@@ -579,12 +486,7 @@ describe('BrowserDocumentPage', () => {
     await store.save(snap)
     await act(async () => {
       renderInRouter(
-        <BrowserDocumentPage
-          loro={store.loro}
-          store={store.index}
-          pointer={store.pointer}
-          clock={store.clock}
-        />,
+        <BrowserDocumentPage store={store.index} pointer={store.pointer} clock={store.clock} />,
       )
     })
     await openDeleteConfirm()
@@ -606,33 +508,25 @@ describe('BrowserDocumentPage', () => {
     await store.save(snap)
     await act(async () => {
       renderInRouter(
-        <BrowserDocumentPage
-          loro={store.loro}
-          store={store.index}
-          pointer={store.pointer}
-          clock={store.clock}
-        />,
+        <BrowserDocumentPage store={store.index} pointer={store.pointer} clock={store.clock} />,
       )
     })
     const heading = screen.getByRole('heading', { level: 1 })
-    expect(heading.textContent).toBe('untitled')
+    expect(heading.textContent).toBe('Untitled')
     // WorkspaceTopBar mounts through a lazy chunk; wait for it to resolve.
     expect(await screen.findByRole('button', { name: 'More actions' })).toBeTruthy()
   })
 
+  // At a path somebody chose, so the rename is the name alone: a generated
+  // path would also move the document, which needs the real stores.
   it('renaming through the title field updates the heading and flushes a save', async () => {
     vi.useRealTimers()
     const store = new BrowserStoreDouble()
     await store.setDefaultDocumentId('069CFJNRVY147ADGKPSWZ258BE')
-    await store.save(snap)
+    await store.save({ ...snap, path: 'chosen' })
     await act(async () => {
       renderInRouter(
-        <BrowserDocumentPage
-          loro={store.loro}
-          store={store.index}
-          pointer={store.pointer}
-          clock={store.clock}
-        />,
+        <BrowserDocumentPage store={store.index} pointer={store.pointer} clock={store.clock} />,
       )
     })
     const titleInput = await screen.findByRole('textbox', { name: /^title$/i })
@@ -656,12 +550,7 @@ describe('BrowserDocumentPage', () => {
     await store.save(snap)
     await act(async () => {
       renderInRouter(
-        <BrowserDocumentPage
-          loro={store.loro}
-          store={store.index}
-          pointer={store.pointer}
-          clock={store.clock}
-        />,
+        <BrowserDocumentPage store={store.index} pointer={store.pointer} clock={store.clock} />,
       )
     })
     const heading = () => screen.getByRole('heading', { level: 1 }).textContent
@@ -672,14 +561,14 @@ describe('BrowserDocumentPage', () => {
     await waitFor(() => expect(heading()).toBe('Half typed'))
 
     fireEvent.keyDown(titleInput, { key: 'Escape' })
-    await waitFor(() => expect(heading()).toBe('untitled'))
+    await waitFor(() => expect(heading()).toBe('Untitled'))
 
     // Settle everything still in flight before believing it: the defect is a
     // LATER write winning, which a first-match assertion sails straight past.
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 50))
     })
-    expect(heading()).toBe('untitled')
+    expect(heading()).toBe('Untitled')
     expect((await store.load('069CFJNRVY147ADGKPSWZ258BE'))?.name).toBeNull()
   })
 
@@ -689,12 +578,7 @@ describe('BrowserDocumentPage', () => {
     await store.save(snap)
     await act(async () => {
       renderInRouter(
-        <BrowserDocumentPage
-          loro={store.loro}
-          store={store.index}
-          pointer={store.pointer}
-          clock={store.clock}
-        />,
+        <BrowserDocumentPage store={store.index} pointer={store.pointer} clock={store.clock} />,
       )
     })
     expect(screen.queryByRole('button', { name: /add rectangle/i })).toBeNull()
@@ -725,7 +609,6 @@ describe('BrowserDocumentPage', () => {
             store={store.index}
             pointer={store.pointer}
             clock={store.clock}
-            loro={new FakeLoroStore()}
             initialPath="deep-linked"
           />
         </MemoryRouter>,
@@ -750,12 +633,7 @@ describe('BrowserDocumentPage', () => {
 
     await act(async () => {
       renderInRouter(
-        <BrowserDocumentPage
-          store={store.index}
-          pointer={store.pointer}
-          clock={store.clock}
-          loro={new FakeLoroStore()}
-        />,
+        <BrowserDocumentPage store={store.index} pointer={store.pointer} clock={store.clock} />,
       )
     })
     await act(async () => {
@@ -802,12 +680,7 @@ describe('BrowserDocumentPage', () => {
       })
       await act(async () => {
         renderInRouter(
-          <BrowserDocumentPage
-            store={store.index}
-            pointer={store.pointer}
-            clock={store.clock}
-            loro={new FakeLoroStore()}
-          />,
+          <BrowserDocumentPage store={store.index} pointer={store.pointer} clock={store.clock} />,
         )
       })
       assertNoSetStateInRenderWarning(errorSpy)
@@ -825,12 +698,7 @@ describe('BrowserDocumentPage', () => {
       await store.save(snap)
       await act(async () => {
         renderInRouter(
-          <BrowserDocumentPage
-            loro={store.loro}
-            store={store.index}
-            pointer={store.pointer}
-            clock={store.clock}
-          />,
+          <BrowserDocumentPage store={store.index} pointer={store.pointer} clock={store.clock} />,
         )
       })
       // No sentence-length CTA sits in the page chrome...
@@ -857,12 +725,7 @@ describe('BrowserDocumentPage', () => {
       await store.save(snap)
       await act(async () => {
         renderInRouter(
-          <BrowserDocumentPage
-            loro={store.loro}
-            store={store.index}
-            pointer={store.pointer}
-            clock={store.clock}
-          />,
+          <BrowserDocumentPage store={store.index} pointer={store.pointer} clock={store.clock} />,
         )
       })
       expect(screen.queryByRole('switch')).toBeNull()
@@ -878,12 +741,7 @@ describe('BrowserDocumentPage', () => {
       await store.save(snap)
       await act(async () => {
         renderInRouter(
-          <BrowserDocumentPage
-            loro={store.loro}
-            store={store.index}
-            pointer={store.pointer}
-            clock={store.clock}
-          />,
+          <BrowserDocumentPage store={store.index} pointer={store.pointer} clock={store.clock} />,
         )
       })
       expect(screen.getAllByRole('button', { name: 'More actions' })).toHaveLength(1)
@@ -906,12 +764,7 @@ describe('BrowserDocumentPage', () => {
       })
       await act(async () => {
         renderInRouter(
-          <BrowserDocumentPage
-            store={store.index}
-            pointer={store.pointer}
-            clock={store.clock}
-            loro={new FakeLoroStore()}
-          />,
+          <BrowserDocumentPage store={store.index} pointer={store.pointer} clock={store.clock} />,
         )
       })
       await screen.findByRole('button', { name: 'More actions' })
@@ -925,12 +778,7 @@ describe('a plain load', () => {
   it('does not create extras on a plain load', async () => {
     const store = new BrowserStoreDouble()
     renderInRouter(
-      <BrowserDocumentPage
-        store={store.index}
-        pointer={store.pointer}
-        clock={store.clock}
-        loro={new FakeLoroStore()}
-      />,
+      <BrowserDocumentPage store={store.index} pointer={store.pointer} clock={store.clock} />,
     )
     await waitFor(async () => {
       expect((await store.listDocuments()).length).toBe(1)
@@ -949,12 +797,7 @@ describe('BrowserDocumentPage — initial tool follows the canvas shape', () => 
     await store.save(snap)
     await act(async () => {
       renderInRouter(
-        <BrowserDocumentPage
-          store={store.index}
-          pointer={store.pointer}
-          clock={store.clock}
-          loro={new FakeLoroStore()}
-        />,
+        <BrowserDocumentPage store={store.index} pointer={store.pointer} clock={store.clock} />,
       )
     })
     expect(
@@ -969,12 +812,7 @@ describe('BrowserDocumentPage — initial tool follows the canvas shape', () => 
     await store.save(snap)
     await act(async () => {
       renderInRouter(
-        <BrowserDocumentPage
-          store={store.index}
-          pointer={store.pointer}
-          clock={store.clock}
-          loro={new FakeLoroStore()}
-        />,
+        <BrowserDocumentPage store={store.index} pointer={store.pointer} clock={store.clock} />,
       )
     })
     expect(

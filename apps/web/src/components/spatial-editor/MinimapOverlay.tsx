@@ -14,12 +14,23 @@
  */
 import type { VisualSymbolFacet } from '@kamiazya/whiteboard-plugin-visual'
 import { canDrawSymbol, SymbolMark } from '@kamiazya/whiteboard-plugin-visual/ui'
+import { Map as MapIcon } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { readMinimapOpen, writeMinimapOpen } from '../../lib/minimap-visibility.js'
 import {
   fitMinimap,
   type MinimapBox,
+  type MinimapFit,
+  type MinimapStroke,
   projectBox,
+  projectStrokeSegments,
+  strokeBounds,
   unprojectPoint,
 } from '../../lib/spatial/minimap.js'
+import { cn } from '../../lib/utils.js'
+import { DOCK_BUTTON_CLASS, TOGGLE_STATE_CLASS } from '../ui/dock-button.js'
+import { useBottomChromeClearance } from './use-bottom-chrome-clearance.js'
+import { keyboardAvoidanceSubject } from './use-keyboard-avoidance.js'
 
 const PADDING_PX = 6
 
@@ -70,28 +81,156 @@ export interface MinimapOverlayProps {
    * same way the fitting geometry knows nothing about the DOM.
    */
   readonly boxes: readonly MinimapNode[]
+  /** Drawn ink, in canvas space, colour already resolved like the boxes'. */
+  readonly strokes?: readonly MinimapStroke[]
   /** The canvas-space rect currently visible in the editor. */
   readonly viewportRect: MinimapBox
   readonly width: number
   readonly height: number
   /** Called with the canvas-space point the viewport should centre on. */
   readonly onNavigate: (point: { x: number; y: number }) => void
+  /**
+   * The editor is too narrow to hold the overview beside the dock, so it sits
+   * behind a corner button above the dock and starts hidden.
+   */
+  readonly collapsible?: boolean
 }
 
-export function MinimapOverlay({
+/**
+ * Where the toggle sits until it has measured the dock: clear of a one-row
+ * dock (its height plus the bottom offset) with a gap. Once measured it stands
+ * above whatever bottom chrome reaches under it — a dock folded onto two rows,
+ * the Draw options — which a fixed offset cannot know.
+ */
+const TOGGLE_BOTTOM = 'bottom-[calc(5rem+env(safe-area-inset-bottom))]'
+/** Where the opened overview stands: 3.5rem above its toggle, once the toggle has measured. */
+const aboveToggle = (toggleLift: number | undefined): string | undefined =>
+  toggleLift === undefined ? undefined : `calc(${toggleLift}px + 3.5rem)`
+const RAISED_BOTTOM = 'bottom-[calc(8.5rem+env(safe-area-inset-bottom))]'
+
+/**
+ * Whether a text entry inside the surrounding editor root has focus. The
+ * overview shares the bottom-right corner with the formatting bar and the
+ * on-screen keyboard's strip, so while someone types it can only cover the
+ * thing being typed into or sit clipped behind the bar; it returns when the
+ * entry loses focus. `anchor` is a childless marker inside that root — the
+ * overlay has no element of its own to ask.
+ */
+function useTextEntryFocused(anchor: React.RefObject<HTMLElement | null>): boolean {
+  const [focused, setFocused] = useState(false)
+  useEffect(() => {
+    const root = anchor.current?.parentElement
+    if (root === null || root === undefined) return
+    const refresh = () => setFocused(keyboardAvoidanceSubject(root) !== null)
+    document.addEventListener('focusin', refresh)
+    document.addEventListener('focusout', refresh)
+    refresh()
+    return () => {
+      document.removeEventListener('focusin', refresh)
+      document.removeEventListener('focusout', refresh)
+    }
+  }, [anchor])
+  return focused
+}
+
+/** The bottom-centred chrome the overview's toggle stands clear of: the dock, and the Draw options above it. */
+const BOTTOM_CHROME = '[data-testid="tool-palette"], [data-testid="draw-options"]'
+
+export function MinimapOverlay({ collapsible = false, ...props }: MinimapOverlayProps) {
+  const [open, setOpen] = useState(readMinimapOpen)
+  const anchor = useRef<HTMLSpanElement>(null)
+  const typing = useTextEntryFocused(anchor)
+  const marker = <span ref={anchor} hidden />
+  const [toggleWrap, toggleLift] = useBottomChromeClearance<HTMLDivElement>(
+    collapsible && !typing,
+    BOTTOM_CHROME,
+  )
+  if (typing) return <>{marker}</>
+  if (!collapsible) {
+    return (
+      <>
+        {marker}
+        <MinimapSurface {...props} />
+      </>
+    )
+  }
+  return (
+    <>
+      {marker}
+      <div
+        ref={toggleWrap}
+        data-editor-overlay
+        data-testid="minimap-toggle-wrap"
+        style={{ bottom: toggleLift }}
+        className={cn(
+          'absolute right-[calc(0.75rem+env(safe-area-inset-right))] z-10 rounded-lg border bg-background p-0.5 shadow-md',
+          TOGGLE_BOTTOM,
+        )}
+      >
+        <MinimapToggle
+          open={open}
+          onToggle={() => {
+            writeMinimapOpen(!open)
+            setOpen(!open)
+          }}
+        />
+      </div>
+      {open && <MinimapSurface {...props} raised raisedBottom={aboveToggle(toggleLift)} />}
+    </>
+  )
+}
+
+function MinimapToggle({
+  open,
+  onToggle,
+}: {
+  readonly open: boolean
+  readonly onToggle: () => void
+}) {
+  return (
+    <button
+      type="button"
+      data-testid="minimap-toggle"
+      aria-label={open ? 'Hide overview' : 'Show overview'}
+      aria-expanded={open}
+      onClick={onToggle}
+      className={`${DOCK_BUTTON_CLASS} ${TOGGLE_STATE_CLASS}`}
+    >
+      <MapIcon aria-hidden="true" className="size-4" />
+    </button>
+  )
+}
+
+/** Centres the canvas on the overview point under the pointer. */
+function navigateFrom(
+  event: React.PointerEvent<HTMLDivElement>,
+  fit: ReturnType<typeof fitMinimap>,
+  onNavigate: MinimapOverlayProps['onNavigate'],
+): void {
+  const rect = event.currentTarget.getBoundingClientRect()
+  onNavigate(unprojectPoint({ x: event.clientX - rect.left, y: event.clientY - rect.top }, fit))
+}
+
+function MinimapSurface({
   boxes,
+  strokes = [],
   viewportRect,
   width,
   height,
   onNavigate,
-}: MinimapOverlayProps) {
-  const fit = fitMinimap(boxes, viewportRect, { width, height }, PADDING_PX)
+  raised = false,
+  raisedBottom,
+}: Omit<MinimapOverlayProps, 'collapsible'> & {
+  readonly raised?: boolean
+  /** Where a raised overview stands, once its toggle has measured where it stands. */
+  readonly raisedBottom?: string | undefined
+}) {
+  const content = [...boxes, ...strokes.map(strokeBounds)]
+  const fit = fitMinimap(content, viewportRect, { width, height }, PADDING_PX)
   const marker = projectBox(viewportRect, fit)
-
-  const navigateTo = (event: React.PointerEvent<HTMLDivElement>) => {
-    const rect = event.currentTarget.getBoundingClientRect()
-    onNavigate(unprojectPoint({ x: event.clientX - rect.left, y: event.clientY - rect.top }, fit))
-  }
+  const [surface, lift] = useBottomChromeClearance<HTMLDivElement>(!raised, BOTTOM_CHROME)
+  const navigateTo = (event: React.PointerEvent<HTMLDivElement>) =>
+    navigateFrom(event, fit, onNavigate)
 
   return (
     // Not a <button>: the target is a POSITION, not an action, so the useful
@@ -99,21 +238,26 @@ export function MinimapOverlay({
     // control whose activation point no keypress can express. Hidden from
     // assistive tech for the same reason — it duplicates the canvas.
     <div
+      ref={surface}
       // The editor root treats a press anywhere outside an opted-in overlay
       // as canvas: without this, pressing the minimap ALSO starts a marquee
       // in Select mode or a pan in Hand mode, underneath the navigation it
       // was meant to perform.
       data-editor-overlay
+      data-viewport-corner
       data-testid="minimap"
       aria-hidden="true"
-      style={{ width, height }}
+      style={{ width, height, bottom: raised ? raisedBottom : lift }}
       // z-10 matches the dock. Without a stacking context of its own the
       // scene paints over the overview — it is later in the DOM and its
       // nodes are positioned, so document order wins.
       // Safe-area offsets for the same reason the dock carries one: in
       // fullscreen this corner is the screen corner, under the home
       // indicator and — rotated — under the display cutout.
-      className="absolute bottom-[calc(1rem+env(safe-area-inset-bottom))] right-[calc(1rem+env(safe-area-inset-right))] z-10 overflow-hidden rounded-md border bg-background/80 shadow-sm"
+      className={cn(
+        'absolute right-[calc(1rem+env(safe-area-inset-right))] z-10 overflow-hidden rounded-md border bg-background shadow-sm',
+        raised ? RAISED_BOTTOM : 'bottom-[calc(1rem+env(safe-area-inset-bottom))]',
+      )}
       onPointerDown={navigateTo}
       onPointerMove={(event) => {
         // Only while the button is held — a pointer merely passing over the
@@ -157,22 +301,11 @@ export function MinimapOverlay({
               height,
             }}
           >
-            {marked && box.symbol !== undefined ? (
-              <span
-                data-testid="minimap-symbol"
-                className="leading-none"
-                // The span is the glyph's own size rather than a fraction of
-                // it: an emoji is text at `fontSize` and a vendored icon is an
-                // SVG with no intrinsic size that fills its box, so the two
-                // only land at the same size when the box and the font agree.
-                style={{ fontSize: SYMBOL_PX, width: SYMBOL_PX, height: SYMBOL_PX }}
-              >
-                <SymbolMark symbol={box.symbol} />
-              </span>
-            ) : null}
+            {marked && box.symbol !== undefined ? <MinimapMark symbol={box.symbol} /> : null}
           </div>
         )
       })}
+      <MinimapStrokes strokes={strokes} fit={fit} />
       <div
         data-testid="minimap-viewport"
         className="absolute border border-primary"
@@ -184,5 +317,70 @@ export function MinimapOverlay({
         }}
       />
     </div>
+  )
+}
+
+/** Drawn ink, as hairlines over the boxes. */
+function MinimapStrokes({
+  strokes,
+  fit,
+}: {
+  readonly strokes: readonly MinimapStroke[]
+  readonly fit: MinimapFit
+}) {
+  // Keyed on the fit's numbers, not the object: the surface re-renders on
+  // every pan frame with a fresh fit, while the strokes' geometry only moves
+  // when the board or the fitted scale does.
+  const { scale, originX, originY } = fit
+  const projected = useMemo(
+    () => strokes.map((stroke) => projectStrokeSegments(stroke, { scale, originX, originY })),
+    [strokes, scale, originX, originY],
+  )
+  return (
+    <>
+      {strokes.map((stroke, index) => (
+        // Hairlines rather than an <svg> polyline, for the reason the header
+        // gives: a second SVG in the editor would answer for the scene.
+        // Drawn over the boxes, as ink sits over what it was drawn on.
+        <div key={`stroke:${index}`} data-testid="minimap-stroke">
+          {(projected[index] ?? []).map((segment, i) => (
+            <div
+              // Runs carry no id; their order along the stroke does.
+              key={`${i}:${segment.x},${segment.y}`}
+              className={cn(
+                'absolute h-px origin-left',
+                stroke.color === undefined && 'bg-foreground/70',
+              )}
+              style={{
+                background: stroke.color,
+                left: segment.x,
+                top: segment.y,
+                // At least a pixel, so a dot of ink still shows the way a
+                // sub-pixel box does.
+                width: Math.max(1, segment.length),
+                transform: `rotate(${segment.angle}rad)`,
+              }}
+            />
+          ))}
+        </div>
+      ))}
+    </>
+  )
+}
+
+/** A node's symbol at the one size the overview draws every mark at. */
+function MinimapMark({ symbol }: { readonly symbol: VisualSymbolFacet }) {
+  return (
+    <span
+      data-testid="minimap-symbol"
+      className="leading-none"
+      // The span is the glyph's own size rather than a fraction of
+      // it: an emoji is text at `fontSize` and a vendored icon is an
+      // SVG with no intrinsic size that fills its box, so the two
+      // only land at the same size when the box and the font agree.
+      style={{ fontSize: SYMBOL_PX, width: SYMBOL_PX, height: SYMBOL_PX }}
+    >
+      <SymbolMark symbol={symbol} />
+    </span>
   )
 }

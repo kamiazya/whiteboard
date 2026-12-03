@@ -76,10 +76,11 @@ describe('buildTarballSmokeChildEnv', () => {
     expect(childEnv.PATH).toBe('/usr/bin')
   })
 
-  it('is a no-op when WHITEBOARD_DEV is already absent from the parent env', () => {
-    const processEnv = { PATH: '/usr/bin' }
-
-    const childEnv = buildTarballSmokeChildEnv(processEnv)
+  it('drops WHITEBOARD_CORE_DIR, so only the core the tarball carries can answer', () => {
+    const childEnv = buildTarballSmokeChildEnv({
+      PATH: '/usr/bin',
+      WHITEBOARD_CORE_DIR: '/checkout/artifacts',
+    })
 
     expect(childEnv).toEqual({ PATH: '/usr/bin' })
   })

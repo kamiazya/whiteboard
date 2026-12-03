@@ -1,5 +1,19 @@
 import type { CheckpointScheduler } from '@kamiazya/whiteboard-history'
-import type { LoroDoc } from 'loro-crdt'
+
+/**
+ * What a pending checkpoint carries to say what state it would record: a read
+ * of the keeper for the frontier, asked when the checkpoint is about to be
+ * taken, never when the signal arrives.
+ */
+type CheckpointSubject = () => Uint8Array | Promise<Uint8Array>
+
+/** The scheduler over the daemon's documents. */
+export type DocumentCheckpointScheduler = CheckpointScheduler<CheckpointSubject>
+
+/** A subject's frontier as the bytes the scheduler compares and never decodes. */
+export function documentFrontier(subject: CheckpointSubject): Uint8Array | Promise<Uint8Array> {
+  return subject()
+}
 
 /**
  * The one automatic-checkpoint scheduler, shared by every path that writes a
@@ -22,9 +36,9 @@ import type { LoroDoc } from 'loro-crdt'
  * that ever needs a per-workspace quiet window or actor swaps this for a
  * lookup keyed by workspace id.
  */
-let installed: CheckpointScheduler | null = null
+let installed: DocumentCheckpointScheduler | null = null
 
-export function installAutoCheckpoint(scheduler: CheckpointScheduler): void {
+export function installAutoCheckpoint(scheduler: DocumentCheckpointScheduler): void {
   installed = scheduler
 }
 
@@ -33,8 +47,12 @@ export function uninstallAutoCheckpointForTests(): void {
 }
 
 /** "This document just changed" — a no-op while no scheduler is installed. */
-export function checkpointAfterWrite(workspaceId: string, path: string, doc: LoroDoc): void {
-  installed?.(workspaceId, path, doc)
+export function checkpointAfterWrite(
+  workspaceId: string,
+  path: string,
+  subject: CheckpointSubject,
+): void {
+  installed?.(workspaceId, path, subject)
 }
 
 /**

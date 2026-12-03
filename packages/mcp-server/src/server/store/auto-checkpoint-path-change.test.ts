@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { type CheckpointScheduler, createCheckpointScheduler } from '@kamiazya/whiteboard-history'
+import { createCheckpointScheduler } from '@kamiazya/whiteboard-history'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 let tempDir: string
@@ -17,9 +17,11 @@ vi.mock('../config.js', () => ({
 
 const { getDb } = await import('./db/index.js')
 const { prepareDataDir } = await import('./db/prepare.js')
-const { installAutoCheckpoint, uninstallAutoCheckpointForTests } = await import(
+const { documentFrontier, installAutoCheckpoint, uninstallAutoCheckpointForTests } = await import(
   './auto-checkpoint.js'
 )
+type CheckpointSubject = Parameters<import('./auto-checkpoint.js').DocumentCheckpointScheduler>[2]
+type DocumentCheckpointScheduler = import('./auto-checkpoint.js').DocumentCheckpointScheduler
 const { disposeAutoCompact } = await import('./auto-compact.js')
 const { createContainer, resolveServerDeps } = await import('../../di/container.js')
 const { createSelfHostStoreLocalModule } = await import('../../di/store-local.module.js')
@@ -35,13 +37,14 @@ const { wbDocumentCreate, wbDocumentMove, wbDocumentDelete, createCanvasEditTool
 describe('a pending automatic checkpoint when its document moves or is deleted', () => {
   const saved: string[] = []
   const failed: string[] = []
-  let scheduler: CheckpointScheduler
+  let scheduler: DocumentCheckpointScheduler
 
   beforeEach(async () => {
     tempDir = await mkdtemp(join(tmpdir(), 'wb-checkpoint-path-'))
     saved.length = 0
     failed.length = 0
-    scheduler = createCheckpointScheduler<void>({
+    scheduler = createCheckpointScheduler<CheckpointSubject, void>({
+      frontierOf: documentFrontier,
       quietMs: 60_000,
       save: async (_workspaceId, path) => {
         saved.push(path)
@@ -61,10 +64,14 @@ describe('a pending automatic checkpoint when its document moves or is deleted',
     await prepareDataDir(tempDir)
     const db = await getDb(tempDir)
     const deps = resolveServerDeps(createContainer(createSelfHostStoreLocalModule(db, tempDir)))
-    await deps.documentIndex.createWorkspace({ workspaceId: 'ws-1' })
-    const created = await wbDocumentCreate(deps, { workspaceId: 'ws-1', path, kind: 'spatial' })
+    await deps.documentIndex.createWorkspace({ workspaceId: '01ZVM89A4A1V9FS03Z9J64KEK1' })
+    const created = await wbDocumentCreate(deps, {
+      workspaceId: '01ZVM89A4A1V9FS03Z9J64KEK1',
+      path,
+      kind: 'spatial',
+    })
     await createCanvasEditTool(deps).execute({
-      workspaceId: 'ws-1',
+      workspaceId: '01ZVM89A4A1V9FS03Z9J64KEK1',
       documentId: created.documentId,
       ops: [
         {
@@ -78,7 +85,11 @@ describe('a pending automatic checkpoint when its document moves or is deleted',
 
   it('takes the checkpoint under the new path after a move through the tool', async () => {
     const { deps, documentId } = await editedDocument('before')
-    await wbDocumentMove(deps, { workspaceId: 'ws-1', documentId, path: 'after' })
+    await wbDocumentMove(deps, {
+      workspaceId: '01ZVM89A4A1V9FS03Z9J64KEK1',
+      documentId,
+      path: 'after',
+    })
     await scheduler.flush()
     expect(saved).toEqual(['after'])
     expect(failed).toEqual([])
@@ -86,7 +97,7 @@ describe('a pending automatic checkpoint when its document moves or is deleted',
 
   it('takes the checkpoint under the new path after the daemon rename path', async () => {
     await editedDocument('before')
-    await renameDocumentPath('ws-1', 'before', 'after')
+    await renameDocumentPath('01ZVM89A4A1V9FS03Z9J64KEK1', 'before', 'after')
     await scheduler.flush()
     expect(saved).toEqual(['after'])
     expect(failed).toEqual([])
@@ -94,7 +105,7 @@ describe('a pending automatic checkpoint when its document moves or is deleted',
 
   it('drops the checkpoint of a document deleted through the tool, without reporting a failure', async () => {
     const { deps, documentId } = await editedDocument('doomed')
-    await wbDocumentDelete(deps, { workspaceId: 'ws-1', documentId })
+    await wbDocumentDelete(deps, { workspaceId: '01ZVM89A4A1V9FS03Z9J64KEK1', documentId })
     await scheduler.flush()
     expect(saved).toEqual([])
     expect(failed).toEqual([])
@@ -102,7 +113,7 @@ describe('a pending automatic checkpoint when its document moves or is deleted',
 
   it('drops the checkpoint of a document deleted through the daemon path', async () => {
     await editedDocument('doomed')
-    await deleteDocument('ws-1', 'doomed')
+    await deleteDocument('01ZVM89A4A1V9FS03Z9J64KEK1', 'doomed')
     await scheduler.flush()
     expect(saved).toEqual([])
     expect(failed).toEqual([])

@@ -20,7 +20,10 @@ import { nodeText } from '@kamiazya/whiteboard-model'
 import { textNode } from '@kamiazya/whiteboard-model/test-utils'
 import { chunkSnapshot, reassembleSnapshot } from '@kamiazya/whiteboard-ports'
 import { describeDocumentStoreConformance } from '@kamiazya/whiteboard-ports/test-utils'
-import { DocumentStoreWorkspaceDocs } from '@kamiazya/whiteboard-workspace-index'
+import {
+  DocumentStoreWorkspaceDocs,
+  RecordStoreWorkspaceDocs,
+} from '@kamiazya/whiteboard-workspace-index'
 import { LoroDoc } from 'loro-crdt'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { blobsRoot } from '../tenant/data-layout.js'
@@ -40,12 +43,12 @@ const {
   saveDocument,
   loadDocument,
   cacheBackedWorkspaceDocs,
-  getDoc,
   resolveDocumentIdAtPath,
   workspaceRegistry,
 } = await import('./document-store.js')
-const { peekDoc } = await import('./doc-cache.js')
 const { WorkspaceRoutedDocumentStore } = await import('./workspace-plane.js')
+const { failWritesToWorkspaceRecord } = await import('./_test-workspace-record.js')
+const { _heldWorkspaceRecordForTests } = await import('./workspace-doc-cache.js')
 const { createIsolatedDb } = await import('./db/test-helpers.js')
 const { getDb } = await import('./db/index.js')
 const { LibsqlDocumentStore } = await import('./libsql/libsql-document-store.js')
@@ -100,14 +103,16 @@ async function stores() {
 
 it('a tool read (document ref) sees a daemon-route write, and a tool write lands on the tree', async () => {
   const { inner, routed } = await stores()
-  await saveDocument('ws-a', 'design', canvasDoc('route-written'), { kind: 'spatial' })
-  const rowId = await resolveDocumentIdAtPath('ws-a', 'design')
+  await saveDocument('01PAW75F73PVC402Y3V151KT6R', 'design', canvasDoc('route-written'), {
+    kind: 'spatial',
+  })
+  const rowId = await resolveDocumentIdAtPath('01PAW75F73PVC402Y3V151KT6R', 'design')
   if (rowId === null) throw new Error('document missing from the tree')
   const row = { id: rowId }
 
   // Tool read: the same content the route wrote.
   const loaded = await routed.loadSnapshot({
-    docRef: { kind: 'document', workspaceId: 'ws-a', documentId: row.id },
+    docRef: { kind: 'document', workspaceId: '01PAW75F73PVC402Y3V151KT6R', documentId: row.id },
   })
   expect(loaded).not.toBeNull()
   if (loaded === null) return
@@ -125,44 +130,45 @@ it('a tool read (document ref) sees a daemon-route write, and a tool write lands
     1_000_000,
   )
   await routed.saveSnapshot({
-    docRef: { kind: 'document', workspaceId: 'ws-a', documentId: row.id },
+    docRef: { kind: 'document', workspaceId: '01PAW75F73PVC402Y3V151KT6R', documentId: row.id },
     manifest,
     chunks,
     frontier: new Uint8Array(toolDoc.oplogVersion().encode()),
   })
-  expect(readText(await loadDocument('ws-a', 'design'))).toBe('tool-edited')
+  expect(readText(await loadDocument('01PAW75F73PVC402Y3V151KT6R', 'design'))).toBe('tool-edited')
   // Still nothing on the legacy per-document plane.
   expect(
     await inner.loadSnapshot({
-      docRef: { kind: 'document', workspaceId: 'ws-a', documentId: row.id },
+      docRef: { kind: 'document', workspaceId: '01PAW75F73PVC402Y3V151KT6R', documentId: row.id },
     }),
   ).toBeNull()
 })
 
-it('readFrontier answers for a tree-served document, and the stamp moves when its content does', async () => {
-  // ContentFactsCache (search / backlinks / tags) validates every cached
-  // fact by this frontier. The legacy per-document record it used to read
-  // is retired, so a null here silently blanks the whole search corpus —
-  // the exact shape `pnpm smoke:e2e`'s wb_document_search step caught.
+it('a load stamps a tree-served document with its content, and the stamp moves when the content does', async () => {
+  // ContentFactsCache validates cached facts on the listing's digest; the
+  // stamp a load answers is the same digest, which a save hands back as
+  // `basedOn` to say what it derived from.
   const { routed } = await stores()
-  await saveDocument('ws-a', 'design', canvasDoc('v1'), { kind: 'spatial' })
-  const rowId = await resolveDocumentIdAtPath('ws-a', 'design')
+  await saveDocument('01PAW75F73PVC402Y3V151KT6R', 'design', canvasDoc('v1'), { kind: 'spatial' })
+  const rowId = await resolveDocumentIdAtPath('01PAW75F73PVC402Y3V151KT6R', 'design')
   if (rowId === null) throw new Error('document missing from the tree')
-  const row = { id: rowId }
+  const docRef = {
+    kind: 'document',
+    workspaceId: '01PAW75F73PVC402Y3V151KT6R',
+    documentId: rowId,
+  } as const
 
-  const before = await routed.readFrontier({
-    docRef: { kind: 'document', workspaceId: 'ws-a', documentId: row.id },
-  })
-  expect(before).not.toBeNull()
-  if (before === null) return
+  const before = await routed.loadSnapshot({ docRef })
+  expect(before?.frontier.length).toBeGreaterThan(0)
+  const again = await routed.loadSnapshot({ docRef })
+  expect(Buffer.from(again?.frontier ?? []).equals(Buffer.from(before?.frontier ?? []))).toBe(true)
 
-  await saveDocument('ws-a', 'design', canvasDoc('v2'), { kind: 'spatial', overwrite: true })
-  const after = await routed.readFrontier({
-    docRef: { kind: 'document', workspaceId: 'ws-a', documentId: row.id },
+  await saveDocument('01PAW75F73PVC402Y3V151KT6R', 'design', canvasDoc('v2'), {
+    kind: 'spatial',
+    overwrite: true,
   })
-  expect(after).not.toBeNull()
-  if (after === null) return
-  expect(Buffer.from(after.frontier).equals(Buffer.from(before.frontier))).toBe(false)
+  const after = await routed.loadSnapshot({ docRef })
+  expect(Buffer.from(after?.frontier ?? []).equals(Buffer.from(before?.frontier ?? []))).toBe(false)
 })
 
 it('readSnapshotManifest answers for a tree-served document with generation 0, matching loadSnapshot', async () => {
@@ -172,10 +178,14 @@ it('readSnapshotManifest answers for a tree-served document with generation 0, m
   // guard (or reporting the wrong generation for a tree-served doc) would
   // pass every test in the file.
   const { inner, routed } = await stores()
-  await saveDocument('ws-a', 'design', canvasDoc('v1'), { kind: 'spatial' })
-  const rowId = await resolveDocumentIdAtPath('ws-a', 'design')
+  await saveDocument('01PAW75F73PVC402Y3V151KT6R', 'design', canvasDoc('v1'), { kind: 'spatial' })
+  const rowId = await resolveDocumentIdAtPath('01PAW75F73PVC402Y3V151KT6R', 'design')
   if (rowId === null) throw new Error('document missing from the tree')
-  const ref = { kind: 'document', workspaceId: 'ws-a', documentId: rowId } as const
+  const ref = {
+    kind: 'document',
+    workspaceId: '01PAW75F73PVC402Y3V151KT6R',
+    documentId: rowId,
+  } as const
 
   const manifestResult = await routed.readSnapshotManifest({ docRef: ref })
   expect(manifestResult).not.toBeNull()
@@ -185,7 +195,10 @@ it('readSnapshotManifest answers for a tree-served document with generation 0, m
   const loaded = await routed.loadSnapshot({ docRef: ref })
   expect(loaded).not.toBeNull()
   if (loaded === null) return
-  expect(manifestResult.manifest).toEqual(loaded.manifest)
+  // Each cut is its own projection, so its byte count is its own; the layout
+  // of the chunks is what the two answers share.
+  expect(manifestResult.manifest.chunkCount).toBe(loaded.manifest.chunkCount)
+  expect(manifestResult.manifest.maxChunkBytes).toBe(loaded.manifest.maxChunkBytes)
 
   // Proves the tree-served branch was actually taken rather than a
   // fall-through: the legacy plane has no record for this ref at all.
@@ -194,22 +207,28 @@ it('readSnapshotManifest answers for a tree-served document with generation 0, m
 
 it('routes a document ref by ITS OWN workspace, with no documents-table lookup (S6)', async () => {
   // The ref carries the workspace since W3, so the route needs no reverse
-  // row lookup — and migration 0017 dropped the documents table outright,
-  // so there is no mirror row to fall back to even in principle.
+  // row lookup — and the schema has no documents table, so there is no
+  // mirror row to fall back to even in principle.
   const { routed } = await stores()
-  await saveDocument('ws-a', 'design', canvasDoc('tree-truth'), { kind: 'spatial' })
-  const rowId = await resolveDocumentIdAtPath('ws-a', 'design')
+  await saveDocument('01PAW75F73PVC402Y3V151KT6R', 'design', canvasDoc('tree-truth'), {
+    kind: 'spatial',
+  })
+  const rowId = await resolveDocumentIdAtPath('01PAW75F73PVC402Y3V151KT6R', 'design')
   if (rowId === null) throw new Error('document missing from the tree')
   const row = { id: rowId }
 
-  const ref = { kind: 'document', workspaceId: 'ws-a', documentId: row.id } as const
+  const ref = {
+    kind: 'document',
+    workspaceId: '01PAW75F73PVC402Y3V151KT6R',
+    documentId: row.id,
+  } as const
   const loaded = await routed.loadSnapshot({ docRef: ref })
   expect(loaded).not.toBeNull()
   if (loaded === null) return
   const doc = new LoroDoc()
   doc.import(reassembleSnapshot(loaded.manifest, loaded.chunks))
   expect(readText(doc)).toBe('tree-truth')
-  expect(await routed.readFrontier({ docRef: ref })).not.toBeNull()
+  expect(loaded.frontier.length).toBeGreaterThan(0)
 })
 
 it('workspace-tree refs pass straight through to the inner store', async () => {
@@ -224,42 +243,47 @@ it('workspace-tree refs pass straight through to the inner store', async () => {
 })
 
 it('an index create lists and resolves with NO documents row anywhere (S7)', async () => {
-  // The tree is the whole record of what exists: migration 0017 dropped the
-  // documents table outright, so there is nothing for a create to write to
-  // it even in principle.
+  // The tree is the whole record of what exists: the schema has no
+  // documents table, so there is nothing for a create to write to it even
+  // in principle.
   const { index } = await stores()
-  await index.createWorkspace({ workspaceId: 'ws-flip' })
+  await index.createWorkspace({ workspaceId: '0199E9CNYY2432MXX4VVSRXR29' })
   const entry = await index.createDocument({
-    workspaceId: 'ws-flip',
+    workspaceId: '0199E9CNYY2432MXX4VVSRXR29',
     path: 'truth',
     kind: 'spatial',
   })
 
-  const listing = await index.listDocuments({ workspaceId: 'ws-flip' })
+  const listing = await index.listDocuments({ workspaceId: '0199E9CNYY2432MXX4VVSRXR29' })
   expect(listing.map((e) => e.path)).toEqual(['truth'])
-  const resolved = await index.resolveDocument({ workspaceId: 'ws-flip', path: 'truth' })
+  const resolved = await index.resolveDocument({
+    workspaceId: '0199E9CNYY2432MXX4VVSRXR29',
+    path: 'truth',
+  })
   expect(resolved?.documentId).toBe(entry.documentId)
 })
 
 it('an empty created workspace lists as empty (createWorkspace stores the record)', async () => {
   const { index } = await stores()
-  await index.createWorkspace({ workspaceId: 'ws-empty' })
-  expect(await index.listDocuments({ workspaceId: 'ws-empty' })).toEqual([])
-  expect(await index.resolveDocument({ workspaceId: 'ws-empty', path: 'nope' })).toBeNull()
+  await index.createWorkspace({ workspaceId: '01RXDMXP08NJQASRMRVFD19CCA' })
+  expect(await index.listDocuments({ workspaceId: '01RXDMXP08NJQASRMRVFD19CCA' })).toEqual([])
+  expect(
+    await index.resolveDocument({ workspaceId: '01RXDMXP08NJQASRMRVFD19CCA', path: 'nope' }),
+  ).toBeNull()
 })
 
 it('the index creates, renames and deletes on the tree', async () => {
   const { db, index } = await stores()
-  await index.createWorkspace({ workspaceId: 'ws-a' })
+  await index.createWorkspace({ workspaceId: '01PAW75F73PVC402Y3V151KT6R' })
   const entry = await index.createDocument({
-    workspaceId: 'ws-a',
+    workspaceId: '01PAW75F73PVC402Y3V151KT6R',
     path: 'twin',
     kind: 'spatial',
     name: 'Twin',
   })
 
   const openTree = async () =>
-    new DocumentStoreWorkspaceDocs(new LibsqlDocumentStore(db)).open('ws-a')
+    new DocumentStoreWorkspaceDocs(new LibsqlDocumentStore(db)).open('01PAW75F73PVC402Y3V151KT6R')
 
   let tree = await openTree()
   expect(tree).not.toBeNull()
@@ -268,11 +292,15 @@ it('the index creates, renames and deletes on the tree', async () => {
   expect(resolveWorkspaceDocumentById(tree, entry.documentId)?.name).toBe('Twin')
 
   await index.setDocumentName({
-    workspaceId: 'ws-a',
+    workspaceId: '01PAW75F73PVC402Y3V151KT6R',
     documentId: entry.documentId,
     name: 'Renamed twin',
   })
-  await index.moveDocument({ workspaceId: 'ws-a', from: 'twin', to: 'moved/twin' })
+  await index.moveDocument({
+    workspaceId: '01PAW75F73PVC402Y3V151KT6R',
+    from: 'twin',
+    to: 'moved/twin',
+  })
   tree = await openTree()
   expect(tree).not.toBeNull()
   if (tree === null) return
@@ -285,9 +313,12 @@ it('the index creates, renames and deletes on the tree', async () => {
     nodes: [textNode({ id: 'n1', x: 0, y: 0, width: 80, height: 40, text: 'evacuate me' })],
     edges: [],
   })
-  await new DocumentStoreWorkspaceDocs(new LibsqlDocumentStore(db)).save('ws-a', tree)
+  await new DocumentStoreWorkspaceDocs(new LibsqlDocumentStore(db)).save(
+    '01PAW75F73PVC402Y3V151KT6R',
+    tree,
+  )
 
-  await index.deleteDocument({ workspaceId: 'ws-a', path: 'moved/twin' })
+  await index.deleteDocument({ workspaceId: '01PAW75F73PVC402Y3V151KT6R', path: 'moved/twin' })
   tree = await openTree()
   expect(tree).not.toBeNull()
   if (tree === null) return
@@ -298,7 +329,7 @@ it('the index creates, renames and deletes on the tree', async () => {
 it('does not keep serving an agent write whose persistence failed', async () => {
   // A save mutates the LIVE projection before the record is persisted, so a
   // failure in between leaves every cached reader ahead of durable state and
-  // the next read serves content that was never written. `saveWorkspaceDoc`
+  // the next read serves content that was never written. `saveRecord`
   // is what prevents that, by evicting both caches in its catch — the choke
   // point every durable workspace write funnels through, which is why this
   // path inherits the guard without repeating it.
@@ -314,8 +345,10 @@ it('does not keep serving an agent write whose persistence failed', async () => 
   // Asserted on what a reader GETS, not on whether some cache entry exists,
   // so it keeps meaning the same thing if the caching changes.
   const { routed } = await stores()
-  await saveDocument('ws-a', 'design', canvasDoc('persisted'), { kind: 'spatial' })
-  const rowId = await resolveDocumentIdAtPath('ws-a', 'design')
+  await saveDocument('01PAW75F73PVC402Y3V151KT6R', 'design', canvasDoc('persisted'), {
+    kind: 'spatial',
+  })
+  const rowId = await resolveDocumentIdAtPath('01PAW75F73PVC402Y3V151KT6R', 'design')
   if (rowId === null) throw new Error('document missing from the tree')
 
   const edited = canvasDoc('never-persisted')
@@ -324,11 +357,11 @@ it('does not keep serving an agent write whose persistence failed', async () => 
     1_000_000,
   )
   const saveSpy = vi
-    .spyOn(DocumentStoreWorkspaceDocs.prototype, 'save')
+    .spyOn(RecordStoreWorkspaceDocs.prototype, 'save')
     .mockRejectedValueOnce(new Error('simulated persistence failure'))
   await expect(
     routed.saveSnapshot({
-      docRef: { kind: 'document', workspaceId: 'ws-a', documentId: rowId },
+      docRef: { kind: 'document', workspaceId: '01PAW75F73PVC402Y3V151KT6R', documentId: rowId },
       manifest,
       chunks,
       frontier: new Uint8Array(edited.oplogVersion().encode()),
@@ -336,29 +369,34 @@ it('does not keep serving an agent write whose persistence failed', async () => 
   ).rejects.toThrow('simulated persistence failure')
   saveSpy.mockRestore()
 
-  expect(readText(await loadDocument('ws-a', 'design'))).toBe('persisted')
+  expect(readText(await loadDocument('01PAW75F73PVC402Y3V151KT6R', 'design'))).toBe('persisted')
 })
 
-it('a CRDT engine trap evicts the document projection, so the next write rebuilds it from storage', async () => {
-  // After a WASM trap the LoroDoc that was inside the call keeps a lock it
+it('a CRDT engine trap evicts the workspace record, so the next write rebuilds it from storage', async () => {
+  // After a WASM trap the document that was inside the call keeps a lock it
   // never released, and every later call on THAT instance traps again while a
-  // fresh one works. The cached projection is that instance, so without
-  // evicting it one oversize write leaves the document unwritable until the
-  // daemon restarts. A poisoned instance is modelled by an `import` that
-  // always throws the trap; the rebuilt projection is a different instance
-  // and is not affected.
+  // fresh one works. The cached record is that instance, so without evicting
+  // it one oversize write leaves the workspace unwritable until the daemon
+  // restarts. A poisoned instance is modelled by writes to it that always throw
+  // the trap; the rebuilt record is a different instance and is not affected.
   const { routed } = await stores()
-  await saveDocument('ws-a', 'design', canvasDoc('persisted'), { kind: 'spatial' })
-  const rowId = await resolveDocumentIdAtPath('ws-a', 'design')
+  await saveDocument('01PAW75F73PVC402Y3V151KT6R', 'design', canvasDoc('persisted'), {
+    kind: 'spatial',
+  })
+  const rowId = await resolveDocumentIdAtPath('01PAW75F73PVC402Y3V151KT6R', 'design')
   if (rowId === null) throw new Error('document missing from the tree')
-  const docRef = { kind: 'document', workspaceId: 'ws-a', documentId: rowId } as const
+  const docRef = {
+    kind: 'document',
+    workspaceId: '01PAW75F73PVC402Y3V151KT6R',
+    documentId: rowId,
+  } as const
   const trap = Object.assign(new Error('unreachable'), { name: 'RuntimeError' })
   expect(isEngineTrap(trap)).toBe(true)
 
-  const poisoned = await getDoc('ws-a', 'design')
-  vi.spyOn(poisoned, 'import').mockImplementation(() => {
-    throw trap
-  })
+  const { held: poisoned, restore: restoreWrites } = await failWritesToWorkspaceRecord(
+    '01PAW75F73PVC402Y3V151KT6R',
+    trap,
+  )
   // Built on the snapshot a tool would have loaded: an edit from an unrelated
   // peer is concurrent with the stored text, and the CRDT picks its winner by
   // peer id, so the content assertion below would be a coin flip.
@@ -384,25 +422,27 @@ it('a CRDT engine trap evicts the document projection, so the next write rebuild
   }
 
   await expect(save('trapped')).rejects.toBe(trap)
-  expect(peekDoc('ws-a', 'design')).toBeUndefined()
+  restoreWrites()
 
   await save('after-trap')
-  expect(readText(await loadDocument('ws-a', 'design'))).toBe('after-trap')
-  expect(await getDoc('ws-a', 'design')).not.toBe(poisoned)
+  expect(readText(await loadDocument('01PAW75F73PVC402Y3V151KT6R', 'design'))).toBe('after-trap')
+  expect(_heldWorkspaceRecordForTests('01PAW75F73PVC402Y3V151KT6R')).not.toBe(poisoned)
 })
 
-it('an ordinary save failure keeps the cached projection', async () => {
+it('an ordinary save failure keeps the cached record', async () => {
   // Only a trap poisons an instance; evicting on every error would make each
-  // refused write cost a full re-projection of a document that is fine.
+  // refused write cost a full reload of a record that is fine.
   const { routed } = await stores()
-  await saveDocument('ws-a', 'design', canvasDoc('persisted'), { kind: 'spatial' })
-  const rowId = await resolveDocumentIdAtPath('ws-a', 'design')
+  await saveDocument('01PAW75F73PVC402Y3V151KT6R', 'design', canvasDoc('persisted'), {
+    kind: 'spatial',
+  })
+  const rowId = await resolveDocumentIdAtPath('01PAW75F73PVC402Y3V151KT6R', 'design')
   if (rowId === null) throw new Error('document missing from the tree')
 
-  const live = await getDoc('ws-a', 'design')
-  vi.spyOn(live, 'import').mockImplementation(() => {
-    throw new Error('not a trap')
-  })
+  const { held: live, restore: restoreWrites } = await failWritesToWorkspaceRecord(
+    '01PAW75F73PVC402Y3V151KT6R',
+    new Error('not a trap'),
+  )
   const edited = canvasDoc('refused')
   const { manifest, chunks } = chunkSnapshot(
     new Uint8Array(edited.export({ mode: 'snapshot' })),
@@ -410,17 +450,18 @@ it('an ordinary save failure keeps the cached projection', async () => {
   )
   await expect(
     routed.saveSnapshot({
-      docRef: { kind: 'document', workspaceId: 'ws-a', documentId: rowId },
+      docRef: { kind: 'document', workspaceId: '01PAW75F73PVC402Y3V151KT6R', documentId: rowId },
       manifest,
       chunks,
       frontier: new Uint8Array(edited.oplogVersion().encode()),
     }),
   ).rejects.toThrow('not a trap')
-  expect(peekDoc('ws-a', 'design')).toBe(live)
+  restoreWrites()
+  expect(_heldWorkspaceRecordForTests('01PAW75F73PVC402Y3V151KT6R')).toBe(live)
 })
 
 describe('DocumentStore conformance (production wiring: routed over a tree-backed workspace)', () => {
-  // `conformance-ws` is tree-backed (createWorkspace + one seed document at a
+  // The suite's workspace is tree-backed (createWorkspace + one seed document at a
   // path the suite never names), but the suite's own DOC/OTHER ids are never
   // placed on that tree. A store's byte-level contract is about opaque
   // records; the tree-served path is a CRDT projection that would import the
@@ -430,8 +471,12 @@ describe('DocumentStore conformance (production wiring: routed over a tree-backe
   // any document the tree does not (yet) hold.
   describeDocumentStoreConformance(async () => {
     const { inner, routed, index } = await stores()
-    await index.createWorkspace({ workspaceId: 'conformance-ws' })
-    await index.createDocument({ workspaceId: 'conformance-ws', path: 'seed', kind: 'spatial' })
+    await index.createWorkspace({ workspaceId: '019J9VPNC5PRR4T9XSZWZJSECZ' })
+    await index.createDocument({
+      workspaceId: '019J9VPNC5PRR4T9XSZWZJSECZ',
+      path: 'seed',
+      kind: 'spatial',
+    })
     return {
       store: routed,
       writeUnreadableRecord: (docRef) => inner.writeUnreadableRecord(docRef),

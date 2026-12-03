@@ -1,5 +1,6 @@
 import type { CanvasEdge, SpatialNode } from '@kamiazya/whiteboard-model'
-import { styleRandomFromSeed } from '../layout/seed.js'
+import { groupNode } from '@kamiazya/whiteboard-model/test-utils'
+import { styleRandomFromSeed } from '../ink/seed.js'
 import { node } from './spatial-node.js'
 
 /**
@@ -113,6 +114,42 @@ export function syntheticLayouts(count: number): readonly RoutingCase[] {
 }
 
 /**
+ * Boards a person lays out: equal boxes on a lattice, edges between random
+ * pairs. Alignment is the point. Random positions almost never put two
+ * detours on the same lane, so the synthetic corpus cannot show the defects
+ * that appear only when boxes line up - two edges bending at one corner,
+ * runs sharing a margin lane - and those are what a tidy diagram is full of.
+ */
+export function latticeLayouts(count: number): readonly RoutingCase[] {
+  const random = styleRandomFromSeed(0x1a771ce)
+  const int = (max: number) => Math.floor(random() * max)
+  const COLUMNS = 5
+  const ROWS = 3
+  const cases: RoutingCase[] = []
+  for (let i = 0; cases.length < count; i++) {
+    const sites = Array.from({ length: COLUMNS * ROWS }, (_, site) => site)
+    const size = 5 + int(4)
+    const chosen: number[] = []
+    for (let n = 0; n < size; n++) chosen.push(sites.splice(int(sites.length), 1)[0] as number)
+    const nodes = chosen.map((site, n) =>
+      node(`n${n}`, (site % COLUMNS) * 288 + 96, Math.floor(site / COLUMNS) * 200 + 96, 200, 100),
+    )
+    const edges: CanvasEdge[] = []
+    const seen = new Set<string>()
+    for (let e = 0; e < size + 2; e++) {
+      const a = int(size)
+      const b = int(size)
+      const key = `${a}->${b}`
+      if (a === b || seen.has(key)) continue
+      seen.add(key)
+      edges.push({ id: `e${a}_${b}`, from: { node: `n${a}` }, to: { node: `n${b}` } })
+    }
+    if (edges.length > 1) cases.push({ name: `lattice ${i}`, nodes, edges })
+  }
+  return cases
+}
+
+/**
  * One large canvas with REAL LOCALITY — the shape an AI-authored document
  * grows into, and the case every other instrument in this package is blind
  * to.
@@ -182,4 +219,141 @@ export function clusteredLayout(options: {
     }
   }
   return { name: `clustered ${clusters}x${nodesPerCluster}`, nodes, edges }
+}
+
+/** The two-tier service board (8 nodes in 2 frames) the designer persona reported. */
+export function designerBoard(): { nodes: SpatialNode[]; edges: CanvasEdge[] } {
+  const box = (id: string, x: number, y: number) => node(id, x, y, 200, 100)
+  return {
+    nodes: [
+      groupNode({ id: 'edgeTier', x: 60, y: 60, width: 1120, height: 180, label: 'Edge tier' }),
+      groupNode({ id: 'coreTier', x: 60, y: 280, width: 1120, height: 160, label: 'Core tier' }),
+      box('web', 96, 96),
+      box('api', 384, 96),
+      box('auth', 664, 96),
+      box('payments', 944, 96),
+      box('customer', 96, 312),
+      box('orders', 384, 312),
+      box('queue', 664, 312),
+      box('db', 944, 312),
+    ],
+    edges: [
+      { id: 'e_api_queue', from: { node: 'api' }, to: { node: 'queue' } },
+      { id: 'e_queue_db', from: { node: 'queue' }, to: { node: 'db' }, label: 'persist' },
+      { id: 'e_web_api', from: { node: 'web' }, to: { node: 'api' } },
+      { id: 'e_customer_web', from: { node: 'customer' }, to: { node: 'web' }, label: 'HTTPS' },
+      { id: 'e_orders_queue', from: { node: 'orders' }, to: { node: 'queue' }, label: 'publish' },
+      { id: 'e_auth_orders', from: { node: 'auth' }, to: { node: 'orders' } },
+    ],
+  }
+}
+
+/**
+ * Two frames of notes stacked one above the other, with connections running
+ * between them — the board a designer sketches on a tablet, where an edge
+ * between the frames has other notes and the lower frame's title in its way.
+ * Notes sit on a grid inside each frame, as people place them.
+ */
+export function stackedFramesBoard(): { nodes: SpatialNode[]; edges: CanvasEdge[] } {
+  const note = (id: string, x: number, y: number) => node(id, x, y, 160, 100)
+  return {
+    nodes: [
+      groupNode({ id: 'ideas', x: 0, y: 0, width: 640, height: 300, label: 'Ideas' }),
+      groupNode({
+        id: 'actions',
+        x: 0,
+        y: 380,
+        width: 640,
+        height: 300,
+        label: 'Next actions agreed with the team',
+      }),
+      note('a1', 40, 40),
+      note('a2', 240, 40),
+      note('a3', 440, 40),
+      note('a4', 40, 170),
+      note('a5', 240, 170),
+      note('a6', 440, 170),
+      note('b1', 40, 420),
+      note('b2', 240, 420),
+      note('b3', 440, 420),
+      note('b4', 40, 550),
+      note('b5', 240, 550),
+      note('b6', 440, 550),
+    ],
+    edges: [
+      { id: 'a1_b6', from: { node: 'a1' }, to: { node: 'b6' } },
+      { id: 'a2_b5', from: { node: 'a2' }, to: { node: 'b5' } },
+      { id: 'a3_b1', from: { node: 'a3' }, to: { node: 'b1' } },
+      { id: 'a5_b2', from: { node: 'a5' }, to: { node: 'b2' } },
+    ],
+  }
+}
+
+/**
+ * Generated boards of the `stackedFramesBoard` shape: two frames, one above
+ * the other, each holding notes on a 3x2 grid, with connections mostly
+ * running between the frames. Titles vary in length, because whether a
+ * route crosses one depends on how far it reaches along the frame's top.
+ */
+export function stackedFrameLayouts(count: number): readonly RoutingCase[] {
+  const random = styleRandomFromSeed(0xf4a3e5)
+  const int = (max: number) => Math.floor(random() * max)
+  const TITLES = ['Ideas', 'Actions', 'Open questions', 'Research findings from interviews', 'Q3']
+  const cases: RoutingCase[] = []
+  for (let i = 0; cases.length < count; i++) {
+    const gap = 60 + int(80)
+    const frameH = 300
+    const nodes: SpatialNode[] = [
+      groupNode({
+        id: 'top',
+        x: 0,
+        y: 0,
+        width: 640,
+        height: frameH,
+        label: TITLES[int(5)] ?? 'Ideas',
+      }),
+      groupNode({
+        id: 'bottom',
+        x: 0,
+        y: frameH + gap,
+        width: 640,
+        height: frameH,
+        label: TITLES[int(5)] ?? 'Actions',
+      }),
+    ]
+    const upper = placeNotes(nodes, 't', 0, int)
+    const lower = placeNotes(nodes, 'b', frameH + gap, int)
+    const edges: CanvasEdge[] = []
+    const seen = new Set<string>()
+    for (let e = 0; e < 3 + int(4); e++) {
+      const within = int(4) === 0
+      const pool = within ? (int(2) === 0 ? upper : lower) : undefined
+      const from = pool !== undefined ? pool[int(pool.length)] : upper[int(upper.length)]
+      const to = pool !== undefined ? pool[int(pool.length)] : lower[int(lower.length)]
+      if (from === undefined || to === undefined || from === to) continue
+      const key = `${from}->${to}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      edges.push({ id: `e_${from}_${to}`, from: { node: from }, to: { node: to } })
+    }
+    if (edges.length > 0) cases.push({ name: `stacked frames ${i}`, nodes, edges })
+  }
+  return cases
+}
+
+/** Notes on a frame's 3x2 grid from `top`, about three sites in four filled; answers their ids. */
+function placeNotes(
+  nodes: SpatialNode[],
+  prefix: string,
+  top: number,
+  int: (max: number) => number,
+): string[] {
+  const ids: string[] = []
+  for (let site = 0; site < 6; site++) {
+    if (int(4) === 0) continue
+    const id = `${prefix}${site}`
+    nodes.push(node(id, 40 + (site % 3) * 200, top + 40 + Math.floor(site / 3) * 130, 160, 100))
+    ids.push(id)
+  }
+  return ids
 }

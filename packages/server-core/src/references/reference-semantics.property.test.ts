@@ -26,11 +26,11 @@ import type { DocumentId } from '@kamiazya/whiteboard-model'
 import { nodeFile, nodeText } from '@kamiazya/whiteboard-model'
 import { InMemoryDocumentStore } from '@kamiazya/whiteboard-ports/test-utils'
 import { describe, expect } from 'vitest'
-import { loadOrCreateDocument } from '../document-io.js'
 import { DocumentVectorCache } from '../search/document-vector-cache.js'
 import { fc, fcTest, withDefaults } from '../test-utils/fast-check.js'
 import { makeTestDeps } from '../test-utils/make-test-deps.js'
 import { seedEmbedNode } from '../test-utils/seed-embed-node.js'
+import { readStoredDocumentOrEmpty } from '../test-utils/stored-document.js'
 import { computeBacklinks } from '../tools/backlinks.js'
 import { createCanvasEditTool } from '../tools/canvas-edit.js'
 import { wbDocumentCreate } from '../tools/document-crud.js'
@@ -40,7 +40,7 @@ import { computeDocumentTags } from '../tools/document-tags.js'
 import { factsCacheFor } from './content-source.js'
 import { followReferencesAfterRename } from './follow-rename.js'
 
-const WS = 'ws-pbt'
+const WS = '01GXKQWVREQNKBMCVC60R38C1J'
 const PATHS = ['alpha', 'alpha/leaf', 'beta', 'beta/leaf', 'gamma'] as const
 // 'beta/leaf' as a NAME collides with a path in the pool — and must change
 // nothing anywhere, because display names are retired from resolution.
@@ -178,6 +178,20 @@ class Model {
   byPath(path: string): ModelDoc | undefined {
     for (const d of this.docs.values()) if (d.path === path) return d
     return undefined
+  }
+
+  /**
+   * The keeper's sibling-name refusal, restated rather than imported: another
+   * document under the same parent shows `name` (its own, or its last segment).
+   */
+  nameTaken(path: string, name: string, selfId?: string, leaving: ReadonlySet<string> = new Set()) {
+    const parent = (p: string) => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '')
+    const key = (n: string) => n.trim().normalize('NFC').toLowerCase()
+    for (const d of this.docs.values()) {
+      if (d.id === selfId || leaving.has(d.id) || parent(d.path) !== parent(path)) continue
+      if (key(d.name ?? d.path.slice(d.path.lastIndexOf('/') + 1)) === key(name)) return true
+    }
+    return false
   }
 
   /**
@@ -319,7 +333,8 @@ describe('reference semantics under command sequences', () => {
       })
       slots[1] = seedSource.documentId
       // A SHADOW attempt on non-pool paths: X's path is also Y's display
-      // name — and that must change NOTHING, because display names are
+      // name (Y one folder down, since siblings may not share a name) — and
+      // that must change NOTHING, because display names are
       // retired from resolution. '[[shadowed]]' resolves to X and follows
       // X's moves, Y's name notwithstanding. Off-pool so it never contends
       // with command traffic; X sits in slot 2 so the commands can move it.
@@ -339,13 +354,13 @@ describe('reference semantics under command sequences', () => {
       })
       const seedShadowHolder = await wbDocumentCreate(deps, {
         workspaceId: WS,
-        path: 'shadow-holder',
+        path: 'holder/shadow-holder',
         kind: 'markdown',
         name: 'shadowed',
       })
       model.docs.set(seedShadowHolder.documentId, {
         id: seedShadowHolder.documentId,
-        path: 'shadow-holder',
+        path: 'holder/shadow-holder',
         name: 'shadowed',
         kind: 'markdown',
         bodyTokens: [],
@@ -406,7 +421,10 @@ describe('reference semantics under command sequences', () => {
       for (const cmd of cmds) {
         switch (cmd.t) {
           case 'create': {
-            if (model.byPath(cmd.path) !== undefined) {
+            if (
+              model.byPath(cmd.path) !== undefined ||
+              (cmd.name !== undefined && model.nameTaken(cmd.path, cmd.name))
+            ) {
               await expect(
                 wbDocumentCreate(deps, {
                   workspaceId: WS,
@@ -423,10 +441,17 @@ describe('reference semantics under command sequences', () => {
               kind: cmd.kind,
               ...(cmd.name === undefined ? {} : { name: cmd.name }),
             })
+            // An unnamed create whose address would read as a sibling's name
+            // takes a suffixed address instead; any other lands where asked.
+            const shifts =
+              cmd.name === undefined &&
+              model.nameTaken(cmd.path, cmd.path.slice(cmd.path.lastIndexOf('/') + 1))
+            if (shifts) expect(created.path).toMatch(new RegExp(`^${cmd.path}-\\d+$`))
+            else expect(created.path).toBe(cmd.path)
             slots[cmd.slot] = created.documentId
             model.docs.set(created.documentId, {
               id: created.documentId,
-              path: cmd.path,
+              path: created.path,
               kind: cmd.kind,
               ...(cmd.name === undefined ? {} : { name: cmd.name }),
               bodyTokens: [],
@@ -495,15 +520,38 @@ describe('reference semantics under command sequences', () => {
               await expect(attempt()).rejects.toThrow()
               break
             }
-            // A subtree move fails when any PRODUCED path is already taken
-            // by a document the move does not carry.
+            // The workspace is a tree: every path, and every folder above
+            // one, is a node. A subtree move fails when a node it PRODUCES
+            // is a node that stays — a document the move does not carry, or
+            // a folder something that stays is still under.
             const movedPaths = model.movedBy(from).map((d) => d.path)
             const produced = (path: string) => cmd.to + path.slice(from.length)
-            const collides = movedPaths.some((path) => {
-              const holder = model.byPath(produced(path))
-              return holder !== undefined && !movedPaths.includes(holder.path)
-            })
+            const nodesOf = (path: string) =>
+              path.split('/').map((_, i, segments) => segments.slice(0, i + 1).join('/'))
+            const isUnder = (path: string) => path === from || path.startsWith(`${from}/`)
+            const staying = [...model.docs.values()]
+              .map((d) => d.path)
+              .filter((path) => !movedPaths.includes(path))
+            const remaining = new Set(staying.flatMap(nodesOf))
+            const collides = movedPaths
+              .flatMap(nodesOf)
+              .filter(isUnder)
+              .some((node) => remaining.has(produced(node)))
             if (collides) {
+              await expect(attempt()).rejects.toThrow()
+              break
+            }
+            // The moved root shows its name, or its new segment, beside the
+            // documents that stay; a rename in place that keeps its label is
+            // no new duplicate.
+            const segment = (p: string) => p.slice(p.lastIndexOf('/') + 1)
+            const parentOf = (p: string) => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '')
+            const key = (n: string) => n.trim().normalize('NFC').toLowerCase()
+            const label = doc.name ?? segment(cmd.to)
+            const keepsLabel =
+              parentOf(from) === parentOf(cmd.to) && key(label) === key(doc.name ?? segment(from))
+            const leaving = new Set(model.movedBy(from).map((d) => d.id))
+            if (!keepsLabel && model.nameTaken(cmd.to, label, undefined, leaving)) {
               await expect(attempt()).rejects.toThrow()
               break
             }
@@ -523,6 +571,22 @@ describe('reference semantics under command sequences', () => {
             const id = slots[cmd.slot]
             const doc = id === null || id === undefined ? undefined : model.docs.get(id)
             if (doc === undefined) break
+            const keepsOwn =
+              doc.name !== undefined && doc.name.toLowerCase() === cmd.name?.toLowerCase()
+            if (
+              cmd.name !== undefined &&
+              !keepsOwn &&
+              model.nameTaken(doc.path, cmd.name, doc.id)
+            ) {
+              await expect(
+                deps.documentIndex.setDocumentName({
+                  workspaceId: WS,
+                  documentId: doc.id,
+                  name: cmd.name,
+                }),
+              ).rejects.toThrow(/already called/)
+              break
+            }
             await deps.documentIndex.setDocumentName({
               workspaceId: WS,
               documentId: doc.id,
@@ -553,7 +617,7 @@ describe('reference semantics under command sequences', () => {
         // token-for-token — the follow pass rewrote exactly what the naive
         // plan says it should, and nothing else.
         for (const doc of model.docs.values()) {
-          const real = await loadOrCreateDocument(deps, WS, doc.id as DocumentId)
+          const real = await readStoredDocumentOrEmpty(deps, WS, doc.id as DocumentId)
           if (doc.kind === 'markdown') {
             expect(
               scanReferences(readMarkdownBody(real)).map((m) => m.target),

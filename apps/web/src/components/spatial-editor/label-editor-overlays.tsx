@@ -1,7 +1,8 @@
 import type { SpatialPalette } from '@kamiazya/whiteboard-canvas-render'
 import {
-  edgeLabelPlacement,
-  labelObstacles,
+  queryEdgeLabelPlacement,
+  queryLabelObstacles,
+  type SceneNode,
   SPATIAL_THEME_GEOMETRY,
 } from '@kamiazya/whiteboard-canvas-render'
 import {
@@ -13,9 +14,15 @@ import {
   type SpatialCanvas,
 } from '@kamiazya/whiteboard-model'
 import { labelNotice } from '../../lib/limit-notice.js'
+import {
+  FRAME_TITLE_EDITOR_HEIGHT_PX,
+  FRAME_TITLE_OFFSET_PX,
+} from '../../lib/spatial/frame-interior.js'
 import { labelInkCommand } from '../../lib/spatial/ink-commands.js'
+import { requireLayoutCore } from '../../lib/spatial/require-layout-core.js'
 import type { Point } from '../../lib/spatial/viewport.js'
 import type { reduceGesture } from './gestures.js'
+import { edgeRoute } from './node-a11y-name.js'
 import { type TextLengthLimit, TextNodeEditor } from './TextNodeEditor.js'
 
 const EDGE_LABEL_EDITOR_WIDTH_PX = 160
@@ -57,6 +64,22 @@ function labelDraft(palette: SpatialPalette, fontFamily: string) {
 
 type ApplyResult = (result: ReturnType<typeof reduceGesture>) => void
 
+/**
+ * Where the label editor opens: where the layout places a label its size, among
+ * the boxes and frame titles the layout's own labels avoid, both answered by the
+ * Rust core where this realm's layout switch says so.
+ */
+function labelEditorCentre(
+  path: readonly { readonly x: number; readonly y: number }[],
+  canvas: SpatialCanvas,
+  sceneNodes: readonly SceneNode[],
+) {
+  const core = requireLayoutCore()
+  const { obstacles } = queryLabelObstacles(core, canvas.nodes, sceneNodes)
+  const size = { w: EDGE_LABEL_EDITOR_WIDTH_PX, h: EDGE_LABEL_EDITOR_HEIGHT_PX }
+  return queryEdgeLabelPlacement(core, path, size, obstacles)
+}
+
 /** The in-place editor for a RELATION's or a STROKE's label, opened where the
  * label sits —
  * the drawn line's midpoint, or beside it when a box is in the way, from the
@@ -68,6 +91,7 @@ export function EdgeLabelEditorOverlay({
   canvas,
   fontFamily,
   edgePaths,
+  sceneNodes,
   zoom,
   palette,
   applyResult,
@@ -77,6 +101,8 @@ export function EdgeLabelEditorOverlay({
   readonly canvas: SpatialCanvas
   readonly fontFamily: string
   readonly edgePaths: readonly { readonly id: string; readonly path: readonly Point[] }[]
+  /** The laid-out scene, whose frame titles the draft keeps off as the drawn label does. */
+  readonly sceneNodes: readonly SceneNode[]
   readonly zoom: number
   /** The palette the board is drawn in, so the draft matches the label it becomes. */
   readonly palette: SpatialPalette
@@ -92,11 +118,7 @@ export function EdgeLabelEditorOverlay({
     (canvas.lines ?? []).find((entry) => entry.id === editId)
   const path = edgePaths.find((entry) => entry.id === editId)?.path
   if (edge === undefined || path === undefined) return null
-  const mid = edgeLabelPlacement(
-    path,
-    { w: EDGE_LABEL_EDITOR_WIDTH_PX, h: EDGE_LABEL_EDITOR_HEIGHT_PX },
-    labelObstacles(canvas.nodes),
-  )
+  const mid = labelEditorCentre(path, canvas, sceneNodes)
   if (mid === undefined) return null
   return (
     <TextNodeEditor
@@ -107,8 +129,10 @@ export function EdgeLabelEditorOverlay({
         width: EDGE_LABEL_EDITOR_WIDTH_PX,
         height: EDGE_LABEL_EDITOR_HEIGHT_PX,
       }}
+      label={`Label of edge ${edgeRoute(edge, canvas.nodes)}`}
       initialText={edge.label ?? ''}
       testId="edge-label-editor"
+      singleLine
       {...labelDraft(palette, fontFamily)}
       onCommit={(label) => {
         const command = labelInkCommand(canvas, edge.id, label.trim())
@@ -148,9 +172,17 @@ export function GroupLabelEditorOverlay({
   return (
     <TextNodeEditor
       exitHintScale={1 / zoom}
-      box={{ x: group.x, y: group.y - 44, width: group.width, height: 40 }}
+      box={{
+        x: group.x,
+        y: group.y - FRAME_TITLE_OFFSET_PX,
+        width: group.width,
+        height: FRAME_TITLE_EDITOR_HEIGHT_PX,
+      }}
+      label={`Name of frame${frameLabel(group)?.trim() ? ` ${frameLabel(group)?.trim()}` : ''}`}
       initialText={frameLabel(group) ?? ''}
       testId="group-label-editor"
+      placeholder="Frame"
+      singleLine
       {...labelDraft(palette, fontFamily)}
       onCommit={(label) => {
         applyResult({

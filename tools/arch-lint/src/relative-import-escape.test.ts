@@ -24,11 +24,22 @@
  */
 import { existsSync, readFileSync } from 'node:fs'
 import { join, posix } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { collectRelativeImportEdges } from './cycle-check.js'
 import { REPO_ROOT, relativeToRepo, walk, workspaceDirs } from './scan-roots.js'
 import { isShippedPath } from './source-scan.js'
 import { resolveRelativeSource, sourceCandidates } from './value-import-closure.js'
+
+// lazy-import: loaded by path, since a relative import of tools/checks leaves
+// this workspace and `relative-import-escape` refuses it.
+const scopeModule = (await import(
+  pathToFileURL(join(REPO_ROOT, 'tools/checks/src/affected.mjs')).href
+)) as {
+  readGraph: (root: string) => { id: string; dir: string; deps: string[] }[]
+  CROSS_PACKAGE_READS: { reader: string; target: string }[]
+  TEST_INVENTORY_READERS: Record<string, string>
+}
 
 /**
  * Relative imports that deliberately leave their workspace, each as
@@ -39,6 +50,8 @@ import { resolveRelativeSource, sourceCandidates } from './value-import-closure.
  * edge fails, so the list cannot go on excusing an import that was fixed.
  */
 const ESCAPES: Readonly<Record<string, string>> = {
+  'packages/model/src/contract-external.test.ts -> contracts/model/spatial.schema.json':
+    'holds the hand-written half of each x-wb-external definition to the shape the contract gives its generated Rust type, so it has to read the contract as data',
   'packages/mcp-server/src/server/release/publish-dry-run-policy.test.ts -> tools/arch-lint/src/job-section.js':
     'a release-policy test that reads one workflow job through the arch-lint helper; the daemon-side twin of a guard that could not move (tool-arch-lint.md, "Repo-policy guards live here")',
   'packages/mcp-server/src/server/release/publish-production-policy.test.ts -> tools/arch-lint/src/job-section.js':
@@ -49,6 +62,10 @@ const ESCAPES: Readonly<Record<string, string>> = {
     'a contract test that reads the daemon-client contracts directory as source, because the enums it checks producers against are declared there',
   'packages/mcp-server/src/server/contract-enum-producers.test.ts -> packages/server-core/src':
     'a contract test that reads the server-core source tree, which holds the producers of the enums it checks against the contracts',
+  'packages/core-wasm/src/search.rust.test.ts -> packages/search/src/oracle/search.jsonl':
+    "replays the TypeScript's recorded answers through the shim: the recording is the oracle and is read as data, a file the search package's own test re-records",
+  'packages/core-wasm/src/search.rust.test.ts -> crates/core/search/tests/unicode_table_diff.json':
+    "the Unicode-table difference ledger the native replay holds from both sides, read here so the shim's replay allows exactly the differences it names",
   'apps/web/src/vitest-project-name.test.ts -> package.json':
     'asserts the root manifest and the web vitest project agree on a project name, so it has to read the root `package.json`',
   'apps/web/src/test-utils/coverage-ledger.ts -> {apps,packages,tools}/**/*.test.{ts,tsx}':
@@ -83,6 +100,16 @@ const UNRESOLVED_IN_SHIPPED_SOURCE: Readonly<Record<string, string>> = {
     'an SVGR `?react` import: the component is generated from the .svg beside it',
   'apps/extension/src/manifest.ts -> ../package.json':
     'the extension package version, imported as data so the manifest stamps the one declared version',
+  'packages/plugin-visual/src/data.ts -> ./visual.manifest.json':
+    'the bundled plugin manifest, imported as data with a JSON import attribute and named by the plugin definition',
+  'packages/plugin-visual/src/data.ts -> ./assets/icons-glyphs.json':
+    'a bundled asset table, imported as data with a JSON import attribute and read through asset-table.ts',
+  'packages/plugin-visual/src/icons/icons.ts -> ../assets/icons-lucide.json':
+    'a bundled asset table, imported as data with a JSON import attribute and read through asset-table.ts',
+  'packages/plugin-visual/src/stencils.ts -> ./assets/stencils.json':
+    'a bundled asset table, imported as data with a JSON import attribute and read through asset-table.ts',
+  'packages/plugin-visual/src/themes.ts -> ./assets/themes.json':
+    'a bundled asset table, imported as data with a JSON import attribute and read through asset-table.ts',
   'apps/web/src/main.tsx -> ./index.css': 'the global stylesheet, a side-effect import',
 }
 
@@ -261,5 +288,65 @@ describe('the relative edges no resolver can follow are a known set', () => {
       .filter(([key, reason]) => !real.has(key) || reason.trim().length <= 20)
       .map(([key]) => key)
     expect(stale, 'drop the entry, or give it a reason').toEqual([])
+  })
+})
+
+// A test reaching into another workspace by a relative path is a dependency
+// no manifest records, so the change scope (tools/checks/src/affected.mjs)
+// would not run the reader when only the target changed. Every such escape
+// is either already an edge of the manifest graph, or a CROSS_PACKAGE_READS
+// or TEST_INVENTORY_READERS entry.
+describe('the change scope knows every escape into another workspace', () => {
+  const graph = scopeModule.readGraph(REPO_ROOT)
+  const nodeAt = (path: string) =>
+    graph
+      .filter((node) => path === node.dir || path.startsWith(`${node.dir}/`))
+      .sort((a, b) => b.dir.length - a.dir.length)[0]
+  const dependsOn = (from: string, to: string): boolean => {
+    const seen = new Set<string>()
+    const stack = [from]
+    while (stack.length > 0) {
+      const id = stack.pop() as string
+      if (id === to && id !== from) return true
+      if (seen.has(id)) continue
+      seen.add(id)
+      stack.push(...(graph.find((node) => node.id === id)?.deps ?? []))
+    }
+    return false
+  }
+
+  const crossings = Object.keys(ESCAPES).flatMap((key) => {
+    const [from = '', target = ''] = key.split(' -> ')
+    const reader = nodeAt(from)
+    const owner = nodeAt(staticPrefix(target))
+    return reader && owner && reader.id !== owner.id
+      ? [{ key, reader: reader.id, owner: owner.id }]
+      : []
+  })
+
+  it('finds the escapes that cross into another workspace', () => {
+    expect(crossings.length).toBeGreaterThanOrEqual(3)
+  })
+
+  it('records each one as a dependency the scope follows', () => {
+    const unknown = crossings.filter(
+      ({ reader, owner }) =>
+        !dependsOn(reader, owner) &&
+        !scopeModule.CROSS_PACKAGE_READS.some(
+          (read) => read.reader === reader && read.target === owner,
+        ),
+    )
+    expect(
+      unknown.map(({ key }) => key),
+      'add a CROSS_PACKAGE_READS entry in tools/checks/src/affected.mjs',
+    ).toEqual([])
+  })
+
+  it('records the test-file inventory glob as a TEST_INVENTORY_READERS entry', () => {
+    const globbers = Object.keys(ESCAPES)
+      .filter((key) => /\*\*\/\*\.test\./.test(key))
+      .map((key) => nodeAt(key.split(' -> ')[0] ?? '')?.id)
+    expect(globbers.length).toBeGreaterThan(0)
+    for (const id of globbers) expect(Object.keys(scopeModule.TEST_INVENTORY_READERS)).toContain(id)
   })
 })

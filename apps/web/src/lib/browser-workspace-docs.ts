@@ -11,8 +11,6 @@ import {
   DocumentStoreWorkspaceDocs,
   type WorkspaceDocs,
 } from '@kamiazya/whiteboard-workspace-index'
-import type { LoroDoc } from 'loro-crdt'
-import { getBrowserWorkspaceId } from './browser-workspace-id.js'
 import { isReplicaCopy, openDocumentStore } from './replica-store.js'
 import { listenToWorkspace, type WorkspaceBroadcastEnd } from './workspace-broadcast.js'
 import { refuseUnlessHeld } from './workspace-tombstone.js'
@@ -34,25 +32,6 @@ export class BrowserWorkspaceDocs extends DocumentStoreWorkspaceDocs {
 }
 
 /**
- * The workspace record, or null for BOTH an unreadable store and an
- * unavailable workspace id.
- *
- * The id read has to sit INSIDE the isolation, which is why this is a
- * function rather than the `docs.open(getBrowserWorkspaceId()).catch(…)` each
- * caller would otherwise write: an argument is evaluated before `open`
- * returns a promise, so an accessor throw is not a rejection that `.catch`
- * can absorb — it escapes the caller entirely, past the very null branch the
- * caller wrote to stay standing when storage is unavailable.
- */
-export async function openWorkspaceOrNull(docs: BrowserWorkspaceDocs): Promise<LoroDoc | null> {
-  try {
-    return await docs.open(getBrowserWorkspaceId())
-  } catch {
-    return null
-  }
-}
-
-/**
  * Saves the workspace record and tells every page holding it, with the bytes
  * the save wrote: the `update` an open page's backend merges as another tab's
  * edit. A write to a document's CONTENT goes through here, because a page
@@ -66,10 +45,10 @@ export async function openWorkspaceOrNull(docs: BrowserWorkspaceDocs): Promise<L
  * once it has closed). Absent, a fresh end posts, which reaches this tab's
  * open pages as well as the other tabs'.
  */
-export async function saveAndAnnounce(
-  docs: WorkspaceDocs,
+export async function saveAndAnnounce<R>(
+  docs: WorkspaceDocs<R>,
   workspaceId: string,
-  record: LoroDoc,
+  record: R,
   through?: WorkspaceBroadcastEnd | null,
 ): Promise<void> {
   const persisted = await docs.save(workspaceId, record)

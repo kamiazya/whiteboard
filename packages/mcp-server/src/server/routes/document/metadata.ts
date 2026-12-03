@@ -12,8 +12,13 @@ import {
 import type { StoreScope } from '../../store/store-scope.js'
 import { parseWorkspaceHandle } from '../../workspace-handle.js'
 import { readJsonBody } from '../read-json-body.js'
-import { firstOwned, invalidBodyRefusal, STORED_DOCUMENT_ANSWERS } from './_shared.js'
-import { onDocumentsRoute } from './path-route.js'
+import {
+  displayNameTaken,
+  firstOwned,
+  invalidBodyRefusal,
+  STORED_DOCUMENT_ANSWERS,
+} from './_shared.js'
+import { onDocumentRoute } from './path-route.js'
 
 // User-facing workspace / document names.
 // When unnamed, the UI falls back to session id / path, so the API only returns stored values.
@@ -49,7 +54,6 @@ export function createDocumentMetadataRouter({ scope }: DocumentMetadataRouterOp
     if ('refusal' in address) return address.refusal
     const { workspaceId } = address
     const parsed = await readJsonBody(c, setNameRequestSchema, {
-      voice: 'code',
       refuseShape: (error) => invalidBodyRefusal(error, 'name must be a string'),
     })
     if ('refusal' in parsed) return parsed.refusal
@@ -63,9 +67,8 @@ export function createDocumentMetadataRouter({ scope }: DocumentMetadataRouterOp
     }
   })
 
-  onDocumentsRoute(app, 'put', ['name'], async (c, workspaceId, path) => {
+  onDocumentRoute(app, 'put', '/name', async (c, workspaceId, path) => {
     const parsed = await readJsonBody(c, setNameRequestSchema, {
-      voice: 'code',
       refuseShape: (error) => invalidBodyRefusal(error, 'name must be a string'),
     })
     if ('refusal' in parsed) return parsed.refusal
@@ -73,16 +76,15 @@ export function createDocumentMetadataRouter({ scope }: DocumentMetadataRouterOp
       const updated = await setDocumentDisplayName(workspaceId, path, parsed.data.name, scope)
       return c.json(updated)
     } catch (err) {
-      const owned = firstOwned(err, STORED_DOCUMENT_ANSWERS)
+      const owned = firstOwned(err, [displayNameTaken, ...STORED_DOCUMENT_ANSWERS])
       if (owned) return c.json(owned.body, owned.status)
       throw err
     }
   })
 
   // Idempotently set pin on/off and return the full updated WorkspaceNames payload.
-  onDocumentsRoute(app, 'put', ['pin'], async (c, workspaceId, path) => {
+  onDocumentRoute(app, 'put', '/pin', async (c, workspaceId, path) => {
     const parsed = await readJsonBody(c, setPinnedRequestSchema, {
-      voice: 'code',
       refuseShape: (error) => invalidBodyRefusal(error, 'pinned must be boolean'),
     })
     if ('refusal' in parsed) return parsed.refusal

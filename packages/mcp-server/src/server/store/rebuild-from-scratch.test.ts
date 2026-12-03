@@ -4,7 +4,7 @@
  * content, names, pins, versions, rename, delete — must work
  * across a restart with no `documents` table at all.
  *
- * Migration 0017 dropped the table outright; nothing here may need it. If a
+ * The schema has no such table; nothing here may need it. If a
  * future change quietly reintroduces a row read or write, this file is what
  * goes red.
  */
@@ -37,7 +37,6 @@ const {
   workspaceExists,
   _clearWorkspaceDocCacheForTests,
 } = await import('./document-store.js')
-const { clearDocCacheForTests } = await import('./doc-cache.js')
 const { loadWorkspaceNames, setDocumentDisplayName, setDocumentPinned } = await import(
   './names-store.js'
 )
@@ -49,7 +48,6 @@ let handle: Awaited<ReturnType<typeof createIsolatedDb>>
 beforeEach(async () => {
   tempDir = await mkdtemp(join(tmpdir(), 'rebuild-scratch-'))
   handle = await createIsolatedDb({ dataDir: tempDir })
-  clearDocCacheForTests()
   _clearWorkspaceDocCacheForTests()
 })
 afterEach(async () => {
@@ -66,11 +64,11 @@ function canvasDoc(text: string): LoroDoc {
   return doc
 }
 
-/** Migration 0017 dropped the documents table outright: the tree is the whole address book. */
+/** The schema has no documents table: the tree is the whole address book. */
 const documentsTableExists = (): Promise<boolean> => tableExists(handle.rawDb, 'documents')
 
 it('the whole document surface works with no documents table at all, across a restart', async () => {
-  const WS = 'ws-scratch'
+  const WS = '01A0HSR496QFD1B6D8YRW3T85W'
 
   // ── Build a world through the real surfaces ──
   await saveDocument(WS, 'boards/main', canvasDoc('the canvas'), { kind: 'spatial' })
@@ -78,7 +76,7 @@ it('the whole document surface works with no documents table at all, across a re
   await setDocumentDisplayName(WS, 'boards/main', 'Main Board')
   await setDocumentPinned(WS, 'notes/readme', true)
   const versionStore = new FileVersionStore()
-  const version = await versionStore.save(WS, 'boards/main', canvasDoc('the canvas'), {
+  const version = await versionStore.save(WS, 'boards/main', {
     auto: false,
     label: 'checkpoint',
   })
@@ -88,7 +86,6 @@ it('the whole document surface works with no documents table at all, across a re
 
   // ── Restart: drop every in-memory cache, exactly as a fresh daemon
   //    process would over this data dir ──
-  clearDocCacheForTests()
   _clearWorkspaceDocCacheForTests()
 
   // ── Everything answers from the stored workspace records alone ──

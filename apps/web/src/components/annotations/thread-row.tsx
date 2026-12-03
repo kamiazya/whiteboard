@@ -11,7 +11,7 @@ import type {
   CommentThreadStatus,
 } from '@kamiazya/whiteboard-model'
 import { Check, Pencil } from 'lucide-react'
-import { type RefObject, useMemo } from 'react'
+import { type ReactNode, type RefObject, useMemo } from 'react'
 import { ICON_VERB_CLASS } from '../../components/ui/icon-verb.js'
 import { commentExcerpt } from '../../lib/comment-excerpt.js'
 import { cn } from '../../lib/utils.js'
@@ -20,6 +20,14 @@ import type { CommentsPanelProps, ThreadFilter } from './comments-panel-props.js
 import { MessageBy, ThreadActivity } from './message-meta.js'
 import { ReplyComposer } from './ReplyComposer.js'
 import { ThreadMessage } from './ThreadMessage.js'
+
+/**
+ * The row's Resolve: the state dot over its verb, printed. Icon-only was
+ * DESIGN.md's call until a reader resolved the wrong conversation from an
+ * unnamed dot; the label returns by that observation.
+ */
+const ROW_VERB_CLASS =
+  'flex min-h-11 w-12 shrink-0 flex-col items-center justify-center gap-0.5 rounded text-muted-foreground hover:bg-accent hover:text-foreground'
 
 export interface ThreadEdit {
   readonly threadId: string
@@ -37,11 +45,7 @@ export interface ThreadEdit {
  * scanning the rail saw `**tighten**` while the card beside it drew
  * emphasis.
  */
-function RowSubject({ body, expanded }: { body: string; expanded: boolean }) {
-  // Memoised on the body because the row re-renders whenever the page does —
-  // on a markdown document that is every keystroke — and a parse per row per
-  // render puts every listed conversation's markdown on each one.
-  const excerpt = useMemo(() => commentExcerpt(body), [body])
+function RowSubject({ excerpt, expanded }: { excerpt: string; expanded: boolean }) {
   return (
     <span
       className={cn(
@@ -184,6 +188,47 @@ function ThreadMessages({
   )
 }
 
+const SUBJECT_EXCERPT_CHARS = 40
+
+/**
+ * A verb's accessible name for one conversation: several rows carry the same
+ * verb, so the name must say which, and still begins with the visible word.
+ * The excerpt is the row's own plain text, so a screen reader is not read the
+ * markup the row itself does not show.
+ */
+function verbLabel(verb: string, subject: string): string {
+  const body = subject.replace(/\s+/g, ' ')
+  if (body === '') return verb
+  const excerpt =
+    body.length > SUBJECT_EXCERPT_CHARS ? `${body.slice(0, SUBJECT_EXCERPT_CHARS)}…` : body
+  return `${verb}: ${excerpt}`
+}
+
+function ConversationResolve({
+  subject,
+  status,
+  onPress,
+}: {
+  subject: string
+  status: CommentThreadStatus
+  onPress: () => void
+}) {
+  const verb = status === 'resolved' ? 'Reopen' : 'Resolve'
+  return (
+    <button
+      type="button"
+      aria-label={verbLabel(verb, subject)}
+      onClick={onPress}
+      className="flex min-h-11 items-center gap-1.5 self-start rounded px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+    >
+      <span className="annotation-dot" data-status={status} aria-hidden="true">
+        <Check aria-hidden="true" />
+      </span>
+      {verb}
+    </button>
+  )
+}
+
 /**
  * The open conversation: its messages, and the box to answer them in.
  *
@@ -198,6 +243,7 @@ function ThreadConversation({
   commitEdit,
   onReply,
   onEditMessage,
+  resolveVerb,
 }: {
   thread: CommentThread
   editing: ThreadEdit | null
@@ -205,6 +251,8 @@ function ThreadConversation({
   commitEdit: (thread: CommentThread) => void
   onReply: CommentsPanelProps['onReply']
   onEditMessage: CommentsPanelProps['onEditMessage']
+  /** The conversation's own Resolve; absent with the panel's `onResolve`. */
+  resolveVerb: ReactNode
 }) {
   return (
     // ONE column for the whole conversation, standing on the
@@ -245,6 +293,7 @@ function ThreadConversation({
         // half a sentence across.
         <ReplyComposer key={thread.id} compact onReply={(body) => onReply(thread.id, body)} />
       )}
+      {resolveVerb}
     </div>
   )
 }
@@ -264,7 +313,7 @@ function RowMeta({
   orphaned: boolean
 }) {
   return (
-    <span className="comment-row-meta mt-0.5 flex items-center gap-2 text-[11px] text-neutral-500">
+    <span className="comment-row-meta mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-neutral-500">
       {status === 'resolved' ? (
         <span
           data-testid={`thread-resolved-${thread.id}`}
@@ -298,6 +347,51 @@ function RowMeta({
       ) : null}
     </span>
   )
+}
+
+function RowResolve({
+  subject,
+  status,
+  interactive,
+  onPress,
+}: {
+  subject: string
+  status: CommentThreadStatus
+  interactive: boolean
+  onPress: () => void
+}) {
+  if (!interactive) {
+    return (
+      <span className="grid size-11 shrink-0 place-items-center">
+        <span className="annotation-dot" data-status={status} aria-hidden="true" />
+      </span>
+    )
+  }
+  const verb = status === 'resolved' ? 'Reopen' : 'Resolve'
+  return (
+    <button
+      type="button"
+      aria-label={verbLabel(verb, subject)}
+      title={verb}
+      onClick={onPress}
+      className={ROW_VERB_CLASS}
+    >
+      <span className="annotation-dot" data-status={status} aria-hidden="true">
+        <Check aria-hidden="true" />
+      </span>
+      <span className="text-[10px] leading-none">{verb}</span>
+    </button>
+  )
+}
+
+/**
+ * The row's plain text, parsed once per body: the row re-renders whenever the
+ * page does — on a markdown document that is every keystroke — and the subject
+ * and both Resolve labels read it.
+ */
+function useRowSubject(thread: CommentThread): string {
+  const firstBody = thread.messages[0]?.body ?? ''
+  return useMemo(() => commentExcerpt(firstBody), [firstBody])
 }
 
 export function ThreadRow({
@@ -346,6 +440,7 @@ export function ThreadRow({
   // crossing is the whole transition and this stays false.
   const about = anchorLabelOf?.(thread.anchor) ?? anchorLabel(thread.anchor)
   const leaving = pending.has(thread.id) && filter !== 'all' && status !== filter
+  const subject = useRowSubject(thread)
   return (
     <li
       data-thread-id={thread.id}
@@ -363,23 +458,15 @@ export function ThreadRow({
             button within a button is invalid and collapses the
             accessibility tree, which is why merging the two
             restructured the row rather than adding a class. */}
-        {onResolve === undefined ? (
-          <span className="grid size-11 shrink-0 place-items-center">
-            <span className="annotation-dot" data-status={status} aria-hidden="true" />
-          </span>
-        ) : (
-          <button
-            type="button"
-            aria-label={status === 'resolved' ? 'Reopen' : 'Resolve'}
-            title={status === 'resolved' ? 'Reopen' : 'Resolve'}
-            onClick={() => resolveWithBeat(thread)}
-            className={ICON_VERB_CLASS}
-          >
-            <span className="annotation-dot" data-status={status}>
-              <Check aria-hidden="true" />
-            </span>
-          </button>
-        )}
+        <RowResolve
+          subject={subject}
+          status={status}
+          // While the conversation is open its own Resolve is the one target:
+          // two identical ones, a row apart, is how the wrong thread got
+          // resolved.
+          interactive={onResolve !== undefined && !expanded}
+          onPress={() => resolveWithBeat(thread)}
+        />
         <button
           type="button"
           ref={(node) => {
@@ -412,7 +499,7 @@ export function ThreadRow({
               control that collapses this conversation, and a row
               named "whole document 3 messages 0s ago" is not one
               anybody could act on. */}
-          <RowSubject body={thread.messages[0]?.body ?? ''} expanded={expanded} />
+          <RowSubject excerpt={subject} expanded={expanded} />
           <RowMeta
             thread={thread}
             status={status}
@@ -431,6 +518,15 @@ export function ThreadRow({
           commitEdit={commitEdit}
           onReply={onReply}
           onEditMessage={onEditMessage}
+          resolveVerb={
+            onResolve === undefined ? null : (
+              <ConversationResolve
+                subject={subject}
+                status={status}
+                onPress={() => resolveWithBeat(thread)}
+              />
+            )
+          }
         />
       ) : null}
     </li>

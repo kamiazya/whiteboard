@@ -2,9 +2,11 @@ import { ChevronLeft, RotateCcw, X } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useDaemonApi } from '../../contexts/DaemonApiContext.js'
 import { documentLabel } from '../../lib/document-label.js'
+import { type SaveState, saveIndicatorOf } from '../../lib/save-indicator.js'
 import { cn } from '../../lib/utils.js'
 import { HEADER_BUTTON_CLASS } from '../ui/header-button.js'
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip.js'
+import { SaveStatus } from './SaveStatus.js'
 import { useDocumentNames } from './useDocumentNames.js'
 
 /** What the top bar knows about the open document's NAME, handed to `titleSlot`. */
@@ -17,6 +19,12 @@ export interface DocumentIdentity {
    * renaming through its own store rather than through `/names`.
    */
   readonly onRename?: (next: string) => Promise<string | null>
+  /**
+   * Runs `then` once every rename this bar has sent has landed, so a step that
+   * re-addresses the document never races a name still on its way to the old
+   * address. Absent where `onRename` is.
+   */
+  readonly afterRenamesLand?: (then: () => void) => void
 }
 
 /**
@@ -34,6 +42,11 @@ export interface TopBarPreview {
 interface Props {
   workspaceId: string
   path: string
+  /**
+   * The open document's id, which the daemon addresses a rename by; see
+   * `useDocumentNames`. `undefined` while the keeper has not named it.
+   */
+  documentId?: string | undefined
   /**
    * Leaves the document for the document browser, which is where finding one
    * happens (user decision 2026-08-22). apps/web has no react-router-dom
@@ -76,6 +89,12 @@ interface Props {
   titleSlot?: (identity: DocumentIdentity) => ReactNode
   /** The open document's name in the record the page syncs; see `useDocumentNames`. */
   recordedName?: string | null
+  /**
+   * The accounts `saveIndicatorOf` reads to say whether the open document's
+   * edits are safe. Absent for hosts that have none to speak for; the bar then
+   * draws nothing rather than a claim it cannot back.
+   */
+  saveState?: SaveState
 }
 
 // Give the canvas visual priority and keep the surrounding chrome lightweight.
@@ -94,17 +113,20 @@ interface Props {
 export default function WorkspaceTopBar({
   workspaceId,
   path,
+  documentId,
   onNavigateBack,
   keeper = 'daemon',
   preview,
   titleSlot,
   recordedName,
+  saveState,
 }: Props) {
   const keptByBrowser = keeper === 'browser'
-  const { effectiveNames, renameDocument } = useDocumentNames({
+  const { effectiveNames, renameFor } = useDocumentNames({
     workspaceId,
     keptByBrowser,
     daemonFetch: useDaemonApi(),
+    documentId,
     recorded: { path, name: recordedName },
   })
   const canvasCustomName = effectiveNames.documents[path]
@@ -187,8 +209,11 @@ export default function WorkspaceTopBar({
 
         {titleSlot?.({
           name: documentLabel({ name: canvasCustomName, path }, 'path'),
-          ...(keptByBrowser ? {} : { onRename: (next: string) => renameDocument(path, next) }),
+          ...(keptByBrowser ? {} : renameFor()),
         })}
+        {saveState && (
+          <SaveStatus indicator={saveIndicatorOf(saveState.persistence, saveState.connection)} />
+        )}
       </div>
     </header>
   )

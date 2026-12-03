@@ -1,9 +1,9 @@
-import { documentIdSchema, workspaceIdSchema } from '@kamiazya/whiteboard-model'
+import { documentIdSchema, workspaceCanonicalIdSchema } from '@kamiazya/whiteboard-model'
 import { z } from 'zod'
 import type { DocumentIndex } from './document-index.js'
 
 const trashEntryInputSchema = z
-  .object({ workspaceId: workspaceIdSchema, documentId: documentIdSchema })
+  .object({ workspaceId: workspaceCanonicalIdSchema, documentId: documentIdSchema })
   .strict()
 export type TrashEntryInput = z.infer<typeof trashEntryInputSchema>
 
@@ -16,6 +16,13 @@ const trashEntrySummarySchema = z
     documentId: documentIdSchema,
     path: z.string().min(1),
     name: z.string().min(1).optional(),
+    /**
+     * The names of the folders above it, as they stood when it went: an
+     * emptied folder no longer exists to say what it was called.
+     */
+    folderNames: z
+      .array(z.object({ path: z.string().min(1), name: z.string().min(1) }).strict())
+      .optional(),
     deletedAt: z.number().int().nonnegative(),
   })
   .strict()

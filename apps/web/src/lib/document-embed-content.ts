@@ -11,21 +11,21 @@
  */
 
 import type { LoadedReference } from '@kamiazya/whiteboard-canvas-render'
-import { readDocumentContent } from '@kamiazya/whiteboard-loro-adapter'
 import type { DocumentKind } from '@kamiazya/whiteboard-model'
 import { isImageRef, newImageRef } from '@kamiazya/whiteboard-model'
 import { getAppLogger } from './app-logger.js'
+import { BrowserDocumentIndex } from './browser-document-index.js'
 import { getBrowserWorkspaceId } from './browser-workspace-id.js'
-import type {
-  DocumentFileAdapter,
-  ImageStoreResult,
-  LoadedFileDocument,
+import {
+  type DocumentFileAdapter,
+  type ImageStoreResult,
+  type LoadedFileDocument,
+  RETIRED_PICTURE,
 } from './document-file-contract.js'
 import { DocumentFileStore } from './document-file-store.js'
-import { FoldingBrowserIndex } from './folding-browser-index.js'
 import { imageRefusal } from './image-upload-policy.js'
-import { readLoadedFileDocument } from './read-loaded-file-document.js'
-import { loadDocumentContent } from './workspace-content.js'
+import { loadedFileDocument } from './read-loaded-file-document.js'
+import { loadDocument } from './workspace-content.js'
 
 const log = getAppLogger('document-embed-content')
 
@@ -38,12 +38,12 @@ const log = getAppLogger('document-embed-content')
  * Total like every loader here: an unnamed, missing or corrupt row is
  * `undefined`, and the caller falls back to the reference.
  */
-// Lazy singleton, not per-call: the folding index memoizes its startup fold
+// Lazy singleton, not per-call: the index memoizes its per-workspace settle
 // per instance, and a canvas full of embeds resolves one name per embed.
-let embedIndex: FoldingBrowserIndex | null = null
+let embedIndex: BrowserDocumentIndex | null = null
 
-/** The fold memo is per-instance, so a test that swaps the database out
- *  from under the singleton must also drop the folded instance. */
+/** The settle memo is per-instance, so a test that swaps the database out
+ *  from under the singleton must also drop the instance. */
 export function resetEmbedIndexForTests(): void {
   embedIndex = null
 }
@@ -55,7 +55,7 @@ async function loadDocumentEntry(
     // The workspace tree owns naming; the production index's fold gate is
     // what makes a legacy record (row + content, not yet in the tree)
     // answer too — one read path, no second store of its own.
-    embedIndex ??= new FoldingBrowserIndex()
+    embedIndex ??= new BrowserDocumentIndex()
     const entry = await embedIndex.resolveDocumentById({
       workspaceId: getBrowserWorkspaceId(),
       documentId,
@@ -84,9 +84,13 @@ async function loadDocumentName(documentId: string): Promise<string | undefined>
  */
 async function loadEmbeddedDocument(documentId: string): Promise<LoadedFileDocument | undefined> {
   try {
-    const doc = await loadDocumentContent(documentId)
-    if (doc === null) return undefined
-    return readLoadedFileDocument(doc, await loadDocumentName(documentId))
+    const halves = await loadDocument(documentId, async (held) => ({
+      canvas: await held.canvas(),
+      facets: await held.coreFacets(),
+      body: await held.body(),
+    }))
+    if (halves === null) return undefined
+    return loadedFileDocument(halves, await loadDocumentName(documentId))
   } catch (err) {
     log.warn('embedded document load failed', { documentId, err })
     throw err
@@ -107,11 +111,15 @@ export async function loadBrowserReference(
   documentId: string,
 ): Promise<LoadedReference | undefined> {
   try {
-    const doc = await loadDocumentContent(documentId)
-    if (doc === null) return undefined
-    const entry = await loadDocumentEntry(documentId)
+    // The entry is asked for inside the read: a record that could not be
+    // opened fails before anyone asks the index about a document it never saw.
+    const loaded = await loadDocument(documentId, async (held) => {
+      const entry = await loadDocumentEntry(documentId)
+      return { entry, content: await held.content(entry?.kind) }
+    })
+    if (loaded === null) return undefined
+    const { entry, content } = loaded
     const name = entry?.name !== undefined ? { name: entry.name } : {}
-    const content = readDocumentContent(doc, entry?.kind)
     return {
       documentId,
       ...name,
@@ -152,31 +160,48 @@ async function storeImageAsset(file: File): Promise<ImageStoreResult> {
 }
 
 /**
- * A stored image asset's bytes, or undefined when the store holds none. A
- * store that could not be READ rejects instead — reported here, where the
- * reference is known — because the seam caching this keeps `undefined` as
- * terminal and asks again only on a rejection.
+ * What the store holds under an image reference. A store that could not be
+ * READ rejects instead — reported here, where the reference is known —
+ * because the seam caching this keeps `undefined` as terminal and asks again
+ * only on a rejection.
  */
-async function loadImageAssetBlob(ref: string): Promise<Blob | undefined> {
+async function readImageAsset(ref: string) {
   const read = await new DocumentFileStore().read(ref)
   if (read.kind === 'unreadable') {
     log.warn('image asset load failed', { ref, err: read.error })
     throw read.error
   }
+  return read
+}
+
+/**
+ * A stored image asset's bytes, or undefined when the store holds none —
+ * which includes a picture saved in a retired form: a copy skips it as it
+ * skips an absent one, and the slot that displays it is what says why.
+ */
+async function loadImageAssetBlob(ref: string): Promise<Blob | undefined> {
+  const read = await readImageAsset(ref)
   return read.kind === 'blob' ? read.blob : undefined
 }
 
-/** Loads a stored image asset as an object URL the caller revokes, on `loadImageAssetBlob`'s terms. */
-async function loadImageAssetUrl(ref: string): Promise<string | undefined> {
-  const blob = await loadImageAssetBlob(ref)
-  return blob === undefined ? undefined : URL.createObjectURL(blob)
+/**
+ * Loads a stored image asset as an object URL the caller revokes, on
+ * `loadImageAssetBlob`'s terms, or `RETIRED_PICTURE` for one saved in a form
+ * this version no longer reads.
+ */
+async function loadImageAssetUrl(
+  ref: string,
+): Promise<string | undefined | typeof RETIRED_PICTURE> {
+  const read = await readImageAsset(ref)
+  if (read.kind === 'retired') return RETIRED_PICTURE
+  return read.kind === 'blob' ? URL.createObjectURL(read.blob) : undefined
 }
 
 /**
  * The browser binding of the editor's file seams. Declared here beside
  * the four functions it wires so the page is left with no backend knowledge
  * of its own — the daemon page supplies its own adapter over the daemon's
- * `/api/w/:workspaceId/document/:path/file/:fileId` endpoints.
+ * `/api/workspaces/:workspaceId/documents/:documentId/files/:fileId` route.
  */
 export const BROWSER_FILE_ADAPTER: DocumentFileAdapter = {
   // One file store per origin, shared by every browser-kept workspace in it.

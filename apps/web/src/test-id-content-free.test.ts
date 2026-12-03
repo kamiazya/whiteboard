@@ -32,15 +32,19 @@ const sources = import.meta.glob(['./**/*.tsx', '!./**/*.test.tsx'], {
 
 /** `file expression` → why that interpolation carries no content. */
 const CONTENT_FREE: Record<string, string> = {
-  './components/workspace-files/NewDocumentMenu.tsx kind': 'a document kind, a closed enum',
+  './components/workspace-files/NewDocumentMenuItems.tsx kind': 'a document kind, a closed enum',
+  './components/workspace-files/NewDocumentSheet.tsx kind': 'a document kind, a closed enum',
   './components/ui/InspectorPanel.tsx kind': 'the inspector section kind, an enum',
   './components/settings/LocalCopiesCard.tsx row.workspaceId': 'a generated workspace id',
   './components/settings/ReplicaOfflineControl.tsx target.workspaceId': 'a generated workspace id',
   './components/annotations/message-meta.tsx thread.id': 'a generated thread id',
+  './components/annotations/message-meta.tsx message.id': 'a generated message id',
   './components/annotations/thread-row.tsx message.id': 'a generated message id',
   './components/spatial-editor/CommentThreadCard.tsx message.id': 'a generated message id',
   './components/annotations/thread-row.tsx thread.id': 'a generated thread id',
   './components/spatial-editor/EdgeEndHandles.tsx endpoint': "'from' | 'to'",
+  './components/spatial-editor/ToolPalette.tsx id':
+    "the dock zoom pair's shortcut id, 'zoom-in' | 'zoom-out'",
   './components/spatial-editor/BoxTargetOverlay.tsx b.id': 'a node id',
   './components/spatial-editor/TextNodeEditor.tsx testId': 'a test id passed in by the caller',
   './components/spatial-editor/SelectionOverlay.tsx band.kind': 'a resize handle kind, an enum',

@@ -1,4 +1,6 @@
-import { type DocumentKind, imageRefId } from '@kamiazya/whiteboard-model'
+import { serializeOkf } from '@kamiazya/whiteboard-codec'
+import { imageRefId } from '@kamiazya/whiteboard-model'
+import { codecsReady } from './codec-cores.js'
 import {
   createDocument,
   DaemonApiError,
@@ -14,11 +16,15 @@ import {
   searchWorkspaceDocuments,
   setDocumentDisplayName,
   setDocumentPinned,
+  setFolderName,
+  setWorkspaceTagLibrary,
 } from './daemon-api-client.js'
 import { readDaemonImage } from './daemon-image-read.js'
 import { optional, type WorkspaceDocumentEntry } from './document-entry.js'
+import type { ImportedDocument } from './document-import.js'
 import {
   type DocumentSearchHit,
+  type FolderName,
   type LoadedMarkdown,
   type TrashRow,
   type WorkspaceFilesSource,
@@ -65,6 +71,15 @@ function heldRead<T>(ask: () => Promise<T>) {
 }
 
 /**
+ * One listing: the documents, and the folder names the same response
+ * carried — held together so naming the folders costs no second request.
+ */
+interface Listing {
+  readonly entries: readonly WorkspaceDocumentEntry[]
+  readonly folderNames: readonly FolderName[]
+}
+
+/**
  * The workspace's list as the panel renders it: the documents, with each
  * one's pin order (from `names`) and tags (from the tag projection) folded in.
  *
@@ -83,7 +98,7 @@ async function readListing(
   daemonBaseUrl: string,
   workspaceId: string,
   refreshTags: () => ReturnType<typeof getWorkspaceDocumentTags>,
-): Promise<readonly WorkspaceDocumentEntry[]> {
+): Promise<Listing> {
   try {
     // Names ride alongside the list for their pinned[] — pin order is
     // workspace state the /documents response does not carry. A failed
@@ -102,7 +117,7 @@ async function readListing(
     // What a board's boxes and edges carry, so the `#tag` filter finds
     // the board a chip counted from boxes is about (ADR-0040 decision 3).
     const carriedById = new Map((tagRes?.contents ?? []).map((doc) => [doc.documentId, doc.tags]))
-    return res.documents.map((entry) => ({
+    const entries = res.documents.map((entry) => ({
       documentId: entry.documentId,
       path: entry.path,
       kind: entry.kind,
@@ -114,6 +129,7 @@ async function readListing(
       ...optional('carriedTags', carriedById.get(entry.documentId)),
       ...optional('pinOrder', pinIndex.get(entry.path)),
     }))
+    return { entries, folderNames: res.folderNames ?? [] }
   } catch (err) {
     if (err instanceof DaemonApiError && err.status === 404) {
       throw new WorkspaceMissingError(workspaceId)
@@ -164,6 +180,66 @@ function searchResultOf(
   }
 }
 
+/**
+ * The two reads one listing answers, and the folder-name write beside them:
+ * naming a folder reads back through the same held listing.
+ */
+function listingMembers(
+  list: { read: () => Promise<Listing> },
+  afterWrite: (write: Promise<unknown>) => Promise<void>,
+  daemon: { daemonFetch: typeof globalThis.fetch; daemonBaseUrl: string; workspaceId: string },
+): Pick<WorkspaceFilesSource, 'listDocuments' | 'listFolderNames' | 'setFolderName'> {
+  const { daemonFetch, daemonBaseUrl, workspaceId } = daemon
+  return {
+    listDocuments: async () => (await list.read()).entries,
+    listFolderNames: async () => (await list.read()).folderNames,
+    setFolderName: (path, name) =>
+      afterWrite(setFolderName(daemonFetch, daemonBaseUrl, workspaceId, path, name)),
+  }
+}
+
+/**
+ * The writes that address a document that already exists. The seam names a
+ * path where it names a document; the daemon addresses it by id, so a path
+ * resolves through the listing this source holds, and one the listing does
+ * not hold is refused without a request.
+ */
+function placementMembers(
+  list: { read: () => Promise<Listing> },
+  afterWrite: (write: Promise<unknown>) => Promise<void>,
+  daemon: { daemonFetch: typeof globalThis.fetch; daemonBaseUrl: string; workspaceId: string },
+): Pick<WorkspaceFilesSource, 'renameDocumentPath' | 'setDocumentName' | 'setPinned'> {
+  const { daemonFetch, daemonBaseUrl, workspaceId } = daemon
+  const idAt = async (path: string, verb: string): Promise<string> => {
+    const entry = (await list.read()).entries.find((each) => each.path === path)
+    if (entry === undefined) throw new Error(`No document at "${path}" to ${verb}`)
+    return entry.documentId
+  }
+  const url = [daemonFetch, daemonBaseUrl, workspaceId] as const
+  return {
+    async renameDocumentPath(path, newPath) {
+      const documentId = await idAt(path, 'move')
+      await afterWrite(renameDocumentPath(...url, documentId, newPath))
+    },
+    // The API spells "clear" as an empty string (PUT name deletes on '').
+    setDocumentName: (entry, name) =>
+      afterWrite(setDocumentDisplayName(...url, entry.documentId, name ?? '')),
+    async setPinned(entry, pinned) {
+      const documentId = entry.documentId ?? (await idAt(entry.path, 'pin'))
+      await afterWrite(setDocumentPinned(...url, documentId, pinned))
+    },
+  }
+}
+
+/** Where a create landed, once the write's list bookkeeping has run. */
+async function landedPath(
+  afterWrite: (write: Promise<unknown>) => Promise<void>,
+  created: Promise<{ readonly path: string }>,
+): Promise<string> {
+  await afterWrite(created)
+  return (await created).path
+}
+
 export function createDaemonFilesSource(
   daemonFetch: typeof globalThis.fetch,
   daemonBaseUrl: string,
@@ -187,22 +263,57 @@ export function createDaemonFilesSource(
   }
   return {
     async refresh() {
-      const [entries, trashRows] = await Promise.all([
+      const [listing, trashRows] = await Promise.all([
         list.refresh(),
         trash.refresh().catch(() => null),
       ])
-      return { entries, trash: trashRows }
+      return { entries: listing.entries, trash: trashRows }
     },
     listTagsInUse: async () => (await tags.read()).inUse,
     readTagLibrary: async () => (await tags.read()).library,
     readStencilLibrary: async () => (await tags.read()).stencils,
-    listDocuments: () => list.read(),
+    async writeTagLibrary(library) {
+      try {
+        await setWorkspaceTagLibrary(daemonFetch, daemonBaseUrl, workspaceId, library)
+      } finally {
+        // The library rides with the tag projection, and the write may have
+        // created the library document, which the list then shows.
+        tags.forget()
+        list.forget()
+      }
+    },
+    ...listingMembers(list, afterWrite, { daemonFetch, daemonBaseUrl, workspaceId }),
+    ...placementMembers(list, afterWrite, { daemonFetch, daemonBaseUrl, workspaceId }),
 
-    createDocument: (path: string, kind: DocumentKind, name?: string) =>
-      afterWrite(createDocument(daemonFetch, daemonBaseUrl, workspaceId, path, kind, name)),
+    createDocument: (...args: Parameters<WorkspaceFilesSource['createDocument']>) =>
+      landedPath(afterWrite, createDocument(daemonFetch, daemonBaseUrl, workspaceId, ...args)),
 
-    renameDocumentPath: (path: string, newPath: string) =>
-      afterWrite(renameDocumentPath(daemonFetch, daemonBaseUrl, workspaceId, path, newPath)),
+    async importDocument(path: string, imported: ImportedDocument): Promise<void> {
+      // The create route takes a markdown document's text and no canvas
+      // content; a canvas reaches a daemon document only through the editor's
+      // sync session, which an import has no open page to run.
+      if (imported.kind === 'spatial') {
+        throw new Error(
+          'A canvas file cannot be imported into a workspace the daemon keeps yet. Import it into a browser-kept workspace, or paste its nodes into an open canvas.',
+        )
+      }
+      await codecsReady()
+      const markdown = serializeOkf({
+        frontmatter: { ...imported.coreFacets, facets: imported.facets },
+        body: imported.body,
+      })
+      await afterWrite(
+        createDocument(
+          daemonFetch,
+          daemonBaseUrl,
+          workspaceId,
+          path,
+          'markdown',
+          imported.name,
+          markdown,
+        ),
+      )
+    },
 
     async searchDocuments(query, limit = 20) {
       if (query.trim() === '') return []
@@ -216,15 +327,6 @@ export function createDaemonFilesSource(
       return res.results.map(searchResultOf)
     },
 
-    setDocumentName: (entry, name) =>
-      // The API spells "clear" as an empty string (PUT name deletes on '').
-      afterWrite(
-        setDocumentDisplayName(daemonFetch, daemonBaseUrl, workspaceId, entry.path, name ?? ''),
-      ),
-
-    setPinned: (entry, pinned) =>
-      afterWrite(setDocumentPinned(daemonFetch, daemonBaseUrl, workspaceId, entry.path, pinned)),
-
     async loadMarkdown(entry: WorkspaceDocumentEntry): Promise<LoadedMarkdown> {
       // `body`, not `markdown`: the route answers with both, and `markdown`
       // is the OKF projection — frontmatter block included — which the
@@ -235,11 +337,11 @@ export function createDaemonFilesSource(
     },
 
     loadSpatialSnapshot(entry: WorkspaceDocumentEntry): Promise<Uint8Array> {
-      return getDocumentSnapshot(daemonFetch, daemonBaseUrl, workspaceId, entry.path)
+      return getDocumentSnapshot(daemonFetch, daemonBaseUrl, workspaceId, entry.documentId)
     },
 
     loadImage: (entry, ref) =>
-      readDaemonImage(daemonFetch, daemonBaseUrl, workspaceId, entry.path, imageRefId(ref)),
+      readDaemonImage(daemonFetch, daemonBaseUrl, workspaceId, entry.documentId, imageRefId(ref)),
 
     listTrash: () => trash.read(),
 

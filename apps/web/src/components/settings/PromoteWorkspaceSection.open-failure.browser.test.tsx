@@ -8,10 +8,10 @@ import { StoredDocumentUnreadableError } from '@kamiazya/whiteboard-ports'
 import { cleanup, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
+import { BrowserDocumentIndex } from '../../lib/browser-document-index.js'
 import { ensureBrowserWorkspace } from '../../lib/browser-document-summary.js'
-import { BrowserWorkspaceDocs } from '../../lib/browser-workspace-docs.js'
 import { getBrowserWorkspaceId } from '../../lib/browser-workspace-id.js'
-import { FoldingBrowserIndex } from '../../lib/folding-browser-index.js'
+import { BrowserWorkspaceRecords } from '../../lib/browser-workspace-records.js'
 import { createUserSettingsStore, STORAGE_KEY } from '../../lib/user-settings-store.js'
 import { clearWhiteboardDb } from '../../test-utils/browser-document.js'
 import { expectLoggedFailures } from '../../test-utils/browser-setup.js'
@@ -34,7 +34,7 @@ function listingStub(answer: () => Response): typeof globalThis.fetch {
 const listsOne = listingStub(() => Response.json({ workspaces: [{ workspaceId: 'ws-a' }] }))
 
 async function seedOneDocument(): Promise<void> {
-  const index = new FoldingBrowserIndex()
+  const index = new BrowserDocumentIndex()
   await ensureBrowserWorkspace(index)
   await index.createDocument({
     workspaceId: getBrowserWorkspaceId(),
@@ -80,7 +80,10 @@ describe('PromoteWorkspaceSection preparing the move', () => {
   it('quotes a daemon that refuses the listing rather than calling it unreachable', async () => {
     const logged = expectLoggedFailures()
     const refusing = listingStub(() =>
-      Response.json({ title: 'Only members of this daemon can list it.' }, { status: 403 }),
+      Response.json(
+        { error: 'auth_forbidden', message: 'Only members of this daemon can list it.' },
+        { status: 403 },
+      ),
     )
     const notice = await openAndReadNotice(refusing)
     expect(notice.textContent).toMatch(/only members of this daemon can list it/i)
@@ -90,7 +93,7 @@ describe('PromoteWorkspaceSection preparing the move', () => {
 
   it('names an unreadable browser copy while the daemon answers the listing', async () => {
     const logged = expectLoggedFailures()
-    vi.spyOn(BrowserWorkspaceDocs.prototype, 'open').mockRejectedValue(
+    vi.spyOn(BrowserWorkspaceRecords.prototype, 'open').mockRejectedValue(
       new StoredDocumentUnreadableError('malformed', 'a delta does not decode'),
     )
     const notice = await openAndReadNotice(listsOne)

@@ -1,14 +1,40 @@
-import type { VersionEntry } from '@kamiazya/whiteboard-daemon-client/api-contracts/index'
 import { type CheckpointScheduler, createCheckpointScheduler } from '@kamiazya/whiteboard-history'
 import { rebasePath } from '@kamiazya/whiteboard-model'
 import { useEffect, useMemo } from 'react'
 import { getAppLogger } from '../lib/app-logger.js'
-import type { BrowserVersionStore } from '../lib/browser-version-store.js'
+import {
+  type BrowserVersionStore,
+  type RecordPoint,
+  recordFrontier,
+  recordPointOf,
+} from '../lib/browser-version-store.js'
 import type { VersionsRecordSeam } from '../lib/browser-versions-backend.js'
 import { browserWorkspaceIdOrNull, getBrowserWorkspaceId } from '../lib/browser-workspace-id.js'
 import { listenToWorkspace, type WorkspaceBroadcast } from '../lib/workspace-broadcast.js'
 
 const log = getAppLogger('browser-document-page')
+
+/**
+ * Where the record stands when it is asked. A checkpoint is armed by an edit
+ * the keeper has not taken into the record yet, and taken minutes later, so
+ * the point to compare is the record's at that later moment. The keeper may
+ * have let the record go by then (the page left the document): the point then
+ * is the one the edit was signalled at.
+ */
+type RecordPointSource = () => RecordPoint
+
+function pointSourceOf(
+  recordSource: VersionsRecordSeam,
+  signalled: RecordPoint,
+): RecordPointSource {
+  return () => {
+    try {
+      return recordSource.readRecord?.(recordPointOf) ?? signalled
+    } catch {
+      return signalled
+    }
+  }
+}
 
 /**
  * The two ways an automatic checkpoint lands, handed to whoever can trigger
@@ -30,7 +56,7 @@ interface LivePath {
  * document returning: it comes back under the path it was deleted from.
  */
 function followBroadcast(
-  checkpoints: CheckpointScheduler,
+  checkpoints: CheckpointScheduler<RecordPointSource>,
   workspaceId: string,
   live: LivePath,
   message: WorkspaceBroadcast,
@@ -51,7 +77,7 @@ function followBroadcast(
 }
 
 function useLivePath(
-  checkpoints: CheckpointScheduler,
+  checkpoints: CheckpointScheduler<RecordPointSource>,
   documentPath: string | null,
   listen: typeof listenToWorkspace,
 ): LivePath {
@@ -83,7 +109,7 @@ function useLivePath(
 
 function armCheckpoint(
   recordSource: VersionsRecordSeam | null,
-  checkpoints: CheckpointScheduler,
+  checkpoints: CheckpointScheduler<RecordPointSource>,
   live: { readonly path: string | null },
 ): () => void {
   return () => {
@@ -98,8 +124,10 @@ function armCheckpoint(
     // not worth that, and nothing here is worth failing an edit for either:
     // a seam that cannot answer for a record has no record to bookmark.
     try {
-      const record = recordSource?.readRecord?.((doc) => doc) ?? null
-      if (record !== null) checkpoints(getBrowserWorkspaceId(), path, record)
+      const signalled = recordSource?.readRecord?.(recordPointOf) ?? null
+      if (recordSource !== null && signalled !== null) {
+        checkpoints(getBrowserWorkspaceId(), path, pointSourceOf(recordSource, signalled))
+      }
     } catch (err) {
       log.warn('could not arm an automatic checkpoint', err)
     }
@@ -127,6 +155,22 @@ export async function settleAutoCheckpoints(): Promise<void> {
   while (inFlight.size > 0) await Promise.all(inFlight)
 }
 
+function createBrowserCheckpoints(
+  versionStore: Pick<BrowserVersionStore, 'save' | 'isUnchangedSinceLastVersion'>,
+) {
+  return createCheckpointScheduler({
+    frontierOf: (point: RecordPointSource) => recordFrontier(point()),
+    alreadyCheckpointed: (w, p) => versionStore.isUnchangedSinceLastVersion(w, p),
+    save: (workspaceId, path) =>
+      versionStore.save(workspaceId, path, {
+        auto: true,
+        // The person at this browser is not who took this one.
+        operator: { kind: 'system', displayName: 'auto-save' },
+      }),
+    onError: (err) => log.warn('automatic checkpoint failed', err),
+  })
+}
+
 /**
  * Automatic checkpoints for the browser keeper, on the same mechanic the
  * daemon runs (`@kamiazya/whiteboard-history`): a trailing debounce that lands
@@ -150,20 +194,12 @@ export function useAutoCheckpoint(
   documentPath: string | null,
   listen: typeof listenToWorkspace = listenToWorkspace,
 ): CheckpointPair {
-  const checkpoints = useMemo(() => {
-    return createCheckpointScheduler<VersionEntry>({
-      alreadyCheckpointed: (w, p) => versionStore.isUnchangedSinceLastVersion(w, p),
-      save: (workspaceId, path) =>
-        versionStore.save(workspaceId, path, {
-          auto: true,
-          // The person at this browser is not who took this one.
-          operator: { kind: 'system', displayName: 'auto-save' },
-        }),
-      onError: (err) => log.warn('automatic checkpoint failed', err),
-    })
-    // Re-created per record source, so nothing pending outlives leaving this
-    // document for another (the effect below takes the outgoing one's).
-  }, [recordSource, versionStore])
+  // Re-created per record source, so nothing pending outlives leaving this
+  // document for another (the effect below takes the outgoing one's).
+  const checkpoints = useMemo(
+    () => createBrowserCheckpoints(versionStore),
+    [recordSource, versionStore],
+  )
 
   // Leaving a document inside its quiet window is a person finishing with it,
   // so the pause it was waiting for is taken now — the way a tab closing

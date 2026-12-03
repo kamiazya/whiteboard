@@ -381,18 +381,14 @@ const COMMAND_COVERAGE = {
   'create-group': 'covered',
   'set-group-label': 'not modelled: group label editor, single-field write',
   'set-group-background': 'not modelled: group inspector, single-field write',
-  'create-comment':
-    'not modelled: written by the compose bubble (comment-create.browser.test.tsx), outside the gesture machine; no gesture or selection coupling to model here — covered at the applyCommand/session layers',
-  'set-comment-resolved':
-    'not modelled: single-field write from the context menu verbs Resolve / Reopen (comment-resolve.browser.test.tsx); no gesture or selection coupling to model here',
-  'move-comment':
-    'not modelled: written by the pin drag (comment-move.browser.test.tsx), a side state beside the gesture machine rather than a GestureState arm; single-field write',
+  'move-thread':
+    'not modelled: written by the pin drag (comment-move.browser.test.tsx), a side state beside the gesture machine rather than a GestureState arm; identity on the canvas, its effect is threadsAfterCommand (thread-commands.test.ts)',
   'create-thread':
-    'not modelled: appends the thread’s canvas projection (a comment at its node or its set’s corner; nothing for a document or a note passage) — a single append written by the catalog’s Comment on a node’s text selection (node-text-comment.browser.test.tsx) and by Comment on selection (multi-select.browser.test.tsx); the thread itself is written by document-sync-session.test.ts',
+    'not modelled: identity on the canvas — a thread is written beside it — and written by the compose bubble (comment-create.browser.test.tsx), the catalog’s Comment on a node’s text selection (node-text-comment.browser.test.tsx) and Comment on selection (multi-select.browser.test.tsx); its effect is threadsAfterCommand (thread-commands.test.ts) and its write is document-sync-session.test.ts',
   'set-thread-status':
-    'not modelled: a one-field patch of the projected comment’s flag when it has a pin, identity otherwise — the same shape set-comment-resolved already models; its write path is document-sync-session.test.ts and its gesture is the rail’s Resolve (CommentsPanel.browser.test.tsx)',
+    'not modelled: identity on the canvas; its effect is threadsAfterCommand (thread-commands.test.ts), its write path is document-sync-session.test.ts and its gestures are Resolve / Reopen on the card, the menu and the rail (comment-resolve.browser.test.tsx, CommentsPanel.browser.test.tsx)',
   'edit-thread-message':
-    'not modelled: a one-field patch of the projected comment’s text for the opening message, identity otherwise; its write path is document-sync-session.test.ts and its gestures are the rail’s and the card’s Edit (CommentsPanel.browser.test.tsx, comment-edit.browser.test.tsx)',
+    'not modelled: identity on the canvas; its effect is threadsAfterCommand (thread-commands.test.ts), its write path is document-sync-session.test.ts and its gestures are the rail’s and the card’s Edit (CommentsPanel.browser.test.tsx, comment-edit.browser.test.tsx)',
   'decide-proposal':
     'not modelled: one press on the proposal card decides a whole proposal — a fold of applyCanvasChange over changes the card carried, with no gesture or selection coupling to model here. Its canvas meaning is commands.test.ts, its two-plane write is document-sync-session.test.ts, and its gesture is proposal-adopt-one.browser.test.tsx',
   'ungroup-ink':
@@ -431,6 +427,10 @@ const GESTURE_EVENT_COVERAGE = {
     'not modelled: the press that arms an ink drag. This model reduces gestures over generated NODES and never draws a stroke, so nothing here produces one; its reducer arms are ink-drag.test.ts and the whole way from a pointer to the moved ink is ink-drag.browser.test.tsx',
   'move-bend':
     'not modelled: the keyboard twin of the bend drag — one set-edge-facet write with one point moved, no gesture state; edge-bend-gesture.test.ts pins it and edge-bend.browser.test.tsx drives the arrow keys',
+  'pointerdown-erase':
+    'not modelled: the eraser press names the drawings under it, which only the scene knows — this model never lays one out; its reducer arms are gesture-ink-tools.test.ts and the way from a pointer to erased ink is eraser.browser.test.tsx',
+  'erase-over':
+    'not modelled: the eraser sweep, which names drawings by the scene paths this model never lays out; gesture-ink-tools.test.ts pins the accumulation and eraser.browser.test.tsx the sweep by mouse and touch',
 } satisfies Record<GestureEvent['type'], SurfaceCoverage>
 
 /**
@@ -465,9 +465,32 @@ const SHORTCUT_COVERAGE = {
   'tool-hand': 'not modelled: switches the armed tool — covered by tool-hotkeys.browser.test.tsx',
   'tool-connect':
     'not modelled: switches the armed tool — covered by tool-hotkeys.browser.test.tsx',
+  'connect-pick-target':
+    'not modelled: moves keyboard focus between attach targets — covered by connect-from-keyboard.browser.test.tsx',
   'tool-draw': 'not modelled: switches the armed tool — covered by tool-hotkeys.browser.test.tsx',
+  'tool-erase': 'not modelled: switches the armed tool — covered by tool-hotkeys.browser.test.tsx',
   'new-note':
     'not modelled: places a note at the viewport centre — covered by tool-hotkeys.browser.test.tsx',
+  'select-next-node':
+    'not modelled: moves the selection through reading order on the root — covered by node-keyboard-traversal.browser.test.tsx',
+  'select-previous-node':
+    'not modelled: moves the selection through reading order on the root — covered by node-keyboard-traversal.browser.test.tsx',
+  'select-adjacent-node':
+    'not modelled: moves the selection to a neighbour — covered by node-keyboard-traversal.browser.test.tsx',
+  'edit-selected-node':
+    'not modelled: opens the in-place editor the double press opens — covered by node-keyboard-traversal.browser.test.tsx',
+  'open-context-menu':
+    'not modelled: opens the selection menu — covered by keyboard-context-menu.browser.test.tsx',
+  'open-context-menu-shift-f10':
+    'not modelled: opens the selection menu — covered by keyboard-context-menu.browser.test.tsx',
+  'leave-canvas-forward':
+    'not modelled: moves focus off the canvas root and writes no state — covered by canvas-leave-keeps-selection.browser.test.tsx',
+  'leave-canvas-backward':
+    'not modelled: moves focus off the canvas root and writes no state — covered by canvas-leave-keeps-selection.browser.test.tsx',
+  'comment-on-selection':
+    'not modelled: opens the annotation composer, which writes no canvas, gesture or selection state — covered by comment-shortcut.browser.test.tsx',
+  undo: 'not modelled: steps the document history in the pane listener — covered by useDocumentSync tests',
+  redo: 'not modelled: steps the document history in the pane listener — covered by useDocumentSync tests',
   'show-shortcuts': 'not modelled: opens a dialog — covered by shortcut-help.browser.test.tsx',
 } satisfies Record<ShortcutId, SurfaceCoverage>
 

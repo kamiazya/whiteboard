@@ -1,21 +1,23 @@
 import type { DocumentKind } from '@kamiazya/whiteboard-model'
-import { messageOf } from '@kamiazya/whiteboard-model'
+import { messageOf, parentOfPath } from '@kamiazya/whiteboard-model'
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useThemeMode } from '../../hooks/useThemeMode.js'
+import { addressForNameIn } from '../../lib/address-from-name.js'
+import { refuseTakenDocumentName } from '../../lib/display-name-taken.js'
 import type { WorkspaceDocumentEntry } from '../../lib/document-entry.js'
 import { documentLabel } from '../../lib/document-label.js'
 import { WorkspaceMissingError } from '../../lib/files-source.js'
 import { newDocumentPathIn } from '../../lib/new-document-path.js'
 import { hasCoarsePointer } from '../../lib/platform.js'
 import { createInTabRenderBroker } from '../../lib/render-broker.js'
-import { ContextMenu } from '../ui/ContextMenu.js'
 import { DocumentMinimap } from './DocumentMinimap.js'
 import { DocumentThumbnail } from './DocumentThumbnail.js'
+import { FolderActionsContext } from './folder-actions.js'
 import { createRowOutlineLoader } from './load-row-outline.js'
 import { createRowRenderLoader } from './load-row-render.js'
 import { PeekDialog } from './PeekDialog.js'
+import { PanelMenu } from './panel-menu.js'
 import { RecentLane } from './RecentLane.js'
-import { RenameDocumentDialog } from './RenameDocumentDialog.js'
 import { SelectionBar } from './SelectionBar.js'
 import { SourceTrashSection } from './SourceTrashSection.js'
 import { TagStrip } from './TagStrip.js'
@@ -23,7 +25,13 @@ import { useBrowserColumns } from './use-browser-columns.js'
 import { useDebouncedDocumentSearch } from './use-debounced-document-search.js'
 import { useDeviceMemory } from './use-device-memory.js'
 import { useDocumentPointers } from './use-document-pointers.js'
+import { DuplicatedToast, useDuplicateFeedback } from './use-duplicate-feedback.js'
+import { useFolderActions } from './use-folder-actions.js'
+import { FolderNamesContext } from './use-folder-names.js'
+import { ImportReportLine, useImportFiles } from './use-import-files.js'
+import { usePanelOpener } from './use-panel-opener.js'
 import { type RenameDocument, useRenameDocument } from './use-rename-document.js'
+import { useSearchCombobox } from './use-search-combobox.js'
 import { useTagsInUse } from './use-tags-in-use.js'
 import { useWriteOutcome } from './use-write-outcome.js'
 import { WorkspaceFileTree } from './WorkspaceFileTree.js'
@@ -31,45 +39,15 @@ import {
   BrowseTwoColumns,
   cardMenuItemsFor,
   columnViewOf,
+  KIND_NOUN,
+  LoadingColumns,
   PanelPreview,
   PanelRefusals,
+  PanelRenameDialog,
   PanelToolbar,
   SearchColumn,
 } from './workspace-files-panel-parts.js'
 import type { WorkspaceFilesPanelProps } from './workspace-files-panel-props.js'
-
-/**
- * Every open from the panel, so each one lands in this device's Recent lane
- * and seen baseline. Nothing is remembered where the host offers no open:
- * selecting a document is looking at it, not opening it. `openPath` takes a
- * null entry when the listing does not hold the path yet, which still opens.
- * `offered` is `openEntry` only where the host offers an open, for the
- * surfaces that hide the verb otherwise.
- */
-function usePanelOpener(
-  onOpenDocument: WorkspaceFilesPanelProps['onOpenDocument'],
-  remember: (entry: WorkspaceDocumentEntry) => void,
-) {
-  // Through a ref so neither opener changes identity with the host's handler:
-  // a host that passes an inline arrow would otherwise re-create both, and
-  // the create callback that calls one, on every render of the page above.
-  const openRef = useRef(onOpenDocument)
-  openRef.current = onOpenDocument
-  const openPath = useCallback(
-    (path: string, entry: WorkspaceDocumentEntry | null) => {
-      const open = openRef.current
-      if (open === undefined) return
-      if (entry !== null) remember(entry)
-      open(path)
-    },
-    [remember],
-  )
-  const openEntry = useCallback(
-    (entry: WorkspaceDocumentEntry) => openPath(entry.path, entry),
-    [openPath],
-  )
-  return { openEntry, openPath, offered: onOpenDocument === undefined ? undefined : openEntry }
-}
 
 /**
  * The workspace document browser (`/api/v1`), in three panes: the folder
@@ -148,10 +126,10 @@ export function WorkspaceFilesPanel({
   const {
     query,
     setQuery,
-    hits,
-    searchDegraded,
+    search,
     resetResults: resetSearchResults,
-  } = useDebouncedDocumentSearch(source, revision)
+  } = useDebouncedDocumentSearch(source, revision, memoryScope)
+  const combobox = useSearchCombobox(query)
   const rootRef = useRef<HTMLDivElement | null>(null)
   const {
     tags: workspaceTags,
@@ -230,20 +208,15 @@ export function WorkspaceFilesPanel({
   onFolderChangeRef.current = onFolderChange
   const lastReadListRef = useRef(readList)
 
-  /**
-   * Tap-to-open (2026-09-05 redesign). On a coarse pointer a tap on a
-   * document card OPENS it, matching the gallery convention every canvas
-   * product shares (Figma, Miro, Freeform: tap = open, long-press = the
-   * object menu) — the select-then-Open round trip was two taps everywhere
-   * and left the Open button below the fold on a phone. On a fine pointer a
-   * click still selects into the preview; double-click and Enter open.
-   *
-   * Gated on the host actually offering an open: a read-only host keeps the
-   * selection behavior AND the preview column, because looking is all there
-   * is to do.
-   */
-  const tapOpens = hasCoarsePointer() && onOpenDocument !== undefined
-  const { openEntry, openPath, offered: offeredOpen } = usePanelOpener(onOpenDocument, rememberOpen)
+  const {
+    tapOpens,
+    openEntry,
+    openFromRecent,
+    openPath,
+    selectOrOpen,
+    offered: offeredOpen,
+  } = usePanelOpener(onOpenDocument, rememberOpen, setSelected)
+  const selectedPath = selected?.path
 
   const toggleSelected = useCallback((entry: WorkspaceDocumentEntry) => {
     setSelection((current) => {
@@ -399,6 +372,13 @@ export function WorkspaceFilesPanel({
     [folder, documents],
   )
 
+  /** The address a name typed at creation earns inside the folder being browsed. */
+  const pathForName = useCallback(
+    (name: string, kind: DocumentKind) =>
+      addressForNameIn(folder, name, kind, documents?.map((row) => row.path) ?? []),
+    [folder, documents],
+  )
+
   /**
    * Create a document in the folder the browser is standing in.
    *
@@ -406,10 +386,10 @@ export function WorkspaceFilesPanel({
    * was MCP or raw HTTP, which left the browser showing a hierarchy it had
    * no way to add to. Naming still follows creation (ADR-0006) — the menu's
    * two kind entries collect nothing — and the dialog behind its third entry
-   * is an opt-in for someone who already knows, never a gate. A path is
-   * still never derived from a name (ADR-0008); the dialog takes both, and
-   * neither field feeds the other.
+   * is an opt-in for someone who already knows, never a gate. A name typed
+   * there makes the address (`pathForName`) unless the path is edited.
    */
+  const flushFolderNamesIntoRef = useRef<(path: string) => void>(() => {})
   const createHere = useCallback(
     async (kind: DocumentKind, options?: { path: string; name: string | undefined }) => {
       // Every action here clears ALL of the panel's transient reports, not
@@ -421,18 +401,22 @@ export function WorkspaceFilesPanel({
         // No options means nobody expressed an opinion, so the address is
         // derived exactly as it always was. The dialog is the only caller
         // that supplies one.
-        const path = options?.path ?? derivedNewPath
+        let path = options?.path ?? derivedNewPath
         // ONLY this write decides whether the create was refused. Everything
         // below is bookkeeping on a document that already exists, and
         // reporting a failed refresh as "could not create" invites a retry
         // that collides with what was just made — from the dialog, while the
         // form is still open holding the path that now exists.
         try {
-          await source.createDocument(path, kind, options?.name)
+          refuseTakenDocumentName(listedRef.current, { path, name: options?.name })
+          // Where it LANDED: an unnamed create may shift past a sibling's name.
+          path = await source.createDocument(path, kind, options?.name)
+          flushFolderNamesIntoRef.current(path)
         } catch (err) {
           outcome.reportCreateRefusal({
             kind,
-            reason: messageOf(err, `Could not create a ${kind} document here.`),
+            reason: messageOf(err, `Could not create ${KIND_NOUN[kind]} here.`),
+            inForm: options !== undefined,
           })
           // Re-thrown so the caller can tell a refusal from a success — the
           // dialog stays open on one and closes on the other, and swallowing
@@ -476,9 +460,7 @@ export function WorkspaceFilesPanel({
       if (query.trim() !== '' && next.trim() === '') {
         setSelected((current) => {
           if (current === null) return null
-          const cut = current.path.lastIndexOf('/')
-          const parent = cut === -1 ? '' : current.path.slice(0, cut)
-          return parent === folder ? current : null
+          return parentOfPath(current.path) === folder ? current : null
         })
       }
       // Entering a search swaps the listing for results, so the selection made
@@ -553,7 +535,7 @@ export function WorkspaceFilesPanel({
         return
       }
       await refreshAndSelect(newPath)
-      const landedIn = newPath.includes('/') ? newPath.slice(0, newPath.lastIndexOf('/')) : ''
+      const landedIn = parentOfPath(newPath)
       setFolder(landedIn)
       onFolderChangeRef.current?.(landedIn)
     },
@@ -561,12 +543,21 @@ export function WorkspaceFilesPanel({
   )
   // The rename flow owns its own three states (see use-rename-document.ts)
   // and takes `moveDocument` directly — it is declared above, so no ref
-  // bridges the two. It has no use for the row the re-read selected.
-  const refreshForRename = useCallback(
-    (path: string) => refreshAndSelect(path).then(() => undefined),
-    [refreshAndSelect],
-  )
-  const rename = useRenameDocument({ source, moveDocument, refreshAndSelect: refreshForRename })
+  // bridges the two.
+  const rename = useRenameDocument({
+    source,
+    moveDocument,
+    refreshAndSelect,
+    listed: listedRef,
+    rootRef,
+  })
+  const importer = useImportFiles({
+    source,
+    folder,
+    documents,
+    refreshAndSelect,
+    openPath,
+  })
   // The scope reset runs ABOVE this (it clears everything a document names
   // the moment the workspace changes), so it reaches the flow through a ref
   // rather than by moving one of the two — both are hooks, and their order
@@ -591,6 +582,18 @@ export function WorkspaceFilesPanel({
     setSelection(null)
     onFolderChangeRef.current?.(path)
   }
+
+  const folderActions = useFolderActions({
+    source,
+    documents,
+    rootRef,
+    moveDocument,
+    goToFolder: selectFolder,
+    memoryScope,
+  })
+
+  flushFolderNamesIntoRef.current = folderActions.flushInto
+  const duplicated = useDuplicateFeedback({ documents, onDuplicateDocument, select: setSelected })
 
   if (listStatus === 'error') {
     return (
@@ -624,13 +627,14 @@ export function WorkspaceFilesPanel({
           tapOpens,
           source,
           openEntry: offeredOpen,
-          onDuplicateDocument,
+          onDuplicateDocument: duplicated.duplicate,
           onRequestDelete,
           onRequestDeleteMany,
           setPeek,
           setSelection,
           togglePinned,
           openRename: rename.open,
+          openMove: folderActions.openMovePicker,
         })
 
   /**
@@ -650,44 +654,22 @@ export function WorkspaceFilesPanel({
   const renderColumns = (): ReactNode => {
     switch (columnView.kind) {
       case 'loading':
-        return (
-          // A re-read (a workspace switch, most of all) keeps the toolbar
-          // above and the room below: measured on a real switch, replacing
-          // the whole section with one line of text moved the card area up
-          // 38px and back within 54ms, which is the jolt everything inherits.
-          // `.skeleton-appear` holds it invisible for 300ms, so a fast
-          // re-read shows quiet background rather than a flash of
-          // placeholders.
-          <div
-            role="status"
-            aria-label="Loading documents"
-            className="skeleton-appear grid min-w-0 flex-1 grid-cols-[repeat(auto-fill,minmax(10rem,1fr))] content-start gap-2 p-0.5 md:grid-cols-[repeat(auto-fill,minmax(13rem,1fr))]"
-          >
-            {Array.from({ length: Math.max(lastCardCount.current, 1) }, (_, i) => (
-              <div key={i} className="overflow-hidden rounded-md border">
-                <div className="bg-muted/40 aspect-video w-full animate-pulse" />
-                <div className="px-2 py-1.5">
-                  <div className="bg-muted h-4 w-2/3 animate-pulse rounded" />
-                </div>
-              </div>
-            ))}
-          </div>
-        )
+        return <LoadingColumns cards={lastCardCount.current} />
       case 'searching':
         return (
           <SearchColumn
             documents={columnView.documents}
             query={query}
             activeTag={activeTag}
-            hits={hits}
-            searchDegraded={searchDegraded}
-            selectedPath={selected?.path}
+            search={search}
+            selectedPath={selectedPath}
             tapOpens={tapOpens}
             onOpenDocument={onOpenDocument}
             openEntry={openEntry}
             setSelected={setSelected}
             openCardMenu={openCardMenu}
             loadRender={loadRender}
+            combobox={combobox}
           />
         )
       case 'browseOne':
@@ -695,10 +677,10 @@ export function WorkspaceFilesPanel({
           <div className="min-w-0 flex-1 overflow-y-auto md:border-r md:pr-3">
             <WorkspaceFileTree
               documents={columnView.documents}
-              onOpen={tapOpens ? openEntry : setSelected}
+              onOpen={selectOrOpen}
               {...(onOpenDocument === undefined ? {} : { onActivate: openEntry })}
               onDocumentContextMenu={openCardMenu}
-              selectedPath={selected?.path}
+              selectedPath={selectedPath}
               renderIcon={(entry) => (
                 <DocumentMinimap
                   key={entry.documentId}
@@ -715,7 +697,7 @@ export function WorkspaceFilesPanel({
             documents={columnView.documents}
             folder={folder}
             selectFolder={selectFolder}
-            selectedPath={selected?.path}
+            selectedPath={selectedPath}
             selection={selection}
             changed={changed}
             tapOpens={tapOpens}
@@ -724,8 +706,10 @@ export function WorkspaceFilesPanel({
             setSelected={setSelected}
             toggleSelected={toggleSelected}
             openCardMenu={openCardMenu}
+            onRename={rename.open}
             loadRender={loadRender}
             onGridColumns={setGridColumns}
+            onCreateHere={(kind) => void createHere(kind).catch(() => undefined)}
           />
         )
       default: {
@@ -745,132 +729,134 @@ export function WorkspaceFilesPanel({
     // workspace ("Mark as Switcher"). The generic word did not disappear when
     // it left the h1 — it moved to the region that actually holds the list,
     // which is where it was always true.
-    <section
-      ref={rootRef}
-      aria-label="Documents"
-      className="relative flex min-h-0 flex-1 flex-col gap-2"
-      data-testid="workspace-files-panel"
-    >
-      <PanelToolbar
-        columns={columns}
-        query={query}
-        folder={folder}
-        selectFolder={selectFolder}
-        changeQuery={changeQuery}
-        creating={creating}
-        workspace={workspace}
-        derivedNewPath={derivedNewPath}
-        outcome={outcome}
-        createHere={createHere}
-        chooseColumns={chooseColumns}
-      />
-
-      <PanelRefusals outcome={outcome} />
-
-      {workspaceTags.length > 0 && (
-        /* The strip filters via the search box (#tag), so the filter stays
-           visible, editable state rather than a hidden mode. */
-        <TagStrip
-          tags={workspaceTags}
-          activeTag={activeTag}
-          onToggle={(tag) => changeQuery(activeTag === tag ? '' : `#${tag}`)}
-        />
-      )}
-      {selection !== null && (
-        <div className="px-2 pb-2">
-          <SelectionBar
-            count={selection.size}
-            onDelete={deleteSelected}
-            onCancel={() => setSelection(null)}
+    <FolderActionsContext.Provider value={folderActions.actions}>
+      <FolderNamesContext.Provider value={folderActions.names}>
+        <section
+          ref={rootRef}
+          aria-label="Documents"
+          className="data-[dropping]:ring-ring relative flex min-h-0 flex-1 flex-col gap-2 data-[dropping]:ring-2"
+          data-testid="workspace-files-panel"
+          data-dropping={importer.dragging ? '' : undefined}
+          {...importer.dropProps}
+        >
+          <PanelToolbar
+            columns={columns}
+            query={query}
+            folder={folder}
+            selectFolder={selectFolder}
+            changeQuery={changeQuery}
+            creating={creating}
+            workspace={workspace}
+            derivedNewPath={derivedNewPath}
+            pathForName={pathForName}
+            outcome={outcome}
+            createHere={createHere}
+            onImportFiles={importer.importFiles}
+            chooseColumns={chooseColumns}
+            combobox={combobox}
+            onNewFolder={folderActions.openNewFolder}
           />
-        </div>
-      )}
-      {/* Above the columns, and only in the browse view: a search has its
-          own answer to "which one did you mean", and a lane beside it
-          would compete with the results the person asked for. Absent on a
-          host that cannot open a document, since every tile would be
-          inert. */}
-      {documents !== null && query.trim() === '' && onOpenDocument !== undefined && (
-        <RecentLane
-          documents={documents}
-          recentIds={recentIds}
-          gridColumns={gridColumns}
-          onOpen={openEntry}
-          renderThumbnail={(entry) => (
-            <DocumentThumbnail
-              key={entry.documentId}
-              document={entry}
-              loadRender={loadRender}
-              className="size-full"
+
+          <PanelRefusals outcome={outcome} />
+          <ImportReportLine report={importer.report} />
+
+          {workspaceTags.length > 0 && (
+            /* The strip filters via the search box (#tag), so the filter stays
+           visible, editable state rather than a hidden mode. */
+            <TagStrip
+              tags={workspaceTags}
+              activeTag={activeTag}
+              onToggle={(tag) => changeQuery(activeTag === tag ? '' : `#${tag}`)}
             />
           )}
-        />
-      )}
-      <div className="flex min-h-0 flex-1 flex-col gap-4 md:flex-row">
-        {renderColumns()}
-        {/* When a tap opens, selection can no longer fill this pane, so it
+          <SourceTrashSection
+            source={source}
+            revision={revision}
+            listLoaded={documents !== null}
+            onRestored={() => void readList().then(setDocuments, () => undefined)}
+          />
+          {selection !== null && (
+            <div className="px-2 pb-2">
+              <SelectionBar
+                count={selection.size}
+                onDelete={deleteSelected}
+                onCancel={() => setSelection(null)}
+              />
+            </div>
+          )}
+          {/* Above the columns, at the workspace root of the two-column view
+          only: a search has its own answer, the one-column list already
+          shows every document, and inside a folder the lane pushed that
+          folder's own contents down. Absent on a host that cannot open a
+          document, since every tile would be inert. */}
+          {documents !== null &&
+            query.trim() === '' &&
+            columns === 'two' &&
+            folder === '' &&
+            onOpenDocument !== undefined && (
+              <RecentLane
+                documents={documents}
+                recentIds={recentIds}
+                gridColumns={gridColumns}
+                selectedPath={selectedPath}
+                onSelect={tapOpens ? openFromRecent : selectOrOpen}
+                onOpen={openFromRecent}
+                renderThumbnail={(entry) => (
+                  <DocumentThumbnail
+                    key={entry.documentId}
+                    document={entry}
+                    loadRender={loadRender}
+                    className="size-full"
+                  />
+                )}
+              />
+            )}
+          <div className="flex min-h-0 flex-1 flex-col gap-4 md:flex-row">
+            {renderColumns()}
+            {/* When a tap opens, selection can no longer fill this pane, so it
             would sit permanently on its empty state — below the grid on a
             phone, where it held the only Open button (the 2-tap bug). The
             long-press menu is the object surface on touch. */}
-        {!tapOpens && (
-          <div className="w-full shrink-0 overflow-y-auto md:w-72">
-            <PanelPreview
-              selected={selected}
-              loadRender={loadRender}
-              findDocument={findListed}
-              onOpen={offeredOpen}
-              onRename={rename.open}
-              onDuplicateDocument={onDuplicateDocument}
-              onRequestDelete={onRequestDelete}
-            />
+            {!tapOpens && (
+              <div className="w-full shrink-0 overflow-y-auto md:w-72">
+                <PanelPreview
+                  selected={selected}
+                  loadRender={loadRender}
+                  findDocument={findListed}
+                  onOpen={
+                    offeredOpen &&
+                    ((entry) => openPath(entry.path, entry, { path: selected?.path }))
+                  }
+                  onRename={rename.open}
+                  onDuplicateDocument={duplicated.duplicate}
+                  onRequestDelete={onRequestDelete}
+                />
+              </div>
+            )}
           </div>
-        )}
-      </div>
-      {/* Not while the list is loading. The trash is a SECOND list of the
-          departed workspace's documents and reads on its own, so left
-          mounted it keeps showing that workspace's rows under the new
-          address until its own read answers — measured with a trash read
-          that never answers, which is the window this closes. */}
-      {documents !== null && (
-        <SourceTrashSection
-          source={source}
-          revision={revision}
-          onRestored={() => {
-            // A restore that landed but whose refresh failed leaves the list
-            // stale, not the restore undone — same rule as every other write
-            // here, so the trash section never invents its own error shape.
-            void readList().then(setDocuments, () => undefined)
-          }}
-        />
-      )}
-      <PeekDialog
-        document={peek}
-        loadRender={loadRender}
-        onOpen={openEntry}
-        findDocument={findListed}
-        onClose={() => setPeek(null)}
-      />
-      <RenameDocumentDialog
-        document={rename.renaming}
-        workspace={workspace}
-        busy={rename.busy}
-        error={rename.error}
-        onCancel={rename.cancel}
-        onSubmit={(name, newPath) => {
-          if (rename.renaming === null) return
-          void rename.submit(rename.renaming, name, newPath)
-        }}
-      />
-      {cardMenu !== null && (
-        <ContextMenu
-          x={cardMenu.x}
-          y={cardMenu.y}
-          label="Document actions"
-          items={cardMenuItems}
-          onClose={() => setCardMenu(null)}
-          variant={hasCoarsePointer() ? 'sheet' : 'list'}
-        />
-      )}
-    </section>
+          <PeekDialog
+            document={peek}
+            loadRender={loadRender}
+            onOpen={openEntry}
+            findDocument={findListed}
+            onClose={() => setPeek(null)}
+          />
+          <PanelRenameDialog rename={rename} workspace={workspace} />
+          {cardMenu !== null && (
+            <PanelMenu
+              x={cardMenu.x}
+              y={cardMenu.y}
+              label="Document actions"
+              title={documentLabel(cardMenu.entry, 'leaf')}
+              items={cardMenuItems}
+              onClose={() => setCardMenu(null)}
+              variant={hasCoarsePointer() ? 'sheet' : 'list'}
+            />
+          )}
+          {folderActions.layer}
+          <DuplicatedToast copy={duplicated.copy} onOpen={offeredOpen} />
+        </section>
+      </FolderNamesContext.Provider>
+    </FolderActionsContext.Provider>
   )
 }

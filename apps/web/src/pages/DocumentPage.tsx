@@ -22,28 +22,43 @@ import {
 import { SpatialEditorPane } from '../components/document-editor/SpatialEditorPane.js'
 import { useNodeInEditor } from '../components/document-editor/use-node-in-editor.js'
 import { DocumentProperties } from '../components/document-properties/DocumentProperties.js'
+import { TagColouringProvider } from '../components/tags/tag-colouring.js'
 import { VersionPreview } from '../components/VersionPreview.js'
 import type { VersionPreviewSession } from '../components/VersionTimeline'
 import { sanitizeExportFilenameBase } from '../components/workspace-top-bar/export-filename.js'
 import { useBookmarkShortcut } from '../components/workspace-top-bar/useBookmarkShortcut.js'
 import { useSceneExport } from '../components/workspace-top-bar/useSceneExport.js'
+import type { DocumentIdentity } from '../components/workspace-top-bar/WorkspaceTopBar.js'
 import { useBrowserToolRegistry } from '../hooks/use-browser-tool-registry.js'
 import { useCommentsRail } from '../hooks/use-comments-rail.js'
 import { useDocumentFileSeams } from '../hooks/use-document-file-seams.js'
 import { useFullscreen } from '../hooks/use-fullscreen.js'
 import { useReferenceSeams } from '../hooks/use-reference-seams.js'
+import { useDocumentRoutePresence } from '../hooks/use-route-presence.js'
 import { useWhiteboardCommands } from '../hooks/use-whiteboard-commands.js'
 import type { SceneExportOptions } from '../hooks/useDocumentSync.js'
 import { useThemeMode } from '../hooks/useThemeMode.js'
 import { getAppLogger } from '../lib/app-logger.js'
+import { documentHeading } from '../lib/document-title.js'
 import { fileRefOptions } from '../lib/link-entries.js'
+import { pictureExportOptionsOf } from '../lib/picture-export-options.js'
 import { applyCommand } from '../lib/spatial/commands.js'
-import type { SpatialEditorHandle } from '../lib/spatial/editor-handle.js'
+import type {
+  SelectionSource,
+  ShowResolvedSource,
+  SpatialEditorHandle,
+} from '../lib/spatial/editor-handle.js'
 import type { ResolvedTheme } from '../lib/theme.js'
-import { createUserSettingsStore } from '../lib/user-settings-store.js'
+import { createUserSettingsStore, type UserSettingsStore } from '../lib/user-settings-store.js'
 import { cn } from '../lib/utils.js'
+import { CommentReferencesScope } from './comment-references-scope.js'
 import type { DocumentKeeper, DocumentKeeperEvents } from './document-keeper.js'
-import { AnnounceNoticeProvider, useTransientNotice } from './document-notice.js'
+import {
+  type AnnounceNotice,
+  AnnounceNoticeProvider,
+  createLinkTargetAnnouncing,
+  useTransientNotice,
+} from './document-notice.js'
 import {
   DocumentInspectorSegment,
   DocumentRowActions,
@@ -79,10 +94,9 @@ const log = getAppLogger('document-page')
  * comments, connections or history), which past state is being looked at, the
  * save-a-version flow, the seams the editor reads.
  *
- * Two components rather than one so the body's hooks run only while there is
- * a model to run them on — a keeper answering `terminal` renders its screen
- * and mounts nothing of the page, exactly as the keeper pages did before the
- * page was shared.
+ * Two components rather than one so the body's hooks run only while there is a model to
+ * run them on — a keeper answering `terminal` renders its screen and mounts nothing of the
+ * page, exactly as the keeper pages did before the page was shared.
  */
 export function DocumentPage<Props>({
   keeper,
@@ -103,7 +117,11 @@ export function DocumentPage<Props>({
   const answer = keeper.useDocument(props, events)
   if (answer.kind === 'terminal') return answer.node
   const page: ReactNode = (
-    <DocumentPageBody model={answer.model} versionRefreshSignal={versionRefreshSignal} />
+    <TagColouringProvider setTagColour={answer.model.tags?.setTagColour}>
+      <CommentReferencesScope model={answer.model}>
+        <DocumentPageBody model={answer.model} versionRefreshSignal={versionRefreshSignal} />
+      </CommentReferencesScope>
+    </TagColouringProvider>
   )
   return answer.wrap === undefined ? page : answer.wrap(page)
 }
@@ -119,17 +137,27 @@ export function DocumentPage<Props>({
  */
 function useMergedSpatialHandle(keeperEditorRef: DocumentPageModel['spatial']['editorRef']) {
   const spatialHandle = useRef<SpatialEditorHandle | null>(null)
-  const attachSpatialHandle = useCallback(
-    (node: SpatialEditorHandle | null) => {
-      spatialHandle.current = node
-      if (typeof keeperEditorRef === 'function') keeperEditorRef(node)
-      else if (keeperEditorRef !== null && keeperEditorRef !== undefined) {
-        keeperEditorRef.current = node
-      }
-    },
-    [keeperEditorRef],
+  // The selection SOURCE as state, beside the ref: the Display panel follows
+  // it, and a ref alone would leave a panel that rendered first following
+  // nothing. Only the source is held, never the handle — the editor rebuilds
+  // its handle whenever its boxes change, so holding the handle re-rendered
+  // this page on every rebuild and the page's render rebuilt it again; the
+  // source is one object for the editor's life, so the setter bails out.
+  const [selectionSource, setSelectionSource] = useState<SelectionSource | undefined>(undefined)
+  const [showResolvedSource, setShowResolvedSource] = useState<ShowResolvedSource | undefined>(
+    undefined,
   )
-  return { spatialHandle, attachSpatialHandle }
+  const keeperEditorRefLatest = useRef(keeperEditorRef)
+  keeperEditorRefLatest.current = keeperEditorRef
+  const attachSpatialHandle = useCallback((node: SpatialEditorHandle | null) => {
+    spatialHandle.current = node
+    setSelectionSource(node?.selection)
+    setShowResolvedSource(node?.showResolved)
+    const keeperRef = keeperEditorRefLatest.current
+    if (typeof keeperRef === 'function') keeperRef(node)
+    else if (keeperRef !== null && keeperRef !== undefined) keeperRef.current = node
+  }, [])
+  return { spatialHandle, selectionSource, showResolvedSource, attachSpatialHandle }
 }
 
 /**
@@ -166,6 +194,7 @@ function DocumentHeader({
   rowActions,
   documentKey,
   preview,
+  headingRef,
 }: {
   topBar: NonNullable<DocumentPageModel['topBar']> | null
   isFullscreen: boolean
@@ -173,6 +202,7 @@ function DocumentHeader({
   rowActions: ReactNode
   documentKey: string
   preview: VersionPreviewSession | null
+  headingRef: RefObject<HTMLElement | null>
 }) {
   return (
     <>
@@ -196,7 +226,10 @@ function DocumentHeader({
                     inline
                     key={documentKey}
                     title={model.title === 'top-bar' ? identity.name : model.title.value}
+                    unnamedTitle={documentHeading(undefined, topBar.path)}
                     onTitleChange={titleWriter(model, identity.onRename)}
+                    {...settledProp(model, identity)}
+                    finishFocusRef={headingRef}
                     // No save state in the row: the shell mark answers
                     // for the keeper, and only when there is a condition.
                     {...(model.properties.status === undefined
@@ -209,8 +242,10 @@ function DocumentHeader({
             )}
             workspaceId={topBar.workspaceId}
             path={topBar.path}
+            documentId={topBar.documentId}
             recordedName={model.sync.documentName}
             {...(topBar.keeper === undefined ? {} : { keeper: topBar.keeper })}
+            {...(topBar.saveState === undefined ? {} : { saveState: topBar.saveState })}
             {...(topBar.onNavigateBack === undefined
               ? {}
               : { onNavigateBack: topBar.onNavigateBack })}
@@ -223,6 +258,18 @@ function DocumentHeader({
 }
 
 type TitleWriter = ComponentProps<typeof DocumentProperties>['onTitleChange']
+
+/** The keeper's settle step, held back behind the bar's renames still on the wire. */
+function settledProp(
+  model: DocumentPageModel,
+  identity: DocumentIdentity,
+): Pick<ComponentProps<typeof DocumentProperties>, 'onTitleSettled'> {
+  const { onNameSettled } = model
+  if (onNameSettled === undefined) return {}
+  const { afterRenamesLand } = identity
+  if (afterRenamesLand === undefined) return { onTitleSettled: onNameSettled }
+  return { onTitleSettled: (name) => afterRenamesLand(() => onNameSettled(name)) }
+}
 
 /**
  * Who takes a rename typed into the title field: the bar's own rename when
@@ -272,6 +319,20 @@ function useVersionSavePanel(
   return { savingVersion, saveVersionOutcome, saveVersionFromPanel }
 }
 
+/** What the note editor reaches the keeper through: its documents to link, its file store. */
+function keeperPaneSeams(model: DocumentPageModel, announce: AnnounceNotice) {
+  const { files } = model
+  return {
+    linkTargets: files.pickerTargets,
+    onStoreImage: files.adapter.storeImage,
+    onOpenDocument: model.openDocument,
+    ...(files.createLinkTarget === undefined
+      ? {}
+      : { onCreateLinkTarget: createLinkTargetAnnouncing(files.createLinkTarget, announce) }),
+    ...(model.topBar?.path === undefined ? {} : { ownPath: model.topBar.path }),
+  }
+}
+
 /**
  * What the markdown pane is handed. A builder rather than inline JSX because
  * the optional fields are spread-or-nothing (a prop is either given a
@@ -286,16 +347,16 @@ function markdownPaneProps({
   model,
   resolvedTheme,
   references,
-  files,
   threads,
   commentsRail,
   sync,
   decidePassage,
+  announce,
 }: {
+  announce: AnnounceNotice
   model: DocumentPageModel
   resolvedTheme: ResolvedTheme
   references: ReturnType<typeof useReferenceSeams>
-  files: DocumentPageModel['files']
   threads: DocumentPageModel['threads']
   commentsRail: ReturnType<typeof useCommentsRail>
   sync: DocumentPageModel['sync']
@@ -315,10 +376,7 @@ function markdownPaneProps({
     ...(markdown.title === undefined ? {} : { title: markdown.title }),
     references,
     ...(model.tags === undefined ? {} : { tagLibrary: model.tags.library }),
-    linkTargets: files.pickerTargets,
-    onOpenDocument: model.openDocument,
-    ...(files.createLinkTarget === undefined ? {} : { onCreateLinkTarget: files.createLinkTarget }),
-    ...(model.topBar?.path === undefined ? {} : { ownPath: model.topBar.path }),
+    ...keeperPaneSeams(model, announce),
     threads: threads.annotations,
     threadMarks: threads.threadMarks,
     selectedThreadId: commentsRail.selectedThreadId,
@@ -342,15 +400,19 @@ function exportOptions({
   fileSeams,
   threads,
   model,
+  settingsStore,
 }: {
   documentKind: DocumentKind
   references: ReturnType<typeof useReferenceSeams>
   fileSeams: ReturnType<typeof useDocumentFileSeams>
   threads: DocumentPageModel['threads']
   model: DocumentPageModel
+  settingsStore: UserSettingsStore
 }): SceneExportOptions {
   return {
     kind: documentKind,
+    // Read at the click, not at render: the menu writes the store itself.
+    picture: pictureExportOptionsOf(settingsStore.load()),
     references:
       documentKind === 'markdown' ? references : referenceSeamsFromWire(fileSeams.references),
     threads: threads.annotations,
@@ -414,7 +476,8 @@ function DocumentPageBody({
    * the daemon page holds one for MCP viewport requests, and both want the
    * same handle.
    */
-  const { spatialHandle, attachSpatialHandle } = useMergedSpatialHandle(model.spatial.editorRef)
+  const { spatialHandle, selectionSource, showResolvedSource, attachSpatialHandle } =
+    useMergedSpatialHandle(model.spatial.editorRef)
 
   // Bumped by whoever asks for a bookmark (see requestBookmark below), which
   // opens the column with its naming field ready. Nothing here takes one.
@@ -535,11 +598,11 @@ function DocumentPageBody({
 
   const [notice, setNotice] = useTransientNotice()
   const { exportError, handleExport } = useSceneExport({
-    onExport: (format) =>
-      sync.exportScene(
-        format,
-        exportOptions({ documentKind, references, fileSeams, threads, model }),
-      ),
+    onExport: (format, scope) =>
+      sync.exportScene(format, {
+        ...exportOptions({ documentKind, references, fileSeams, threads, model, settingsStore }),
+        ...(scope === undefined ? {} : { selection: scope.nodeIds }),
+      }),
     filenameBase: sanitizeExportFilenameBase(model.exportFilenameBase),
     onExported: setNotice,
     log,
@@ -583,11 +646,12 @@ function DocumentPageBody({
         model={model}
         exportError={exportError}
         notice={notice}
-        onExport={(format) => {
+        onExport={(format, scope) => {
           // Cleared first so a second export of the same kind speaks again.
           setNotice(null)
-          return handleExport(format)
+          return handleExport(format, scope)
         }}
+        selection={selectionSource}
         onBookmark={requestBookmark}
         versionsEnabled={versions.enabled}
       />
@@ -595,6 +659,7 @@ function DocumentPageBody({
   )
 
   const topBar = model.topBar
+  const headingRef = useDocumentRoutePresence(model, documentKind)
   // No variation chrome here, and no `?v=`: ADR-0029 retires the surface.
   // A proposal is drawn on the document a person is already looking at, so
   // a lane to switch onto — and an address that names which one — is the
@@ -642,11 +707,14 @@ function DocumentPageBody({
     documentKind,
     model,
     spatialHandle,
+    selectionSource,
+    showResolvedSource,
   })
 
   return (
     <DocumentPageShell
       srTitle={model.srTitle}
+      headingRef={headingRef}
       aside={inspector === null ? undefined : lockedInspector(sync, inspectorPanels[inspector]())}
       header={
         <DocumentHeader
@@ -656,6 +724,7 @@ function DocumentPageBody({
           rowActions={rowActions}
           documentKey={documentKey}
           preview={preview}
+          headingRef={headingRef}
         />
       }
     >
@@ -675,17 +744,16 @@ function DocumentPageBody({
                 model,
                 resolvedTheme,
                 references,
-                files,
                 threads,
                 commentsRail,
                 sync,
                 decidePassage,
+                announce: setNotice,
               })}
               spatial={() => (
                 <SpatialEditorPane
                   className="relative h-full min-h-0"
                   editorKey={documentKey}
-                  canvasLoaded={sync.loaded}
                   editorRef={attachSpatialHandle}
                   {...agentTouchProps(model.spatial)}
                   canvas={sync.canvas}

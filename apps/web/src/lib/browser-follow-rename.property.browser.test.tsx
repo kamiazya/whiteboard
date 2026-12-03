@@ -19,15 +19,18 @@ import {
   readMarkdownBody,
   writeMarkdownBody,
 } from '@kamiazya/whiteboard-loro-adapter'
+import { parentOfPath } from '@kamiazya/whiteboard-model'
+import { DisplayNameTakenError } from '@kamiazya/whiteboard-ports'
 import { describe, expect } from 'vitest'
 import { fc, fcTest, withDefaults } from '../test-utils/fast-check.js'
 import { claimIsolatedWhiteboardDb } from '../test-utils/isolated-whiteboard-db.js'
+import { loadDocumentContent } from '../test-utils/load-document-content.js'
+import { openWorkspaceOrNull } from '../test-utils/open-workspace-or-null.js'
+import { BrowserDocumentIndex } from './browser-document-index.js'
 import { ensureBrowserWorkspace } from './browser-document-summary.js'
 import { createBrowserFilesSource } from './browser-files-source.js'
-import { BrowserWorkspaceDocs, openWorkspaceOrNull } from './browser-workspace-docs.js'
+import { BrowserWorkspaceDocs } from './browser-workspace-docs.js'
 import { getBrowserWorkspaceId } from './browser-workspace-id.js'
-import { FoldingBrowserIndex } from './folding-browser-index.js'
-import { loadDocumentContent } from './workspace-content.js'
 
 claimIsolatedWhiteboardDb('browser-follow-rename-property')
 
@@ -95,8 +98,37 @@ class Model {
     return undefined
   }
 
+  /**
+   * Whether a document placed at `path` under `name` would show a name a
+   * sibling already shows — which both keepers refuse on create, rename and
+   * move. Only named documents can collide here: `name` never equals a path
+   * segment.
+   */
+  nameTakenBeside(path: string, name: string, except: readonly string[] = []): boolean {
+    const folder = parentOfPath(path)
+    for (const d of this.docs.values()) {
+      if (except.includes(d.id) || d.name !== name) continue
+      if (parentOfPath(d.path) === folder) return true
+    }
+    return false
+  }
+
   movedBy(from: string): ModelDoc[] {
     return [...this.docs.values()].filter((d) => d.path === from || d.path.startsWith(`${from}/`))
+  }
+
+  /**
+   * Whether the tree keeps a FOLDER at `path` that a move landing there would
+   * have to merge into: one holding a document the move does not carry. The
+   * keeper refuses that (`moveCollision`), while a create promotes the folder
+   * — so this matters for moves only, and a folder the move empties is free.
+   */
+  folderHoldsOthersAt(path: string, leaving: readonly string[]): boolean {
+    if (this.byPath(path) !== undefined) return false
+    for (const d of this.docs.values()) {
+      if (!leaving.includes(d.id) && d.path.startsWith(`${path}/`)) return true
+    }
+    return false
   }
 
   followMove(from: string, to: string): void {
@@ -142,15 +174,27 @@ async function tokensOf(documentId: string): Promise<string[]> {
 
 let runSeq = 0
 
+// `alpha` leaves, a document lands under the folder it left behind, and
+// another document is moved onto that folder — refused by the keeper, since
+// the folder still holds `alpha/leaf`.
+const MOVE_ONTO_FOLDER: Cmd[] = [
+  { t: 'move', slot: 0, to: 'beta' },
+  { t: 'create', slot: 0, path: 'alpha/leaf', name: 'Plan' },
+  { t: 'move', slot: 1, to: 'alpha' },
+]
+
 describe('browser rename follow parity', () => {
-  fcTest.prop([fc.array(cmdArb, { minLength: 1, maxLength: 6 })], withDefaults({ numRuns: 8 }))(
+  fcTest.prop(
+    [fc.array(cmdArb, { minLength: 1, maxLength: 6 })],
+    withDefaults<[Cmd[]]>({ numRuns: 8, examples: [[MOVE_ONTO_FOLDER]] }),
+  )(
     'the browser keeper agrees with the naive follow model',
     async (cmds) => {
       const prefix = `pr${runSeq++}`
       const P = (suffix: string) => `${prefix}/${suffix}`
       const NAME = `Plan-${prefix}`
       const alias = (a: string) => (a === 'Plan' ? NAME : P(a))
-      const index = new FoldingBrowserIndex()
+      const index = new BrowserDocumentIndex()
       await ensureBrowserWorkspace(index)
       const source = createBrowserFilesSource({ index })
       const model = new Model()
@@ -188,6 +232,10 @@ describe('browser rename follow parity', () => {
         switch (cmd.t) {
           case 'create': {
             if (model.byPath(P(cmd.path)) !== undefined) break
+            if (cmd.name !== undefined && model.nameTakenBeside(P(cmd.path), NAME)) {
+              await expect(create(P(cmd.path), NAME)).rejects.toThrow(DisplayNameTakenError)
+              break
+            }
             const id = await create(P(cmd.path), cmd.name === undefined ? undefined : NAME)
             slots[cmd.slot] = id
             model.docs.set(id, {
@@ -218,11 +266,19 @@ describe('browser rename follow parity', () => {
             if (to === from || to.startsWith(`${from}/`)) break
             const movedPaths = model.movedBy(from).map((d) => d.path)
             const produced = (path: string) => to + path.slice(from.length)
+            const movedIds = model.movedBy(from).map((d) => d.id)
             const collides = movedPaths.some((path) => {
               const holder = model.byPath(produced(path))
-              return holder !== undefined && !movedPaths.includes(holder.path)
+              if (holder !== undefined) return !movedPaths.includes(holder.path)
+              return model.folderHoldsOthersAt(produced(path), movedIds)
             })
             if (collides) break
+            if (doc.name !== undefined && model.nameTakenBeside(to, doc.name, movedIds)) {
+              await expect(source.renameDocumentPath(from, to)).rejects.toThrow(
+                DisplayNameTakenError,
+              )
+              break
+            }
             await source.renameDocumentPath(from, to)
             model.followMove(from, to)
             break
@@ -234,6 +290,12 @@ describe('browser rename follow parity', () => {
             const entries = await index.listDocuments({ workspaceId: getBrowserWorkspaceId() })
             const entry = entries.find((e) => e.documentId === doc.id)
             if (entry === undefined) break
+            if (cmd.name !== undefined && model.nameTakenBeside(doc.path, NAME, [doc.id])) {
+              await expect(source.setDocumentName(entry, NAME)).rejects.toThrow(
+                DisplayNameTakenError,
+              )
+              break
+            }
             await source.setDocumentName(entry, cmd.name === undefined ? undefined : NAME)
             if (cmd.name === undefined) delete doc.name
             else doc.name = NAME

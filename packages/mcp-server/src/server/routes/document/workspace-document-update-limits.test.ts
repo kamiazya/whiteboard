@@ -14,8 +14,8 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
-  documentDuplicateApiUrl,
-  documentRecordApiUrl,
+  documentDuplicateByIdApiUrl,
+  documentRecordByIdApiUrl,
   trashRestoreApiUrl,
 } from '@kamiazya/whiteboard-daemon-client/api-contracts/index'
 import { syncWriteRefusalOf } from '@kamiazya/whiteboard-daemon-client/api-contracts/sync-write-refusal'
@@ -30,11 +30,13 @@ import { textNode } from '@kamiazya/whiteboard-model/test-utils'
 import type { ServerDeps } from '@kamiazya/whiteboard-server-core'
 import { LoroDoc, LoroMap } from 'loro-crdt'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { editWorkspaceRecord, workspaceRecordCopy } from '../../store/_test-workspace-record.js'
 import {
   createTestDocument,
   resolveTestServerDeps,
   seedWorkspaceRow,
   testDocumentRouterOptions,
+  writeDocumentUpdate,
 } from '../_test-helpers.js'
 
 let tempDir: string
@@ -52,15 +54,13 @@ const { createDocumentRouter } = await import('../document.js')
 const { loadDocument, _clearWorkspaceDocCacheForTests } = await import(
   '../../store/document-store.js'
 )
-const { clearDocCacheForTests } = await import('../../store/doc-cache.js')
 const { createIsolatedDb } = await import('../../store/db/test-helpers.js')
 
-const WS = 'session1'
+const WS = '01M8BBN7JS60N0ZAR13NP8SXBF'
 let handle: Awaited<ReturnType<typeof createIsolatedDb>>
 beforeEach(async () => {
   tempDir = await mkdtemp(join(tmpdir(), 'ws-doc-update-limits-'))
   handle = await createIsolatedDb({ dataDir: tempDir })
-  clearDocCacheForTests()
   _clearWorkspaceDocCacheForTests()
   await seedWorkspaceRow(tempDir, WS)
   serverDeps = await resolveTestServerDeps(tempDir)
@@ -81,12 +81,7 @@ async function setup() {
     nodes: [textNode({ id: 'n-a', text: 'a', x: 0, y: 0, width: 10, height: 10 })],
     edges: [],
   })
-  const seeded = await app.request(`/api/w/${WS}/document/c/update`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/octet-stream' },
-    body: new Uint8Array(seed.export({ mode: 'update' })),
-  })
-  expect(seeded.status).toBe(200)
+  await writeDocumentUpdate(serverDeps, WS, 'c', seed.export({ mode: 'update' }))
   const res = await app.request(`/api/w/${WS}/workspace-document/snapshot`)
   expect(res.status).toBe(200)
   const peer = LoroDoc.fromSnapshot(new Uint8Array(await res.arrayBuffer()))
@@ -107,7 +102,6 @@ async function setup() {
 
 /** What a restarted daemon finds: the board read from storage with every cache dropped. */
 async function nodesAfterRestart(): Promise<string[]> {
-  clearDocCacheForTests()
   _clearWorkspaceDocCacheForTests()
   const doc = await loadDocument(WS, 'c')
   return readSpatialCanvas(doc).nodes.map((node) => node.id)
@@ -180,44 +174,25 @@ describe('a sync update nesting a container under a key past the bound', () => {
     const snapshot = await app.request(`/api/w/${WS}/workspace-document/snapshot`)
     expect(snapshot.status).toBe(200)
   })
-
-  it('answers 413 on the per-document route', async () => {
-    const { app } = await setup()
-    const res = await app.request(`/api/w/${WS}/document/c/snapshot`)
-    const peer = LoroDoc.fromSnapshot(new Uint8Array(await res.arrayBuffer()))
-    const from = peer.version()
-    nestUnderLongKey(peer.getMap('nodes'))
-    peer.commit()
-
-    const refused = await app.request(`/api/w/${WS}/document/c/update`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: new Uint8Array(peer.export({ mode: 'update', from })),
-    })
-
-    expect(refused.status).toBe(413)
-    expect(syncWriteRefusalOf(await refused.json()).code).toBe('container_name_too_long')
-    expect(await nodesAfterRestart()).toEqual(['n-a'])
-  })
 })
 
 describe('a record holding a container under a key past the bound from before it', () => {
   /** Plants the key straight into the stored record, as a write before the bound did. */
   async function plantedSetup() {
     const context = await setup()
-    const record = await serverDeps.workspaceDocuments.get(WS)
-    nestUnderLongKey(documentContainers(record, context.documentId).getMap('threads'))
-    record.commit()
-    await serverDeps.workspaceDocuments.save(WS, record)
-    serverDeps.workspaceDocuments.evictProjections(WS)
+    await editWorkspaceRecord(WS, (record) =>
+      nestUnderLongKey(documentContainers(record, context.documentId).getMap('threads')),
+    )
     expect(await nodesAfterRestart()).toEqual(['n-a'])
     return context
   }
 
   it('duplicates the document and still opens', async () => {
-    const { app } = await plantedSetup()
+    const { app, documentId } = await plantedSetup()
 
-    const duplicated = await app.request(documentDuplicateApiUrl(WS, 'c'), { method: 'POST' })
+    const duplicated = await app.request(documentDuplicateByIdApiUrl(WS, documentId), {
+      method: 'POST',
+    })
 
     expect(duplicated.status).toBe(200)
     expect(await nodesAfterRestart()).toEqual(['n-a'])
@@ -231,14 +206,16 @@ describe('a record holding a container under a key past the bound from before it
   it('keeps the trash row and still opens when the restore is refused', async () => {
     const { app, documentId } = await plantedSetup()
 
-    const deleted = await app.request(documentRecordApiUrl(WS, 'c'), { method: 'DELETE' })
+    const deleted = await app.request(documentRecordByIdApiUrl(WS, documentId), {
+      method: 'DELETE',
+    })
     expect(deleted.status).toBe(200)
     const restored = await app.request(trashRestoreApiUrl(WS, documentId), { method: 'POST' })
 
     expect(restored.status).toBe(404)
-    expect(
-      readTrashEntries(await serverDeps.workspaceDocuments.get(WS)).map((row) => row.documentId),
-    ).toEqual([documentId])
+    expect(readTrashEntries(await workspaceRecordCopy(WS)).map((row) => row.documentId)).toEqual([
+      documentId,
+    ])
     expect(await nodesAfterRestart()).toEqual([])
   })
 })

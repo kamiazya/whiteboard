@@ -1,0 +1,59 @@
+import { readFileSync } from 'node:fs'
+import { describe, expect, it } from 'vitest'
+import type { JunctionRecord } from '../test-utils/text-primitives-oracle/junction.js'
+import type { DigestRecord, FitRecord } from '../test-utils/text-primitives-oracle/oracle.js'
+
+/**
+ * The committed recording of what the text primitives answered, taken from
+ * the TypeScript before it was deleted (ADR-0054 step 7, S18h) and frozen.
+ * The Rust port replays it exactly (`tests/text_primitives_oracle.rs` in
+ * `crates/core/canvas-render`). This test holds the recording to the inputs
+ * it must reach.
+ */
+const FILE = new URL('./text-primitives.jsonl', import.meta.url)
+
+type Record = { kind: string }
+
+describe('the recorded text-primitives oracle', () => {
+  const text = readFileSync(FILE, 'utf8')
+  const lines = text.trimEnd().split('\n')
+  const recorded = lines.map((line) => JSON.parse(line) as Record)
+  const of = <T extends Record>(kind: string) => recorded.filter((r): r is T => r.kind === kind)
+  const fits = of<FitRecord>('fit')
+  const digests = of<DigestRecord>('digest')
+
+  it('reaches every primitive over every kind of input', () => {
+    expect(of('uax').length).toBeGreaterThan(70)
+    expect(of('uaxu').length).toBeGreaterThanOrEqual(8)
+    expect(of('grapheme').length).toBeGreaterThan(50)
+    expect(of('longest').length).toBeGreaterThan(150)
+    expect(fits.length).toBeGreaterThan(900)
+    expect(of('edge').length).toBeGreaterThan(100)
+    expect(of('junction').length).toBe(153)
+    const chunks = (c: string) => digests.filter((r) => r.c === c).length
+    expect(chunks('fit-mixed')).toBe(20)
+    expect(chunks('longest-sweep')).toBe(65)
+    expect(chunks('grapheme-triples')).toBe(60)
+    for (const c of ['between', 'conjunct']) {
+      expect(chunks(`grapheme-census-${c}`), c).toBe(272)
+    }
+  })
+
+  it('records fits that are whole, cut, and over the edge', () => {
+    expect(fits.filter((r) => !r.tr && !r.ov).length, 'unchanged').toBeGreaterThan(150)
+    expect(fits.filter((r) => r.tr && !r.ov).length, 'cut').toBeGreaterThan(300)
+    expect(fits.filter((r) => r.ov).length, 'one grapheme over the edge').toBeGreaterThan(50)
+  })
+
+  it('records junctions that relocate, refuse to, allow and forbid a break', () => {
+    const outs = of<JunctionRecord>('junction').flatMap((r) =>
+      r.ops.map((op, i) => [op.o, r.out[i]]),
+    )
+    const count = (o: string, v: unknown) =>
+      outs.filter(([op, out]) => op === o && out === v).length
+    expect(count('reloc', true)).toBeGreaterThan(10)
+    expect(count('reloc', false)).toBeGreaterThan(10)
+    expect(count('breakable', true)).toBeGreaterThan(30)
+    expect(count('breakable', false)).toBeGreaterThan(30)
+  })
+})

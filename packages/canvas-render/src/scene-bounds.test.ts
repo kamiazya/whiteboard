@@ -416,8 +416,8 @@ describe('sceneBounds', () => {
     expect(bounds.h).toBeGreaterThanOrEqual(510)
   })
 
-  // `renderTableCell` and `renderListItem` are the only two renderers that
-  // emit a transform, translating their subtree by the wrapper's own bbox.x.
+  // The table cell and the list item are the only two wrappers drawn with a
+  // transform, translating their subtree by the wrapper's own bbox.x.
   // Their descendants are therefore stored in wrapper-relative coordinates,
   // and bounds computed without re-applying that offset can place the
   // viewBox short of what actually gets drawn — clipping the overflow.
@@ -512,40 +512,74 @@ describe('sceneBounds', () => {
     expect(bounds.x + bounds.w).toBe(180)
   })
 
-  // `sceneBounds` mirrors a rule that lives in the SVG backend: which node
-  // kinds translate their subtree. Nothing links the two, so a third
-  // translating renderer would silently make these bounds wrong again — the
-  // containment property walks only top-level nodes and cannot see it. This
-  // tripwire fails the moment that set changes, pointing at subtreeOffsetX.
-  it('is kept in sync with the only two renderers that emit a transform', () => {
-    const backendSource = (
-      import.meta.glob('./svg/backend.ts', {
-        query: '?raw',
-        eager: true,
-        import: 'default',
-      }) as Record<string, string>
-    )['./svg/backend.ts']
-
-    // A renderer emits a transform by writing a `transform:` attribute onto
-    // its VNode; ownership is the nearest preceding renderer declaration
-    // (`function renderX(` or `const renderX = `). Comments discussing
-    // transforms don't match the attribute spelling, so they cannot produce
-    // false positives. The occurrence COUNT is pinned first and separately:
-    // attribution by nearest-preceding-declaration could credit a new
-    // emitter to a renderer already in the expected set (e.g. an arrow
-    // function the declaration regex missed, defined right after one of the
-    // two), and the count catches that case regardless of attribution.
-    const occurrences = [...backendSource.matchAll(/transform: `translate\(/g)]
-    expect(occurrences).toHaveLength(2)
-
-    const declarationStarts = [
-      ...backendSource.matchAll(/(?:function|const)\s+(render\w+)\s*[=(]/g),
-    ].map((m) => ({ name: m[1], index: m.index ?? 0 }))
-    const translating = occurrences.map(
-      (m) => declarationStarts.filter((f) => f.index < (m.index ?? 0)).at(-1)?.name,
+  // Decoration reach (ADR-0038 decision #10): literal numbers rather than the
+  // module's constants, so the reach is asserted, not echoed.
+  it('widens a sketch-inked shape by the ink reach on every side, and a plain one not at all', () => {
+    const box = { x: 0, y: 0, w: 10, h: 10 }
+    const inked: Scene = {
+      nodes: [{ kind: 'shape', bbox: box, ink: { style: 'sketch', seed: 1 } }],
+    }
+    expect(sceneBounds(inked)).toEqual({ x: -8, y: -8, w: 26, h: 26 })
+    expect(sceneBounds({ nodes: [{ kind: 'shape', bbox: box }] })).toEqual(box)
+    expect(sceneBounds({ nodes: [{ kind: 'shape', bbox: box, appearance: undefined }] })).toEqual(
+      box,
     )
+  })
 
-    expect(new Set(translating)).toEqual(new Set(['renderListItem', 'renderTableCell']))
+  it('widens every point of a sketch-inked edge by the ink reach', () => {
+    const scene: Scene = {
+      nodes: [
+        {
+          kind: 'edge',
+          id: 'e1',
+          path: [
+            { x: 0, y: 0 },
+            { x: 30, y: 20 },
+          ],
+          fromSide: 'right',
+          toSide: 'left',
+          fromEnd: 'none',
+          toEnd: 'none',
+          ink: { style: 'sketch', seed: 1 },
+        },
+      ],
+    }
+    expect(sceneBounds(scene)).toEqual({ x: -8, y: -8, w: 46, h: 36 })
+  })
+
+  it('widens a glowing shape by three deviations of its glow, rounded up', () => {
+    // radius 4 -> deviation 2 -> reach 6.
+    const scene: Scene = {
+      nodes: [
+        {
+          kind: 'shape',
+          bbox: { x: 0, y: 0, w: 10, h: 10 },
+          appearance: { glow: { radiusPx: 4 } },
+        },
+      ],
+    }
+    expect(sceneBounds(scene)).toEqual({ x: -6, y: -6, w: 22, h: 22 })
+  })
+
+  it('pads a haloed text run by its pill, and only a text run with a halo', () => {
+    const run = {
+      kind: 'textRun' as const,
+      bbox: { x: 0, y: 0, w: 10, h: 10 },
+      baseline: 8,
+      text: 'a',
+    }
+    expect(sceneBounds({ nodes: [{ ...run, appearance: { halo: '#fff' } }] })).toEqual({
+      x: -2,
+      y: -2,
+      w: 14,
+      h: 14,
+    })
+    expect(sceneBounds({ nodes: [{ ...run, appearance: { halo: '' } }] })).toEqual(run.bbox)
+    expect(sceneBounds({ nodes: [run] })).toEqual(run.bbox)
+    expect(sceneBounds({ nodes: [{ ...run, appearance: {} }] })).toEqual(run.bbox)
+    expect(
+      sceneBounds({ nodes: [{ kind: 'shape', bbox: run.bbox, appearance: { halo: '#fff' } }] }),
+    ).toEqual(run.bbox)
   })
 
   it('includes a top-level shape bbox', () => {
@@ -600,7 +634,7 @@ describe('sceneDocumentBounds', () => {
   it('is the scene’s bounds when there is no legend', () => {
     expect(sceneDocumentBounds({ nodes })).toEqual(sceneBounds({ nodes }))
   })
-  it('adds the legend’s band on the left and grows the height to hold the panel', () => {
+  it('adds the legend’s room BELOW the content, at the content’s left edge', () => {
     const legend = {
       keys: [
         {
@@ -615,9 +649,36 @@ describe('sceneDocumentBounds', () => {
       uncarried: { boxes: false, edges: false },
     }
     // Panel: widest word 'failing' (7 glyphs at 7px) → 16+16+6+49 = 87 wide;
-    // three rows → 16+54 = 70 tall; band = 87 + 24 = 111; height holds
-    // the panel plus its margins (94) since the content is only 10 tall.
-    expect(sceneDocumentBounds({ nodes, legend })).toEqual({ x: 50 - 111, y: 20, w: 311, h: 94 })
+    // three rows → 16+54 = 70 tall. The content is 200 wide, so the width is
+    // the content's; the height is content (10) + margin + panel + margin.
+    expect(sceneDocumentBounds({ nodes, legend })).toEqual({
+      x: 50,
+      y: 20,
+      w: 200,
+      h: 10 + 12 + 70 + 12,
+    })
+  })
+  it('widens to the legend when the legend is wider than the content', () => {
+    const narrow: Scene['nodes'] = [{ kind: 'thematicBreak', bbox: { x: 50, y: 20, w: 40, h: 10 } }]
+    const legend = {
+      keys: [
+        {
+          key: 'health',
+          of: 'boxes' as const,
+          entries: [{ value: 'failing', count: 1, swatch: {} }],
+        },
+      ],
+      uncarried: { boxes: false, edges: false },
+    }
+    expect(sceneDocumentBounds({ nodes: narrow, legend }).w).toBe(87 + 24)
+  })
+  it('pads every side by the same amount', () => {
+    expect(sceneDocumentBounds({ nodes }, 16)).toEqual({ x: 34, y: 4, w: 232, h: 42 })
+  })
+  it('ignores a padding that is negative or not finite', () => {
+    for (const padding of [-5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(sceneDocumentBounds({ nodes }, padding)).toEqual(sceneBounds({ nodes }))
+    }
   })
   // The producer never attaches a legend with nothing to say, but the type
   // admits one, and a panel of no rows must reserve no band — not the bare

@@ -5,10 +5,9 @@
  * Run:
  *   node --import tsx/esm scripts/measure/sync-update-body-cost.mjs [chars...]
  *
- * Three writes, each inserting N characters of prose into a markdown body
+ * Two writes, each inserting N characters of prose into a markdown body
  * that already exists:
  *
- *   document    applyDocumentUpdate        POST /api/w/:ws/document/<path>/update
  *   workspace   applyWorkspaceDocumentUpdate POST /api/w/:ws/workspace-document/update
  *   promote     promoteWorkspace           POST /api/w/:ws/workspace-document/promote
  *
@@ -47,7 +46,6 @@ import {
 } from '@kamiazya/whiteboard-loro-adapter'
 import { generateDocumentId, MARKDOWN_MAX_CHARS } from '@kamiazya/whiteboard-model'
 import {
-  applyDocumentUpdate,
   applyWorkspaceDocumentUpdate,
   promoteWorkspace,
   wbDocumentCreate,
@@ -56,7 +54,6 @@ import { LoroDoc } from 'loro-crdt'
 import { bootSelfHostDeps } from '../../src/di/boot-self-host-deps.ts'
 import { disposeAutoCompact, uninstallAutoCompact } from '../../src/server/store/auto-compact.ts'
 import { clearDbCacheForTests, closeDb } from '../../src/server/store/db/index.ts'
-import { clearDocCacheForTests } from '../../src/server/store/doc-cache.ts'
 import { _clearWorkspaceDocCacheForTests } from '../../src/server/store/workspace-doc-cache.ts'
 import { resetDataDirForTests, setDataDirForTests } from '../../src/shared/data-dir-secure.ts'
 
@@ -82,6 +79,9 @@ async function cpu(run) {
   return { cpuMs: Math.round((spent.user + spent.system) / 1000), outcome }
 }
 
+/** A workspace id the store accepts: it validates one as a ULID. */
+const WORKSPACE = '01ARZ3NDEKTSV4RRFFQ69G5FAV'
+
 /** A fresh daemon store per row, so no row inherits another's record. */
 async function withStore(work) {
   const served = await mkdtemp(join(tmpdir(), 'wb-sync-cost-'))
@@ -89,12 +89,11 @@ async function withStore(work) {
   setDataDirForTests(ambient)
   try {
     const { serverDeps } = await bootSelfHostDeps(served)
-    await serverDeps.documentIndex.createWorkspace({ workspaceId: 'ws' })
+    await serverDeps.documentIndex.createWorkspace({ workspaceId: WORKSPACE })
     return await work(serverDeps)
   } finally {
     uninstallAutoCompact()
     await disposeAutoCompact()
-    clearDocCacheForTests()
     _clearWorkspaceDocCacheForTests()
     await closeDb(served)
     clearDbCacheForTests()
@@ -106,7 +105,7 @@ async function withStore(work) {
 
 async function seeded(deps) {
   const { documentId } = await wbDocumentCreate(deps, {
-    workspaceId: 'ws',
+    workspaceId: WORKSPACE,
     path: 'notes',
     kind: 'markdown',
     markdown: BASE_BODY,
@@ -116,43 +115,20 @@ async function seeded(deps) {
 
 /** The body as stored, read the way every reader reads it. */
 async function storedBodyLength(deps) {
-  return readMarkdownBody(await deps.liveDocuments.get('ws', 'notes')).length
-}
-
-async function documentRow(chars) {
-  return withStore(async (deps) => {
-    await seeded(deps)
-    const client = (await deps.liveDocuments.get('ws', 'notes')).fork()
-    const from = client.oplogVersion()
-    client.getText('body').insert(0, prose(chars))
-    client.commit()
-    const update = client.export({ mode: 'update', from })
-    const bodyBefore = await storedBodyLength(deps)
-    const { cpuMs, outcome } = await cpu(async () => {
-      await applyDocumentUpdate(deps, { workspaceId: 'ws', path: 'notes', update })
-      return 'applied'
-    })
-    return {
-      cpuMs,
-      outcome,
-      bodyBefore,
-      bodyAfter: await storedBodyLength(deps),
-      bytes: update.length,
-    }
-  })
+  return readMarkdownBody(await deps.liveDocuments.get(WORKSPACE, 'notes')).length
 }
 
 async function workspaceRow(chars) {
   return withStore(async (deps) => {
     const documentId = await seeded(deps)
-    const client = (await deps.workspaceDocuments.get('ws')).fork()
+    const client = (await deps.workspaceDocuments.get(WORKSPACE)).fork()
     const from = client.oplogVersion()
     documentContainers(client, documentId).getText('body').insert(0, prose(chars))
     client.commit()
     const update = client.export({ mode: 'update', from })
     const bodyBefore = await storedBodyLength(deps)
     const { cpuMs, outcome } = await cpu(() =>
-      applyWorkspaceDocumentUpdate(deps, { workspaceId: 'ws', update }),
+      applyWorkspaceDocumentUpdate(deps, { workspaceId: WORKSPACE, update }),
     )
     return {
       cpuMs,
@@ -175,14 +151,14 @@ async function promoteRow(chars) {
     const snapshot = record.export({ mode: 'snapshot' })
     const { cpuMs, outcome } = await cpu(async () => {
       const result = await promoteWorkspace(deps, {
-        workspaceId: 'ws',
+        workspaceId: WORKSPACE,
         snapshot,
         operator: OPERATOR,
       })
       return result.kind
     })
-    const promoted = (await deps.liveDocuments.exists('ws', 'promoted'))
-      ? readMarkdownBody(await deps.liveDocuments.get('ws', 'promoted')).length
+    const promoted = (await deps.liveDocuments.exists(WORKSPACE, 'promoted'))
+      ? readMarkdownBody(await deps.liveDocuments.get(WORKSPACE, 'promoted')).length
       : 0
     return { cpuMs, outcome, bodyBefore: 0, bodyAfter: promoted, bytes: snapshot.length }
   })
@@ -268,12 +244,59 @@ function runsRow(count) {
   }
 }
 
+/**
+ * An update writing a retired shape (`x-whiteboard` on a node) into a seeded
+ * workspace record: what the judge spends before it refuses, against the
+ * same update with the key a current node uses.
+ */
+function retiredRow() {
+  const board = '01RSAAAAAAAAAAAAAAAAAAAAA0'
+  const target = new LoroDoc()
+  createWorkspaceDocumentAtPath(target, { path: 'board', documentId: board, kind: 'spatial' })
+  for (let i = 0; i < 200; i += 1) {
+    documentContainers(target, board)
+      .getMap('nodes')
+      .set(`n${i}`, { id: `n${i}`, text: prose(200) })
+  }
+  target.commit()
+  const updateOf = (extra) => {
+    const client = target.fork()
+    const from = client.oplogVersion()
+    documentContainers(client, board)
+      .getMap('nodes')
+      .set('written', { id: 'written', text: 'x', ...extra })
+    client.commit()
+    return client.export({ mode: 'update', from })
+  }
+  const judge = (update) => {
+    const judging = target.fork()
+    const before = process.cpuUsage()
+    const { breach } = importWithinTextLimits(judging, update)
+    const spent = process.cpuUsage(before)
+    return { cpuMs: Math.round((spent.user + spent.system) / 1000), shape: breach?.shape ?? null }
+  }
+  judge(updateOf({})) // warm-up: the first judgement pays for compiling the engine's paths
+  const retired = judge(updateOf({ 'x-whiteboard': {} }))
+  const current = judge(updateOf({}))
+  if (retired.shape !== 'retired-shape' || current.shape !== null) {
+    console.error(`preflight: retired judged as ${retired.shape}, current as ${current.shape}`)
+    process.exit(1)
+  }
+  return {
+    route: 'retired (cpu ms)',
+    judged: retired.cpuMs,
+    judgedCurrent: current.cpuMs,
+    verdict: retired.shape,
+  }
+}
+
 const RUN_COUNTS = (process.env.RUN_COUNTS ?? '1,2,4,8').split(',').map(Number)
+
+console.log(JSON.stringify(retiredRow()))
 
 const rows = []
 for (const chars of CHARS) {
   for (const [route, run] of [
-    ['document', documentRow],
     ['workspace', workspaceRow],
     ['promote', promoteRow],
   ]) {

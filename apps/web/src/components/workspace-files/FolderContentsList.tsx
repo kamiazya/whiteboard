@@ -1,10 +1,23 @@
+import type { DocumentKind } from '@kamiazya/whiteboard-model'
 import { CheckCircle2, ChevronRight, Circle, FileText, Folder, LayoutGrid, Pin } from 'lucide-react'
-import { type KeyboardEvent, type MouseEvent, type ReactNode, useId, useMemo } from 'react'
+import {
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+  useContext,
+  useId,
+  useMemo,
+} from 'react'
 import type { WorkspaceDocumentEntry } from '../../lib/document-entry.js'
 import { documentAccessibleName, documentLabel } from '../../lib/document-label.js'
+import { folderDisplayName } from '../../lib/folder-names.js'
 import { formatRelative } from '../../lib/format-relative.js'
 import { cn } from '../../lib/utils.js'
+import { ActionsButton } from './ActionsButton.js'
+import { FolderActionsContext, useDocumentDragProps, useFolderProps } from './folder-actions.js'
 import { folderContents } from './folder-contents.js'
+import { isTagLibrary, TagLibraryBadge } from './tag-library-document.js'
+import { FolderNamesContext } from './use-folder-names.js'
 import { useGridColumnCount } from './use-grid-column-count.js'
 import { useLongPressMenu } from './use-long-press.js'
 
@@ -31,6 +44,8 @@ export interface FolderContentsListProps {
   onActivateDocument?: (entry: WorkspaceDocumentEntry) => void
   /** Right-click or touch long-press on a document card — the object-action menu hook. */
   onDocumentContextMenu?: (entry: WorkspaceDocumentEntry, x: number, y: number) => void
+  /** F2 on a focused card: the rename its menu offers, without the menu. */
+  onRenameDocument?: (entry: WorkspaceDocumentEntry) => void
   /** The document the preview is showing, so the two panes agree. */
   selectedPath?: string
   /**
@@ -57,6 +72,8 @@ export interface FolderContentsListProps {
   className?: string
   /** How many columns the grid has at its current width; undefined once it is gone. */
   onColumnCount?: (count: number | undefined) => void
+  /** A document made in this folder, offered where the folder is empty. */
+  onCreateHere?: ((kind: DocumentKind) => void) | undefined
 }
 
 /**
@@ -158,6 +175,7 @@ function cardDescription(
     changed: `${uid}-changed`,
     conflict: `${uid}-conflict`,
     pin: `${uid}-pin`,
+    library: `${uid}-library`,
     age: `${uid}-age`,
     tags: `${uid}-tags`,
   }
@@ -165,6 +183,7 @@ function cardDescription(
     changed?.has(entry.documentId) ? ids.changed : undefined,
     entry.shadowed ? ids.conflict : undefined,
     entry.pinOrder !== undefined ? ids.pin : undefined,
+    isTagLibrary(entry) ? ids.library : undefined,
     entry.updatedAt !== undefined ? ids.age : undefined,
     (entry.tags?.length ?? 0) > 0 ? ids.tags : undefined,
   ]
@@ -173,23 +192,27 @@ function cardDescription(
   return { ids, describedBy }
 }
 
-/** The card's open and menu gestures, each present only when the host handles it. */
+/** The card's open, rename and menu gestures, each present only when the host handles it. */
 function cardHandlers(
   entry: WorkspaceDocumentEntry,
   onActivateDocument: FolderContentsListProps['onActivateDocument'],
   onDocumentContextMenu: FolderContentsListProps['onDocumentContextMenu'],
+  onRenameDocument: FolderContentsListProps['onRenameDocument'],
 ) {
   return {
     onDoubleClick: onActivateDocument === undefined ? undefined : () => onActivateDocument(entry),
     onKeyDown:
-      onActivateDocument === undefined
+      onActivateDocument === undefined && onRenameDocument === undefined
         ? undefined
         : (event: KeyboardEvent<HTMLButtonElement>) => {
-            if (event.key === 'Enter') {
+            if (event.key === 'Enter' && onActivateDocument !== undefined) {
               // Without this the keydown ALSO fires the native
               // button click, selecting after the open.
               event.preventDefault()
               onActivateDocument(entry)
+            } else if (event.key === 'F2' && onRenameDocument !== undefined) {
+              event.preventDefault()
+              onRenameDocument(entry)
             }
           },
     onContextMenu:
@@ -201,6 +224,88 @@ function cardHandlers(
           },
   }
 }
+
+/** A card's first line: kind, name, and the badges that qualify it. */
+function CardHeading({
+  entry,
+  ids,
+}: {
+  entry: WorkspaceDocumentEntry
+  ids: ReturnType<typeof cardDescription>['ids']
+}) {
+  return (
+    <span className="flex min-w-0 items-center gap-1">
+      <KindBadge kind={entry.kind} />
+      <span data-testid="card-title" className="truncate text-sm">
+        {documentLabel(entry, 'leaf')}
+      </span>
+      {isTagLibrary(entry) && <TagLibraryBadge id={ids.library} />}
+      {entry.shadowed && (
+        <span
+          id={ids.conflict}
+          data-testid="card-shadowed-badge"
+          title="Another document owns this path. Rename this one to resolve the conflict."
+          className="shrink-0 rounded bg-amber-500/15 px-1 text-[10px] font-medium text-amber-600 dark:text-amber-400"
+        >
+          Path conflict
+        </span>
+      )}
+      {entry.pinOrder !== undefined && (
+        /* The pin is on the row, not only a sort position — state a
+           reader could not otherwise see on its object. */
+        <Pin
+          id={ids.pin}
+          role="img"
+          aria-label="Pinned"
+          className="text-muted-foreground ml-auto size-3 shrink-0"
+        />
+      )}
+    </span>
+  )
+}
+
+/** The text under a card's picture: name, state badges, age and tags. */
+function CardCaption({
+  entry,
+  ids,
+}: {
+  entry: WorkspaceDocumentEntry
+  ids: ReturnType<typeof cardDescription>['ids']
+}) {
+  return (
+    <span className="flex min-w-0 flex-col px-2 py-1.5 pointer-coarse:pr-11">
+      {/* The display name is the label everywhere else; the segment
+          is the fallback for a document nobody named, never a name
+          invented from the path. */}
+      <CardHeading entry={entry} ids={ids} />
+      {entry.updatedAt !== undefined && (
+        <span
+          id={ids.age}
+          data-testid="card-subtitle"
+          className="text-muted-foreground truncate text-xs"
+        >
+          {formatRelative(entry.updatedAt)}
+        </span>
+      )}
+      {(entry.tags?.length ?? 0) > 0 && (
+        <span id={ids.tags} className="text-muted-foreground truncate text-[11px]">
+          {entry.tags?.map((tag) => `#${tag}`).join(' ')}
+        </span>
+      )}
+    </span>
+  )
+}
+
+/** What a card takes from the list's own props. */
+type CardProp =
+  | 'selectedPath'
+  | 'selection'
+  | 'changed'
+  | 'renderThumbnail'
+  | 'onOpen'
+  | 'onActivateDocument'
+  | 'onDocumentContextMenu'
+  | 'onRenameDocument'
 
 /**
  * A document, as a card. Everything it shows beyond the name is a fact the
@@ -216,90 +321,49 @@ function DocumentCard({
   onOpen,
   onActivateDocument,
   onDocumentContextMenu,
-}: {
-  entry: WorkspaceDocumentEntry
-  selectedPath: FolderContentsListProps['selectedPath']
-  selection: FolderContentsListProps['selection']
-  changed: FolderContentsListProps['changed']
-  renderThumbnail: FolderContentsListProps['renderThumbnail']
-  onOpen: FolderContentsListProps['onOpen']
-  onActivateDocument: FolderContentsListProps['onActivateDocument']
-  onDocumentContextMenu: FolderContentsListProps['onDocumentContextMenu']
-}) {
+  onRenameDocument,
+}: { entry: WorkspaceDocumentEntry } & Pick<FolderContentsListProps, CardProp>) {
   const { ids, describedBy } = cardDescription(useId(), entry, changed)
+  const dragProps = useDocumentDragProps(entry.path)
   return (
-    <button
-      type="button"
-      data-doc-path={entry.path}
-      // The name is the label and kind alone; the picture, state badges, age
-      // and tags are the description, so a reader hears what the document is
-      // before anything about it.
-      aria-label={documentAccessibleName(entry, 'leaf')}
-      aria-describedby={describedBy === '' ? undefined : describedBy}
-      aria-current={entry.path === selectedPath ? 'true' : undefined}
-      aria-pressed={selection === undefined ? undefined : selection.has(entry.path)}
-      onClick={() => onOpen({ kind: 'document', document: entry })}
-      {...cardHandlers(entry, onActivateDocument, onDocumentContextMenu)}
-      // `group` + `aria-pressed:` so the SELECTED look is derived from
-      // the attribute a screen reader reads, rather than written a
-      // second time from `selection.has(...)`. toggle-state-surface
-      // enforces that, and caught this card doing exactly the doubled
-      // thing it forbids.
-      className="group hover:bg-accent/40 aria-[current]:border-primary aria-[current]:ring-primary/40 aria-pressed:border-primary aria-pressed:bg-accent/30 flex w-full flex-col overflow-hidden rounded-md border text-left aria-[current]:ring-1"
-    >
-      <CardThumbnail
-        entry={entry}
-        selection={selection}
-        changed={changed}
-        renderThumbnail={renderThumbnail}
-        changedId={ids.changed}
-      />
-      <span className="flex min-w-0 flex-col px-2 py-1.5">
-        {/* The display name is the label everywhere else; the segment
-              is the fallback for a document nobody named, never a name
-              invented from the path. */}
-        <span className="flex min-w-0 items-center gap-1">
-          <KindBadge kind={entry.kind} />
-          <span data-testid="card-title" className="truncate text-sm">
-            {documentLabel(entry, 'leaf')}
-          </span>
-          {entry.shadowed && (
-            <span
-              id={ids.conflict}
-              data-testid="card-shadowed-badge"
-              title="Another document owns this path. Rename this one to resolve the conflict."
-              className="shrink-0 rounded bg-amber-500/15 px-1 text-[10px] font-medium text-amber-600 dark:text-amber-400"
-            >
-              Path conflict
-            </span>
-          )}
-          {entry.pinOrder !== undefined && (
-            /* The pin is on the row, not only a sort position — state a
-                 reader could not otherwise see on its object. */
-            <Pin
-              id={ids.pin}
-              role="img"
-              aria-label="Pinned"
-              className="text-muted-foreground ml-auto size-3 shrink-0"
-            />
-          )}
-        </span>
-        {entry.updatedAt !== undefined && (
-          <span
-            id={ids.age}
-            data-testid="card-subtitle"
-            className="text-muted-foreground truncate text-xs"
-          >
-            {formatRelative(entry.updatedAt)}
-          </span>
-        )}
-        {(entry.tags?.length ?? 0) > 0 && (
-          <span id={ids.tags} className="text-muted-foreground truncate text-[11px]">
-            {entry.tags?.map((tag) => `#${tag}`).join(' ')}
-          </span>
-        )}
-      </span>
-    </button>
+    <div className="relative">
+      <button
+        type="button"
+        data-doc-path={entry.path}
+        {...dragProps}
+        // The name is the label and kind alone; the picture, state badges, age
+        // and tags are the description, so a reader hears what the document is
+        // before anything about it.
+        aria-label={documentAccessibleName(entry, 'leaf')}
+        aria-describedby={describedBy === '' ? undefined : describedBy}
+        aria-current={entry.path === selectedPath ? 'true' : undefined}
+        aria-pressed={selection === undefined ? undefined : selection.has(entry.path)}
+        onClick={() => onOpen({ kind: 'document', document: entry })}
+        {...cardHandlers(entry, onActivateDocument, onDocumentContextMenu, onRenameDocument)}
+        // `group` + `aria-pressed:` so the SELECTED look is derived from
+        // the attribute a screen reader reads, rather than written a
+        // second time from `selection.has(...)`. toggle-state-surface
+        // enforces that, and caught this card doing exactly the doubled
+        // thing it forbids.
+        className="group hover:bg-accent/40 aria-[current]:border-primary aria-[current]:ring-primary/40 aria-pressed:border-primary aria-pressed:bg-accent/30 flex w-full flex-col overflow-hidden rounded-md border text-left aria-[current]:ring-1"
+      >
+        <CardThumbnail
+          entry={entry}
+          selection={selection}
+          changed={changed}
+          renderThumbnail={renderThumbnail}
+          changedId={ids.changed}
+        />
+        <CardCaption entry={entry} ids={ids} />
+      </button>
+      {onDocumentContextMenu !== undefined && (
+        <ActionsButton
+          name={documentLabel(entry, 'leaf')}
+          onOpen={(x, y) => onDocumentContextMenu(entry, x, y)}
+          className="absolute right-0 bottom-0"
+        />
+      )}
+    </div>
   )
 }
 
@@ -330,28 +394,42 @@ function FolderCard({
   child: ReturnType<typeof folderContents>['folders'][number]
   onOpen: FolderContentsListProps['onOpen']
 }) {
+  const folderProps = useFolderProps(child.path)
+  const actions = useContext(FolderActionsContext)
+  const shown = folderDisplayName(child.path, useContext(FolderNamesContext))
   return (
-    <button
-      type="button"
-      aria-label={`Open folder ${child.name}`}
-      onClick={() => onOpen({ kind: 'folder', path: child.path })}
-      className="hover:bg-accent flex w-full flex-col overflow-hidden rounded-md border text-left"
-    >
-      <span className="bg-muted/40 text-muted-foreground flex aspect-video w-full items-center justify-center">
-        <Folder className="size-7" />
-      </span>
-      <span className="flex min-w-0 items-center gap-1 px-2 py-1.5">
-        <span data-testid="card-title" className="truncate text-sm">
-          {child.name}
+    <div className="relative">
+      <button
+        type="button"
+        data-folder-path={child.path}
+        aria-label={`Open folder ${shown}`}
+        onClick={() => onOpen({ kind: 'folder', path: child.path })}
+        {...folderProps}
+        className="hover:bg-accent data-[dropping]:ring-ring data-[dropping]:bg-accent flex data-[dropping]:ring-2 w-full flex-col overflow-hidden rounded-md border text-left"
+      >
+        <span className="bg-muted/40 text-muted-foreground flex aspect-video w-full items-center justify-center">
+          <Folder className="size-7" />
         </span>
-        {/* How much is inside, so a folder is not a blind alley to
+        <span className="flex min-w-0 items-center gap-1 px-2 py-1.5 pointer-coarse:pr-11">
+          <span data-testid="card-title" className="truncate text-sm">
+            {shown}
+          </span>
+          {/* How much is inside, so a folder is not a blind alley to
                   click into — and the chevron says this card navigates. */}
-        <span className="text-muted-foreground ml-auto shrink-0 text-xs tabular-nums">
-          {child.count}
+          <span className="text-muted-foreground ml-auto shrink-0 text-xs tabular-nums">
+            {child.count}
+          </span>
+          <ChevronRight className="text-muted-foreground size-3.5 shrink-0" />
         </span>
-        <ChevronRight className="text-muted-foreground size-3.5 shrink-0" />
-      </span>
-    </button>
+      </button>
+      {actions !== undefined && (
+        <ActionsButton
+          name={shown}
+          onOpen={(x, y) => actions.openFolderMenu(child.path, x, y)}
+          className="absolute right-0 bottom-0"
+        />
+      )}
+    </div>
   )
 }
 
@@ -361,12 +439,14 @@ export function FolderContentsList({
   onOpen,
   onActivateDocument,
   onDocumentContextMenu,
+  onRenameDocument,
   selectedPath,
   selection,
   changed,
   renderThumbnail,
   className,
   onColumnCount,
+  onCreateHere,
 }: FolderContentsListProps) {
   const { folders, documents: here } = useMemo(
     () => folderContents(documents, folder),
@@ -383,7 +463,7 @@ export function FolderContentsList({
   )
 
   if (folders.length === 0 && here.length === 0) {
-    return <EmptyFolderNote className={className} />
+    return <EmptyFolderNote folder={folder} className={className} onCreateHere={onCreateHere} />
   }
 
   return (
@@ -411,6 +491,7 @@ export function FolderContentsList({
             onOpen={onOpen}
             onActivateDocument={onActivateDocument}
             onDocumentContextMenu={onDocumentContextMenu}
+            onRenameDocument={onRenameDocument}
           />
         </li>
       ))}
@@ -418,12 +499,50 @@ export function FolderContentsList({
   )
 }
 
-/** Folders are implicit path segments, so an emptied one still being open needs saying. */
-function EmptyFolderNote({ className }: { readonly className: string | undefined }) {
+const HERE_BUTTON =
+  'hover:bg-accent rounded-md border px-3 py-1.5 text-sm text-foreground pointer-coarse:min-h-11'
+
+/**
+ * Folders are implicit path segments, so an empty one standing open needs
+ * saying — with the way to keep it beside the reason it would go. A document
+ * made from here, or moved in from here, lands in THIS folder, which is what
+ * writes its pending name.
+ */
+function EmptyFolderNote({
+  folder,
+  className,
+  onCreateHere,
+}: {
+  readonly folder: string
+  readonly className: string | undefined
+  readonly onCreateHere: FolderContentsListProps['onCreateHere']
+}) {
+  const actions = useContext(FolderActionsContext)
   return (
-    <p className={cn('text-muted-foreground text-sm', className)}>
-      This folder is empty. A folder exists only while a document's path names it, so it goes once
-      you leave.
-    </p>
+    <div className={cn('text-muted-foreground flex flex-col items-start gap-2 text-sm', className)}>
+      <p>
+        This folder is empty. It is kept only while a document is in it, so add or move one here or
+        it goes once you leave.
+      </p>
+      {onCreateHere !== undefined && (
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className={HERE_BUTTON} onClick={() => onCreateHere('markdown')}>
+            New note here
+          </button>
+          <button type="button" className={HERE_BUTTON} onClick={() => onCreateHere('spatial')}>
+            New canvas here
+          </button>
+          {actions !== undefined && (
+            <button
+              type="button"
+              className={HERE_BUTTON}
+              onClick={() => actions.gatherInto(folder)}
+            >
+              Move documents here…
+            </button>
+          )}
+        </div>
+      )}
+    </div>
   )
 }

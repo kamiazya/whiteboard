@@ -14,11 +14,14 @@ import type {
 import type { TagLibrary } from '@kamiazya/whiteboard-plugin-visual'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { BrowserPersistenceState } from '../lib/browser-persistence-state.js'
+import { codecsReady } from '../lib/codec-cores.js'
 import {
   type DocumentExportFormat,
-  renderMarkdownForExport,
+  isCommentedPicture,
+  pictureFormatOf,
   savedPicture,
 } from '../lib/document-export.js'
+import { markdownDocumentFile, spatialDocumentFile } from '../lib/document-file.js'
 import type { DocumentOutlineSource } from '../lib/document-outline.js'
 import {
   type BackendErrorReason,
@@ -30,9 +33,10 @@ import type { SyncStatus, UseDocumentSyncOptions } from '../lib/document-sync-ty
 import { dispatchIdentityEvent } from '../lib/document-sync-types.js'
 import { layoutWithFragments } from '../lib/fragment-requests.js'
 import { FRAGMENT_ENGINES } from '../lib/markdown-fragment-renderers.js'
-import type { BodyBinding } from '../lib/session-body-binding.js'
 import type { EditorCommand } from '../lib/spatial/commands.js'
+import type { PictureExportOptions } from '../lib/spatial/picture-options.js'
 import { renderCanvasForExport } from '../lib/spatial/scene-render.js'
+import { pictureSubject } from '../lib/spatial/selection-picture.js'
 import { dismissWriteRefusal, showWriteRefusal } from '../lib/write-refusal-store.js'
 
 const NOTHING_UNSAVED: BrowserPersistenceState = { kind: 'saved', lastSavedAt: null }
@@ -49,6 +53,8 @@ export type SceneExportFormat = DocumentExportFormat
  * on screen draws with. The kind is REQUIRED — a note has no canvas, and an
  * export that defaulted to one drew a blank picture of it.
  */
+type SessionBodyBinding = ReturnType<DocumentSyncSession['getBodyBinding']>
+
 export interface SceneExportOptions {
   readonly kind: DocumentKind
   /** The bundle the editor resolves file nodes, embeds and pictures through. */
@@ -56,6 +62,10 @@ export interface SceneExportOptions {
   /** A canvas's conversations, for the passage highlights the editor draws. */
   readonly threads?: readonly CommentThread[]
   readonly tagLibrary?: TagLibrary
+  /** The picture entries' resolution and background; absent is 1x, transparent. */
+  readonly picture?: PictureExportOptions
+  /** Draw only these nodes (and what belongs to them) in a picture; absent is the whole canvas. */
+  readonly selection?: readonly string[]
 }
 
 export interface UseDocumentSyncResult {
@@ -124,7 +134,7 @@ export interface UseDocumentSyncResult {
    * snapshot. A new object only when a snapshot replaces the doc, so an
    * editor keyed on it remounts exactly then.
    */
-  bodyBinding: BodyBinding | null
+  bodyBinding: SessionBodyBinding
   /**
    * OKF core facets from the doc's `core` map — `undefined` for a spatial
    * document, which has none to hold. Republished on the same signal as
@@ -313,7 +323,7 @@ export function useDocumentSync(
   const [threadMarks, setThreadMarks] = useState<ReadonlyMap<string, PassageRange>>(EMPTY_MARKS)
   const [lockedNodeIds, setLockedNodeIds] = useState<ReadonlySet<string>>(EMPTY_LOCKED_IDS)
   const [markdownBody, setMarkdownBodyState] = useState('')
-  const [bodyBinding, setBodyBinding] = useState<BodyBinding | null>(null)
+  const [bodyBinding, setBodyBinding] = useState<SessionBodyBinding>(null)
   const [coreFacets, setCoreFacetsState] = useState<StoredCoreFacets | undefined>(undefined)
   const [facets, setFacetsState] = useState<ExtensionFacets>(EMPTY_FACETS)
   const [documentName, setDocumentName] = useState<string | null | undefined>(undefined)
@@ -537,26 +547,36 @@ export function useDocumentSync(
   const exportScene = useCallback(
     async (format: SceneExportFormat, options: SceneExportOptions): Promise<Blob | null> => {
       const session = sessionRef.current
-      if (options.kind === 'markdown') {
-        const body = session?.getMarkdownBody() ?? markdownBody
-        return savedPicture(format, await renderMarkdownForExport(body, options))
+      if (format === 'md') {
+        return await markdownDocumentFile({
+          body: session?.getMarkdownBody() ?? markdownBody,
+          name: documentName,
+          coreFacets: session?.getCoreFacets() ?? coreFacets,
+          facets: session?.getFacets() ?? facets,
+        })
       }
-      const exported = session?.getCanvas() ?? canvas
+      if (format === 'canvas') return await spatialDocumentFile(session?.getCanvas() ?? canvas)
+      // A note's export is its .md file; a picture is of a canvas.
+      if (options.kind === 'markdown') return null
+      const { canvas: exported, threads } = pictureSubject(session?.getCanvas() ?? canvas, options)
       const measure = createBrowserMeasureText()
+      const comments = isCommentedPicture(format)
       // Waits for every math block and diagram fence the layout asks for —
       // a text node's, a file node's note's — so the file is typeset as the screen is.
       const drawn = await layoutWithFragments(
-        (seams) => renderCanvasForExport(exported, { ...options, measure, ...seams }),
+        (table) =>
+          renderCanvasForExport(exported, { ...options, measure, threads, ...table, comments }),
         FRAGMENT_ENGINES,
       )
-      return savedPicture(format, drawn, {
+      await codecsReady()
+      return savedPicture(pictureFormatOf(format), drawn, {
         // Editable PNG (the draw.io pattern): the extended JSON Canvas
         // document rides in an iTXt chunk under `whiteboard`, so the image
         // carries its own source, exact coordinates included.
         source: () => serializeSpatial(exported, 'extended'),
       })
     },
-    [canvas, markdownBody],
+    [canvas, markdownBody, documentName, coreFacets, facets],
   )
 
   // Keyboard intercept for undo/redo. A window listener, so the editor's own

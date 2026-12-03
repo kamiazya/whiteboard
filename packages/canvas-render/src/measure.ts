@@ -42,11 +42,6 @@ export interface TextMetrics {
  */
 export type MeasureText = (text: string, font: FontDescriptor) => TextMetrics
 
-/** Clamps a measurer's returned advance width to a finite, non-negative value. */
-export function clampAdvance(advanceWidth: number): number {
-  return Number.isFinite(advanceWidth) && advanceWidth >= 0 ? advanceWidth : 0
-}
-
 /**
  * Whether a code point occupies a full em rather than the ~half a Latin
  * letter takes: the fullwidth/CJK blocks of Unicode.
@@ -128,3 +123,53 @@ export const constantRatioMeasureText: MeasureText = (text, font) => {
     lineGap: sizePx * RATIO_LINE_GAP,
   }
 }
+
+/**
+ * A measurer named as data, so the Rust core can measure as it does
+ * (ADR-0054 step 7): the deterministic test measurer at its factor, the
+ * ratio estimate above, a font-table measurer over these faces' bytes, or
+ * the measurer itself, which the core asks mid-layout through its one host
+ * import (the browser's canvas context, which no table of font bytes
+ * repeats). A layout naming `host` hands the core its `measure` beside the
+ * request.
+ */
+export type MeasureSpec =
+  | { readonly kind: 'fake'; readonly factor: number }
+  | { readonly kind: 'ratio' }
+  | { readonly kind: 'host' }
+  | {
+      readonly kind: 'fonts'
+      readonly faces: readonly {
+        readonly family: string
+        readonly bold: boolean
+        readonly italic: boolean
+        readonly bytes: Uint8Array
+      }[]
+    }
+
+const SPECS = new WeakMap<MeasureText, MeasureSpec>()
+
+/**
+ * Names `measure` as `spec`, for the measurer's own maker to call. Naming is
+ * what lets the core measure as the function does without asking it — the
+ * only way a layout off the host's thread (a worker, the core's own query
+ * entry) can repeat it — and what keeps a body the core laid out with one
+ * named measurer reusable by the next layout naming the same spec.
+ */
+export function describeMeasure(measure: MeasureText, spec: MeasureSpec): MeasureText {
+  SPECS.set(measure, spec)
+  return measure
+}
+
+const HOST: MeasureSpec = { kind: 'host' }
+
+/**
+ * What `measure` was named as; a measurer nobody named is `host`, so the core
+ * asks the function itself, mid-layout. There is no layout behind the core to
+ * answer for one it cannot repeat, and a host measurer is one any function is.
+ */
+export function measureSpecOf(measure: MeasureText): MeasureSpec {
+  return SPECS.get(measure) ?? HOST
+}
+
+describeMeasure(constantRatioMeasureText, { kind: 'ratio' })

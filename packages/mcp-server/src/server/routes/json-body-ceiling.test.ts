@@ -42,7 +42,7 @@ vi.mock('../config.js', () => ({
 const { createApp } = await import('../app.js')
 
 const TOKEN = 'json-body-ceiling-token'
-const WORKSPACE = 'ws-known'
+const WORKSPACE = '01TFTP6SMY23MTM63TK63WD2YX'
 const MIB = 1024 * 1024
 /** Spelled here, not imported: the ceiling under test cannot also be the oracle for it. */
 const A_MEGABYTE_AND_ONE = MIB + 1
@@ -61,8 +61,6 @@ const READS_NO_BODY: Readonly<Record<string, string>> = {
   'POST /api/fonts/:id/install': 'installs a catalogued font by id; the request carries nothing',
   'POST /api/workspaces/:workspaceId/documents/optimize-all': 'a maintenance action, no options',
   'POST /api/workspaces/:workspaceId/files/purge-dangling': 'a maintenance action, no options',
-  'POST /api/workspaces/:workspaceId/documents/*/duplicate':
-    'the URL names the source; the keeper derives the rest',
   'POST /api/workspaces/:workspaceId/trash/:documentId/restore': 'the URL names the document',
   'POST /api/workspaces/:workspaceId/versions/prune-sandwiched': 'a maintenance action, no options',
 }
@@ -70,10 +68,8 @@ const READS_NO_BODY: Readonly<Record<string, string>> = {
 /** Writes whose body is content or a snapshot rather than fields, so a megabyte is not too much for them. */
 const TAKES_CONTENT: Readonly<Record<string, string>> = {
   'POST /api/v1/workspaces/:workspaceId/documents': 'a markdown document created from its content',
-  'POST /api/w/:workspaceId/document/*/update': 'a Loro update for a document',
   'POST /api/w/:workspaceId/workspace-document/update': "a Loro update for a workspace's record",
   'POST /api/w/:workspaceId/workspace-document/promote': "a workspace's whole record, base64url",
-  'PUT /api/w/:workspaceId/document/*/file/:fileId': 'an uploaded file',
 }
 
 type App = ReturnType<typeof createApp>
@@ -140,6 +136,16 @@ async function serverMode(): Promise<Composition> {
   return { app, headers, base: PUBLIC_URL, workspace: workspaceId }
 }
 
+/**
+ * A document addressed by id is resolved before its handler reads the body, so
+ * this walk's placeholder id (which names nothing) is answered 404 first, so
+ * the walk cannot reach their ceilings; `payload-too-large.test.ts` holds the
+ * ones that take a body, against a document that exists.
+ */
+const ID_ROUTE = '/documents/:documentId'
+const resolvesBeforeTheBody = (key: string) =>
+  key.includes(`${ID_ROUTE}/`) || key.endsWith(ID_ROUTE)
+
 /** `METHOD /pattern` for every write the app registers, `/api/v1` and wildcard actions included. */
 function writeKeys(app: App): string[] {
   const v1 = app.routes
@@ -187,11 +193,14 @@ describe.each(COMPOSITIONS)('an oversized request body on %s', (_name, compose) 
     expect(keys.length).toBeGreaterThan(20)
     expect(keys).toContain('POST /api/sync/message')
     expect(keys.some((key) => key.includes('/api/v1/'))).toBe(true)
+    expect(keys.filter(resolvesBeforeTheBody).length).toBeGreaterThan(5)
   })
 
   it('is 413 on every write that reads a body, whatever its own ceiling', async () => {
     const composition = await compose()
-    const keys = writeKeys(composition.app).filter((key) => READS_NO_BODY[key] === undefined)
+    const keys = writeKeys(composition.app).filter(
+      (key) => READS_NO_BODY[key] === undefined && !resolvesBeforeTheBody(key),
+    )
 
     const answers = await statusOfEach(composition, keys, OVER_EVERY_CEILING)
 
@@ -201,7 +210,10 @@ describe.each(COMPOSITIONS)('an oversized request body on %s', (_name, compose) 
   it('is 413 past a megabyte on every write that takes only fields', async () => {
     const composition = await compose()
     const keys = writeKeys(composition.app).filter(
-      (key) => READS_NO_BODY[key] === undefined && TAKES_CONTENT[key] === undefined,
+      (key) =>
+        READS_NO_BODY[key] === undefined &&
+        TAKES_CONTENT[key] === undefined &&
+        !resolvesBeforeTheBody(key),
     )
 
     const answers = await statusOfEach(composition, keys, A_MEGABYTE_AND_ONE)

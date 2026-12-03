@@ -17,17 +17,20 @@ import { type CanvasEdge, frameHolds, isFrame, RESOURCE_KINDS } from '@kamiazya/
  */
 
 import {
-  assignEdgeAnchors,
   createRoutingBudget,
   type EdgeSides,
   edgeArrowPolygons,
   flattenDrawnEdgePath,
-  routeEdge,
+  type LabelObstacle,
+  type LayoutCore,
+  routeLayout,
 } from '@kamiazya/whiteboard-canvas-render'
 import type { SpatialCanvas } from '@kamiazya/whiteboard-model'
 import { resolveCanvasEdgeStyle } from '@kamiazya/whiteboard-plugin-visual'
+import { isCoreTrap } from '../../lib/spatial/core-trap.js'
 import type { Box, NodeBox } from '../../lib/spatial/geometry.js'
 import { hitTest, resizeBoxByDelta } from '../../lib/spatial/geometry.js'
+import { requireLayoutCore } from '../../lib/spatial/require-layout-core.js'
 import type { Point } from '../../lib/spatial/viewport.js'
 import type { GestureState } from './gestures.js'
 
@@ -58,6 +61,20 @@ export interface ConnectPreviewContext {
    * loop) on every pointer move.
    */
   readonly frozenEdgeSides?: ReadonlyMap<string, EdgeSides>
+  /**
+   * Where the committed scene draws each frame's title
+   * (`frameTitleObstacles`): the layout routes round them, so the preview
+   * must be told of them too or it draws a line through a title the drop
+   * steps round.
+   */
+  readonly frameTitles?: readonly LabelObstacle[]
+  /**
+   * The Rust core to route the tentative edge through (ADR-0054); absent,
+   * this realm's own, which every realm has loaded before it draws. There is
+   * no TypeScript routing to fall back to (step 7, S18h3b), and the drop's
+   * layout is the core's, so the preview draws the line the drop lays out.
+   */
+  readonly core?: LayoutCore
 }
 
 /**
@@ -120,7 +137,7 @@ export function computeDragPreview(
       // committed scene keeps drawing every node meanwhile.
       if (box === undefined || connect === undefined || livePoint === null) return undefined
       // Route the PROSPECTIVE edge through the same producer the drop
-      // uses (routeEdge + assignEdgeAnchors over the tentative edge set),
+      // uses (the core's routing over the tentative edge set),
       // so the preview attaches where the committed edge will — the old
       // center-to-pointer line implied edges attach at the node center,
       // which fan-out, sliding, and exposed-side selection all contradict.
@@ -180,21 +197,17 @@ function previewLine(
   // a board that sends every route to the grid search runs that search
   // unbounded on each frame of the gesture.
   const budget = createRoutingBudget()
-  const anchors = assignEdgeAnchors(
+  const titles = connect.frameTitles ?? []
+  const routed = routedByCore(
+    connect.core ?? requireLayoutCore(),
     nodes,
     [...canvas.edges, tentative],
     routingStyle,
-    connect.frozenEdgeSides,
+    connect,
     budget,
+    titles,
   )
-  const routed = routeEdge(
-    nodes,
-    tentative,
-    routingStyle,
-    anchors.get(tentative.id),
-    undefined,
-    budget,
-  )
+  if (routed === undefined) return { kind: 'line', path: [], arrows: [] }
   return {
     kind: 'line',
     path: flattenDrawnEdgePath(routed.path, [], routed.rounded === true),
@@ -203,12 +216,73 @@ function previewLine(
 }
 
 /**
+ * The tentative edge (last of `edges`) as the core routes it: the core answers
+ * a whole layout in one call, so the existing edges are routed too. A board
+ * past the core's routing cap is refused (`CoreInputRefused`), as its whole
+ * layout is, and its preview draws no line rather than throw out of a pointer
+ * move; so is a frame whose call trapped the core's instance (reset, so the
+ * next frame routes); any other throw is a defect, and is thrown.
+ */
+function routedByCore(
+  core: LayoutCore,
+  nodes: SpatialCanvas['nodes'],
+  edges: readonly CanvasEdge[],
+  routingStyle: ReturnType<typeof resolveCanvasEdgeStyle>['style'],
+  connect: ConnectPreviewContext,
+  budget: ReturnType<typeof createRoutingBudget>,
+  titles: readonly LabelObstacle[],
+) {
+  try {
+    const style = () => routingStyle ?? 'straight'
+    return routeLayout(
+      core,
+      nodes,
+      edges,
+      style,
+      connect.frozenEdgeSides,
+      budget,
+      titles,
+    ).routes.at(-1)
+  } catch (err) {
+    if (isCoreTrap(err) || (err instanceof Error && err.name === 'CoreInputRefused')) {
+      return undefined
+    }
+    throw err
+  }
+}
+
+/**
+ * `ids` plus every unlocked node a FRAME among them holds — what a move of
+ * that selection carries. Membership is geometric (`frameHolds`), the one
+ * rule JSON Canvas groups have, so a frame's box is read where the move
+ * BEGAN: `startOf` overrides it for a frame whose live box has already
+ * moved under a drag.
+ */
+export function withHeldMembers(
+  canvas: SpatialCanvas,
+  ids: Iterable<string>,
+  isLocked: (id: string) => boolean,
+  startOf: (id: string) => { readonly x: number; readonly y: number } | undefined = () => undefined,
+): ReadonlySet<string> {
+  const carried = new Set<string>(ids)
+  for (const frame of canvas.nodes) {
+    if (!carried.has(frame.id) || !isFrame(frame)) continue
+    const start = startOf(frame.id) ?? frame
+    const box = { x: start.x, y: start.y, width: frame.width, height: frame.height }
+    for (const n of canvas.nodes) {
+      if (n.id !== frame.id && !isLocked(n.id) && frameHolds(box, n)) carried.add(n.id)
+    }
+  }
+  return carried
+}
+
+/**
  * Every node travelling WITH an in-flight move: the grabbed node, the
- * multi-selection extras, and — when the grabbed node is a group frame —
- * its geometrically contained members (minus locked ones, which the commit
- * refuses to move). One producer shared by snapping (which must exclude
- * carried nodes as attractors), the drag ghost, and the live layers — the
- * commit path applies the same containment rule to its member moves.
+ * multi-selection extras, and every frame among them's geometrically
+ * contained members (minus locked ones, which the commit refuses to move).
+ * One producer shared by snapping (which must exclude carried nodes as
+ * attractors), the drag ghost, and the live layers — the commit path
+ * applies the same containment rule to its member moves.
  */
 export function carriedWithDrag(
   canvas: SpatialCanvas,
@@ -216,21 +290,9 @@ export function carriedWithDrag(
   extraIds: ReadonlySet<string>,
   isLocked: (id: string) => boolean,
 ): ReadonlySet<string> {
-  const carried = new Set<string>([gesture.nodeId, ...extraIds])
-  const movingNode = canvas.nodes.find((n) => n.id === gesture.nodeId)
-  if (movingNode !== undefined && isFrame(movingNode)) {
-    // The frame's box where the gesture began, not where the ghost is now.
-    const startBox = {
-      x: gesture.startX,
-      y: gesture.startY,
-      width: movingNode.width,
-      height: movingNode.height,
-    }
-    for (const n of canvas.nodes) {
-      if (!isLocked(n.id) && frameHolds(startBox, n)) carried.add(n.id)
-    }
-  }
-  return carried
+  return withHeldMembers(canvas, [gesture.nodeId, ...extraIds], isLocked, (id) =>
+    id === gesture.nodeId ? { x: gesture.startX, y: gesture.startY } : undefined,
+  )
 }
 
 /**

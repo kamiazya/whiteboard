@@ -1,0 +1,126 @@
+{
+  "$comment": "QR-18: each crate's floor for line and region coverage of the native test run, as `cargo xtask coverage` measures it (one `cargo llvm-cov --workspace` run; every workspace test counts toward every crate). A floor starts at the first measured value rounded down and only goes up: a measurement under it fails, and so does a floor more than headroomPoints below it, so the PR that earned the coverage raises the floor (`cargo xtask coverage --update` only raises). Lowering a floor is a hand edit with its reason here.",
+  "headroomPoints": 2,
+  "crates": {
+    "adapters/mcp": {
+      "lines": 99,
+      "regions": 99,
+      "reason": "first measured 2026-11-24 at 99.43% lines and 99.44% regions, over the dispatcher's unit tests, the replay of the TypeScript server's answers (tests/protocol.rs) and the envelope property; what is left is the poisoned-lock arm of the session lock, which nothing that holds it can reach"
+    },
+    "bindings/native-fixture": {
+      "lines": 0,
+      "regions": 0,
+      "reason": "a minimal binary that exists so the hardening and reproducibility gates have a subject; it has no tests and nothing to cover"
+    },
+    "bindings/wasm": {
+      "lines": 93,
+      "regions": 87,
+      "reason": "first measured 2026-11-08 at 66.25% lines and 60.04% regions; the per-module test exports (edge_router, coincident_ends) are exercised by the wasm differentials, not natively. Raised to 74 lines and 68 regions when tests/survivors_budget_write_back.rs reached the budget write-back: 75.70% lines locally, 69.80% regions on CI. Raised to 82 lines and 77 regions with the OKF exports, replayed natively from okf.jsonl (tests/okf_oracle.rs) beside the exports' own tests: 82.97% lines and 77.43% regions locally. Raised to 87 lines and 82 regions with the JSON Canvas exports and their canvas wire, replayed from json-canvas.jsonl (tests/json_canvas_oracle.rs) beside the exports' and the wire's own tests: 87.99% lines and 82.47% regions, measured both locally and on CI (an earlier local reading of 89.57% and 84.13% was not reproduced, and set the floor above what the tests reach). Raised to 88 lines and 84 regions with the facet write export, replayed from facet-write.jsonl (tests/facet_write_oracle.rs) beside its own tests: 89.84% lines and 85.14% regions locally, measured over this crate's tests alone (the workspace run adds none to it). Raised to 91 lines with the font registry (spatial_layout/fonts), whose register, layout-over-handle and release paths are tested natively: 91.16% lines on CI; regions stay at 84, inside their headroom. Raised to 87 regions with the markdown entry (spatial_layout/markdown, its request and its tests) and its native replay of the layout-markdown recordings (tests/markdown_oracle.rs): 87.09% regions locally"
+    },
+    "core/canvas-render": {
+      "lines": 99,
+      "regions": 98,
+      "reason": "first measured 2026-11-11 at 99.45% lines and 98.41% regions, over the SVG backend ported from the TypeScript: the recorded svg.jsonl and svg-edge-cases.jsonl replayed natively (tests/svg_oracle.rs, tests/svg_edge_cases.rs) beside the TypeScript-derived expectations for the ink, arrowheads, flattener and bounds and the unit tests of the serializer, hoist and filter budget; what is left is arms no scene reaches (a node kind a caller never builds, a refusal the oracle cannot write because JSON holds no non-finite number)"
+    },
+    "core/codec": {
+      "lines": 99,
+      "regions": 98,
+      "reason": "first measured 2026-11-09 at 98.70% lines and 97.82% regions, with the recorded TypeScript answers replayed natively (tests/recorded_oracle.rs), the examples and the properties; what is left is the refusals of constructs a recorded text cannot reach cheaply (a property before a flow indicator, a multi-line explicit key). Raised to 98 and 97 once the OKF envelope joined, replayed from okf.jsonl (tests/okf_oracle.rs) beside its examples and properties: 98.67% lines and 97.99% regions. The floor sits a point under. Raised to 99 and 98 with the length check and the refinement messages: 99.14% lines and 98.24% regions"
+    },
+    "core/det": {
+      "lines": 99,
+      "regions": 99,
+      "reason": "first measured 2026-11-08 at 98.81% lines and 98.68% regions. Raised to 99 and 99 with the number formatter's tie rule: 99.73% lines and 99.60% regions"
+    },
+    "core/edge-routing": {
+      "lines": 99,
+      "regions": 98,
+      "reason": "first measured 2026-11-08 at 94.47% lines and 94.57% regions, with the wasm crate's replay of the TypeScript's recorded answers (71.37% and 69.20% from the crate's own tests alone); raised with the native properties to 97.06-97.34% lines and 96.72-96.94% regions over four runs. Generated boards still move spatial_edges.rs by about nine lines, so the floor sits a point under the lowest run; the coincident-ends repair, which a board reached only sometimes and which moved the crate by 2.8 points, has a fixed example of its own. Raised again with the survivor tests (tests/survivors_*.rs) to 99.01-99.04% lines and 98.82-98.83% regions over three runs; the floor stays a point under the lowest"
+    },
+    "core/facet-engine": {
+      "lines": 100,
+      "regions": 100,
+      "reason": "first measured 2026-11-10 at 100.00% lines and regions: the generated asset types and the three pattern matchers, covered by their own tests. The contract interpreter and the registry joined at 100.00% lines, regions and functions: every compile refusal has its own unit test, and the two recorded oracles, the properties and the registry cases cover the rest, with no defensive branch left unreachable"
+    },
+    "core/log": {
+      "lines": 100,
+      "regions": 100,
+      "reason": "first measured 2026-11-08 at 100% lines and regions"
+    },
+    "core/markdown": {
+      "lines": 96,
+      "regions": 96,
+      "reason": "measured 2026-11-12 by `cargo xtask coverage` (one `cargo llvm-cov --workspace` run, counted per crate): 96.77% lines and 96.12% regions, then 96.78% and 96.13%, with the recorded mdast oracle replayed (every difference but the ledgered ones failing), the alignment regressions, the second autolink pass's tests, the dialect examples, the OKF corpus, the fixed token corpus, the limits, the cost shapes and the totality property. The hundredth of a point between runs is under the floor's rounding. Before the oracle replay the crate stood at 92.56% lines and 92.27% regions. What is left is the vendored code no test text reaches: the tree builder's arms for an event stream the tokenizer does not produce (a node pushed under a non-parent, a stray exit), the constructs' refusals of syntax no corpus writes, and the arms of the upstream state machine for an HTML or footnote shape the examples do not spell"
+    },
+    "core/model": {
+      "lines": 100,
+      "regions": 100,
+      "reason": "first measured 2026-11-09 at 100.00% lines and regions: the value tree and JavaScript's key enumeration order, moved out of whiteboard-codec, covered by their own tests and by codec's replay of the recorded TypeScript answers"
+    },
+    "core/plugin-visual": {
+      "lines": 100,
+      "regions": 100,
+      "reason": "first measured 2026-11-10 at 100.00% lines and regions: the generated payload types and the two pattern matchers, covered by their own tests"
+    },
+    "core/reference-graph": {
+      "lines": 99,
+      "regions": 98,
+      "reason": "first measured 2026-11-21 at 99.29% lines and 98.86% regions, with the recorded graph-rules.jsonl replayed natively (tests/graph_rules_oracle.rs: every row, 807) beside the unit tests of the unit offsets, markup writer, bounds and path order; what is left are the arms a recorded row never builds (a name longer than its markup, a node that shows no text in a rewrite)"
+    },
+    "core/scene": {
+      "lines": 100,
+      "regions": 96,
+      "reason": "first measured 2026-11-11 at 100.00% lines and 96.15% regions: the scene vocabulary is types, so what runs is the oracle-feature readers (tests/oracle_read.rs, and canvas-render's replay of the recordings), and the regions left are the derive's own error arms"
+    },
+    "core/search": {
+      "lines": 99,
+      "regions": 98,
+      "reason": "first measured 2026-11-17 at 98.43% lines and 97.85% regions over the folding and tokenizing, with the recorded search.jsonl replayed natively (tests/search_oracle.rs: every fold, find and tokenization, and the three Unicode tables over every code point) beside the examples; what is left is the arms a well-formed text never reaches (a span lookup past the folded text, a slice off a char boundary). Held at 98 and 97 once ranking, excerpts and snippets joined, replayed from the same recording (tests/search_rank_oracle.rs): 98.18% lines and 97.64% regions measured over this crate alone; what is added is the grapheme window's arms for a cluster longer than its window and a run of flags past the lookback. Raised to 99 and 98 with the mutation tests of the grapheme edges (every text of up to five code points over eleven kinds, against the whole-text segmenter), the ranking tie-breaks and the excerpt edges: 99.52% lines and 98.89% regions measured over this crate alone"
+    },
+    "core/crdt": {
+      "lines": 98,
+      "regions": 96,
+      "reason": "first measured 2026-11-22 at 93.75% lines and 93.93% regions over the reading of npm loro-crdt's bytes (tests/js_to_rust.rs replays the recorded crdt-read.jsonl and crdt-write.jsonl), the Rust-written corpus (tests/rust_to_js.rs) and the value conversion's direct cases (tests/value_conversion.rs: past +-2^53, an unresolved container id); what is left are the arms of a value kind or an import error the recorded documents never build. Lines raised to 97 with the tree and map writers and the node copy (tests/tree_writes.rs, and the document index's recorded writes replayed through them): 97.34% lines and 93.3% regions; the regions left are the arms of a loro refusal a valid record never reaches. Regions raised to 96 with the engine's content queries (src/content.rs, held to the recorded crdt-engine.jsonl by tests/engine_oracle.rs and to the arrangements it lacks by tests/content_queries.rs): 96.19% regions measured over this crate alone. Lines raised to 98 with the annotation, proposal and image-reference reads (held to the recording by tests/engine_oracle.rs and to the arrangements it lacks by tests/annotation_cases.rs and tests/annotation_properties.rs): 99.01% lines and 96.92% regions measured over this crate alone"
+    },
+    "core/history": {
+      "lines": 100,
+      "regions": 100,
+      "reason": "first measured 2026-11-21 at 100.00% lines and regions: the retention passes, version vectors and the compaction cut by their own tests, with the recorded crdt-mechanics.jsonl replayed natively (tests/crdt_mechanics_oracle.rs: every row whose input is plain values)"
+    },
+    "core/workspace-index": {
+      "lines": 98,
+      "regions": 97,
+      "reason": "first measured 2026-11-21 at 98.94% lines and 99.06% regions, with the recorded index-rules.jsonl replayed natively (tests/index_rules_oracle.rs: every row whose input is plain values) beside the unit tests of the path grammar, the display-name key and the ISO date; what is left are the arms of a node a recorded row never builds (an exhausted unnamed-address series, an entry with no time). Regions lowered from 99 to 97 when the index's writes joined, every recorded write row replayed (tests/index_rules_oracle.rs) beside the unit tests of the ceilings, copy derivation and refusals, and tests/large_record.rs: 97.46% regions measured, lines unmoved; each `?` after a loro call is a region whose error arm a valid record never reaches, and a test cannot make loro refuse an operation on a record the index just read"
+    },
+    "ops/api-contracts": {
+      "lines": 100,
+      "regions": 99,
+      "reason": "first measured 2026-11-22 at 100.00% lines and 99.82% regions, the floors the measurement rounds down to: the generated Refusal is held to every entry of contracts/api/refusals.json (code, status and exampleText), the port mapping to PortError's own code and text, and each template filter to JavaScript's own answer (JSON.stringify against serde_json on every character below U+0100, String.prototype.trim's whitespace); the two regions left are the unreachable halves of a test's own unwrap"
+    },
+    "ops/ops": {
+      "lines": 97,
+      "regions": 94,
+      "reason": "first measured 2026-11-24 at 97.50% lines and 94.50% regions, the floors the measurement rounds down to: the document listing and resolve replayed against server-core's recorded answers (tests/document_reads.rs) beside a record that does not import and a store that fails, and the table's own tests; what is left is the two refusals of a stored stamp no JavaScript Date holds, which no record the index writes can carry"
+    },
+    "ports/ports": {
+      "lines": 99,
+      "regions": 99,
+      "reason": "first measured 2026-11-22 at 100.00% lines and regions: the error taxonomy's kind, code and message for every variant, the Clock's default ISO reading and MaybeSend's bound, covered by their own tests; the floor sits a point under so a test added elsewhere cannot fail it"
+    },
+    "testing/port-fakes": {
+      "lines": 98,
+      "regions": 98,
+      "reason": "first measured 2026-11-22 at 99.45% lines and 99.71% regions: the fixed clock, sequential id mint, keyed lock (every queue transition: grant, wait, FIFO hand-off, a waiter giving up, a holder dropped or panicking, a poisoned state) and block_on, with the lock's properties; what is left are the arms of a lock that cannot be reached from a poll. The floor sits a point under because the threaded tests' scheduling moves a line or two"
+    },
+    "testing/proptest": {
+      "lines": 98,
+      "regions": 97,
+      "reason": "first measured 2026-11-08 at 98.63% lines and 96.90% regions"
+    },
+    "xtask": {
+      "lines": 81,
+      "regions": 80,
+      "reason": "first measured 2026-11-08 at 57.43% lines and 55.14% regions; raised to 60.48% and 58.05% once the coverage command's logic was split out and tested (the mutation gate's first catch), and to 65.53% and 63.55% once a test ran the whole codegen over the repository (the mutation gate's catch on the input-caps generator).  Raised to 71 and 69 with the dialect's optional fields, references, strings and plain Rust types (71.23% and 69.76%), and to 75 and 74 with the dialect's booleans, integers, constants, unions, object checks, extension and external definitions (75.66% and 74.23%), and lines to 78 with `dist`'s argument, directory and feature choices tested (78.19%). The commands that build, run tools or need a release toolchain are exercised by running them in rust:check, not by unit tests. Raised to 81 lines and 80 regions with the refusals generator (codegen/refusals.rs, its tests beside it): 81.92% lines and 80.69% regions"
+    }
+  }
+}

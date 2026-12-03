@@ -15,13 +15,13 @@ import { type ConnectionState, sessionHealthOf } from '../lib/connection-state.j
 import { createDaemonFetch } from '../lib/daemon-api-client.js'
 import { createDaemonFileAdapter } from '../lib/daemon-file-adapter.js'
 import { createDaemonFilesSource } from '../lib/daemon-files-source.js'
+import { documentReadFailureOf } from '../lib/document-read-failure.js'
 import { resolveOpenDocumentSymbol } from '../lib/document-symbol.js'
 import { faviconStatusOf } from '../lib/favicon.js'
 import type { WorkspaceFilesSource } from '../lib/files-source.js'
 import { loadedReferenceOf } from '../lib/loaded-reference-of.js'
 import { sessionBodyBinding } from '../lib/loro-codemirror-sync.js'
 import { newDocumentPathIn } from '../lib/new-document-path.js'
-import { scheduleReplicaPush, scheduleReplicaRefresh } from '../lib/replica-refresh.js'
 import { setShellConnection } from '../lib/shell-status-store.js'
 import type { SpatialEditorHandle } from '../lib/spatial/editor-handle.js'
 import { spatialThreadWrite } from '../lib/spatial-thread-write.js'
@@ -45,6 +45,7 @@ import type {
   DocumentKeeperEvents,
 } from './document-keeper.js'
 import type { DocumentPageModel } from './document-page-model.js'
+import { refineForContentReadFailure } from './document-page-state.js'
 import { connectionsStamp } from './use-connections.js'
 import { useDaemonConnections } from './use-daemon-connections.js'
 import { useDaemonDocumentBackend } from './use-daemon-document-backend.js'
@@ -52,6 +53,8 @@ import { useDaemonDocumentController } from './use-daemon-document-controller.js
 import { useDocumentActions } from './use-document-actions.js'
 import { useListFollowsRecord } from './use-follow-workspace-writes.js'
 import { useDaemonOwnEditBaseline } from './use-own-edit-baseline.js'
+import { useMoveByPath, usePlaceByName } from './use-place-by-name.js'
+import { useReplicaReconcile } from './use-replica-reconcile.js'
 
 export interface DaemonDocumentPageProps {
   daemonBaseUrl: string
@@ -64,6 +67,9 @@ export interface DaemonDocumentPageProps {
   // (the default) hides that button — callers that own an index view (the
   // daemon gallery) pass this to return there.
   onNavigateBack?: () => void
+  // Told where the open document went when its first rename gave it the name's
+  // path, so the host can point the address there without remounting.
+  onPathMoved?: (path: string) => void
   // Served by a server-mode keeper from its own origin (ADR-0047): it serves
   // SSE only and has no replica routes, and its data is not this browser's to
   // keep — the session cookie authenticates the connection.
@@ -71,6 +77,20 @@ export interface DaemonDocumentPageProps {
 }
 
 const pathOf = (document: { readonly path: string }): string => document.path
+
+/**
+ * The listed document a ref names, by id first: a document path may be
+ * spelled like another document's id, and the id is the address.
+ */
+function listedIdOf(
+  listed: readonly { documentId: string; path: string }[],
+  ref: string,
+): string | undefined {
+  return (
+    listed.find((entry) => entry.documentId === ref)?.documentId ??
+    listed.find((entry) => entry.path === ref)?.documentId
+  )
+}
 
 /**
  * A load the daemon refused — on membership of either kind — or that failed
@@ -87,10 +107,14 @@ const buildsNoSession = (state: DaemonPageState): boolean =>
  */
 function linkTargetCreator(
   source: WorkspaceFilesSource | null,
-): { createLinkTarget: (path: string) => Promise<void> } | Record<string, never> {
+): { createLinkTarget: (path: string, name: string) => Promise<void> } | Record<string, never> {
   return source === null
     ? {}
-    : { createLinkTarget: (path: string) => source.createDocument(path, 'markdown') }
+    : {
+        createLinkTarget: async (path: string, name: string) => {
+          await source.createDocument(path, 'markdown', name)
+        },
+      }
 }
 
 /**
@@ -107,6 +131,7 @@ function useDaemonDocument(
     path,
     createBackend,
     onNavigateBack,
+    onPathMoved,
     serverMode = false,
   }: DaemonDocumentPageProps,
   events: DocumentKeeperEvents,
@@ -124,34 +149,12 @@ function useDaemonDocument(
   // stream against its own page origin.
   const controller = useDaemonDocumentController({ daemonBaseUrl, workspaceId, path, daemonFetch })
 
-  // ADR-0023's replica reconciliation, both directions, at the moment this
-  // browser is working on a daemon workspace. PUSH first (decision 3's
-  // return half — offline edits ship as ordinary ops; a clean replica costs
-  // one IndexedDB read and no network), THEN the pull refresh, so a
-  // merge-back cannot read as an offline edit vanishing between the two.
-  // Both modules dedupe internally, so the effect can fire on every resolve.
-  useEffect(() => {
-    if (controller.workspaceId === null || serverMode) return
-    const cancelPush = scheduleReplicaPush({
-      fetch: daemonFetch,
-      daemonBaseUrl,
-      workspaceId: controller.workspaceId,
-    })
-    const cancelRefresh = scheduleReplicaRefresh({
-      fetch: daemonFetch,
-      daemonBaseUrl,
-      workspaceId: controller.workspaceId,
-    })
-    // Both are scheduled onto an idle callback or a 1.5s timer, so without
-    // this they outlive the page that asked — and fire against a fetch, a
-    // daemon address and a workspace that have all moved on. Cancelling is
-    // free where the run has already begun (it is left alone to finish) and
-    // releases the dedupe where it has not, so the next resolve tries again.
-    return () => {
-      cancelPush()
-      cancelRefresh()
-    }
-  }, [daemonFetch, daemonBaseUrl, controller.workspaceId, serverMode])
+  useReplicaReconcile({
+    daemonFetch,
+    daemonBaseUrl,
+    workspaceId: controller.workspaceId,
+    serverMode,
+  })
 
   // Stable across the page's lifetime — read fresh (not cached in state)
   // wherever the current settings are needed.
@@ -222,13 +225,19 @@ function useDaemonDocument(
     proposals,
   } = sync
 
+  // Undefined until the list names a row for this path — a refresh in flight
+  // leaves it so, which both the picker's exclusion and the backlinks fetch
+  // read as "not yet".
+  const currentSummary = controller.documents.find((d) => d.path === controller.path)
+  const currentDocumentId = currentSummary?.documentId
+
   // New file nodes store the target's immutable id (ADR-0008: stored
   // references key on ids, so a path rename cannot dangle them); the
-  // daemon's read routes stay path-addressed, so refs resolve to the
-  // CURRENT path through the live documents list. Read through a ref so the
-  // adapter identity survives list refreshes; the lookup itself resolves by
-  // membership, never by format — legacy path refs miss it and pass
-  // through unchanged.
+  // daemon addresses a document by that id, so a ref resolves through the
+  // live documents list: a listed id answers itself, a legacy path its id,
+  // and anything else nothing. Read through a ref so the adapter identity
+  // survives list refreshes; the lookup resolves by membership, never by
+  // format.
   const canvasesRef = useRef(controller.documents)
   canvasesRef.current = controller.documents
 
@@ -236,6 +245,7 @@ function useDaemonDocument(
     (ref: string) => canvasesRef.current.find((entry) => entry.documentId === ref)?.path,
     [],
   )
+  const resolveRefId = useCallback((ref: string) => listedIdOf(canvasesRef.current, ref), [])
 
   // A ref that matches NEITHER a live id nor a live path points at a deleted
   // canvas (or one imported from elsewhere): the editor renders it as a quiet
@@ -250,17 +260,11 @@ function useDaemonDocument(
         daemonFetch,
         daemonBaseUrl,
         workspaceId: canvas?.workspaceId ?? '',
-        path: canvas?.path ?? '',
-        resolveRefPath,
+        documentId: currentDocumentId,
+        resolveRefId,
       }),
-    [daemonFetch, daemonBaseUrl, canvas?.workspaceId, canvas?.path, resolveRefPath],
+    [daemonFetch, daemonBaseUrl, canvas?.workspaceId, currentDocumentId, resolveRefId],
   )
-
-  // Undefined until the list names a row for this path — a refresh in flight
-  // leaves it so, which both the picker's exclusion and the backlinks fetch
-  // read as "not yet".
-  const currentSummary = controller.documents.find((d) => d.path === controller.path)
-  const currentDocumentId = currentSummary?.documentId
 
   // `[[path]]` aliases resolve against the same list the user can see;
   // display names are retired from resolution and label the link at render
@@ -291,6 +295,19 @@ function useDaemonDocument(
   // page itself does not choose an editor.
   const documentKind: DocumentKind = currentSummary?.kind ?? 'spatial'
 
+  // The workspace's tag vocabulary for every tag row and the board's colour
+  // by intent (ADR-0040 decision 5): read through the same files source the
+  // document browser uses, once per workspace.
+  const tagsWorkspaceId = canvas?.workspaceId
+  const tagsSource = useMemo(
+    () =>
+      tagsWorkspaceId === undefined
+        ? null
+        : createDaemonFilesSource(daemonFetch, daemonBaseUrl, tagsWorkspaceId),
+    [daemonFetch, daemonBaseUrl, tagsWorkspaceId],
+  )
+  const moveTo = useMoveByPath(controller, daemonFetch, daemonBaseUrl, onPathMoved)
+
   const documentActions = useDocumentActions({
     documentId: currentDocumentId,
     documentKind,
@@ -301,6 +318,7 @@ function useDaemonDocument(
     duplicateDocument: controller.duplicateDocument,
     deleteDocument: controller.deleteDocument,
     onDeleted: onNavigateBack,
+    move: { source: tagsSource, path: controller.path, moveTo },
   })
 
   // SCOPE RESET — see scoped-screen-state.test.ts. Nothing is reset HERE any
@@ -397,8 +415,18 @@ function useDaemonDocument(
     documentAtPath: controller.documents.some((entry) => entry.path === controller.path),
     refusal: controller.refusal,
   })
+  // The second phase of the page state: what reading the CONTENT said. A
+  // snapshot the session refused (a retired stored shape, corrupt bytes)
+  // binds no editor, and the screen has to say why rather than keep the
+  // loading copy up. The shell and the tab read THIS state, so the chip says
+  // no session was built rather than claiming to reconnect over an error
+  // screen that offers no retry.
+  const renderState = refineForContentReadFailure(
+    pageState,
+    documentReadFailureOf(sync.backendError),
+  )
   // One state feeds the tab and the shell, which raises the badge from it.
-  const session = sessionHealthOf(authError, syncStatus, persistence, buildsNoSession(pageState))
+  const session = sessionHealthOf(authError, syncStatus, persistence, buildsNoSession(renderState))
   const connection = useMemo((): ConnectionState => ({ keeper: 'daemon', session }), [session])
   useDocumentFavicon({
     settingsStore,
@@ -431,21 +459,12 @@ function useDaemonDocument(
     }
   }
 
-  // The workspace's tag vocabulary for every tag row and the board's colour
-  // by intent (ADR-0040 decision 5): read through the same files source the
-  // document browser uses, once per workspace.
-  const tagsWorkspaceId = canvas?.workspaceId
-  const tagsSource = useMemo(
-    () =>
-      tagsWorkspaceId === undefined
-        ? null
-        : createDaemonFilesSource(daemonFetch, daemonBaseUrl, tagsWorkspaceId),
-    [daemonFetch, daemonBaseUrl, tagsWorkspaceId],
-  )
   const tagVocabulary = useTagVocabulary(tagsSource)
   const facetRegistry = useStencilRegistry(tagsSource)
 
-  const terminal = daemonTerminalAnswer(pageState, daemonBaseUrl, controller.retry)
+  const onNameSettled = usePlaceByName(controller, daemonFetch, daemonBaseUrl, onPathMoved)
+
+  const terminal = daemonTerminalAnswer(renderState, daemonBaseUrl, controller.retry)
   if (terminal !== null) return terminal
 
   const labels = daemonDocumentLabels(
@@ -470,7 +489,7 @@ function useDaemonDocument(
     scopeKey: labels.scopeKey,
     documentKey,
     documentKind,
-    srTitle: 'Whiteboard (daemon)',
+    srTitle: labels.headingTitle,
     sync,
     markdown: daemonMarkdownSlot({
       body: markdownBody,
@@ -481,6 +500,7 @@ function useDaemonDocument(
     // The NAME is the workspace's — the top bar hands it down from `/names`,
     // the same surface the canvas dropdown renames through.
     title: 'top-bar',
+    onNameSettled,
     properties: {
       ready: true,
       // Facets are OKF frontmatter, so only a markdown document has any —
@@ -519,10 +539,14 @@ function useDaemonDocument(
     versions: daemonVersionsSlot({
       canvas,
       labels,
+      currentDocumentId,
       backend: versionsBackend,
       onVersionCreated: events.onVersionCreated,
     }),
-    topBar: daemonTopBarSlot(canvas, onNavigateBack),
+    topBar: daemonTopBarSlot(canvas, currentDocumentId, onNavigateBack, {
+      persistence,
+      connection,
+    }),
     spatial: {
       editorRef: spatialEditorRef,
       ...agentTouchedProps(agentActivity),

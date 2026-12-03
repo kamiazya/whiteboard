@@ -91,9 +91,9 @@ stable name.
 **Paths are the canonical user-facing identity** in daemon mode: URLs,
 versions and per-document text events all address a document as
 `(workspaceId, path)`, while binary sync rides the workspace record and
-scopes to a document by its `documentId`. A path is assigned at creation
-(derived automatically — `untitled`, `untitled-2`, … — since creation asks
-for no name up front) and can be renamed later; a stored `[[reference]]`
+scopes to a document by its `documentId`. A path is assigned at creation —
+made from the name when one is given there, `untitled`, `untitled-2`, …
+otherwise — and can be renamed later; a stored `[[reference]]`
 survives the rename because it names the `documentId` (see
 [ADR-0007](../contributing/adr/0007-canvas-identity-and-store-split.md),
 which predates the rename and calls this a *slug* throughout).
@@ -106,10 +106,26 @@ its workspace — the store refuses a second document at a path another one hold
 because a duplicate would make that address ambiguous rather than merely
 untidy.
 
-A path is never derived from a display name, in either mode.
-[ADR-0008](../contributing/adr/0008-slug-derivation-and-rename.md) measured
-that and found every non-Latin title collapsing to `untitled-N`, which is
-indistinguishable in the very column a path exists to distinguish.
+A path is not kept in step with a display name. It follows the name exactly
+once: the first time you name a document from its title while its path is still
+the generated one (`untitled`, `untitled-2`, …), the path becomes the name in
+lower case, accents taken off their letters (`É` to `e`, `ß` to `ss`), with each
+run of other characters turned into one hyphen —
+"Checkout Architecture" moves `untitled` to `checkout-architecture`, or
+`checkout-architecture-2` when that path is taken in the same folder. The
+address bar changes in place, with no reload and no extra Back step. After
+that the path is fixed, and later renames change what the document is called,
+never where it lives. A name the path alphabet cannot spell (a title written
+entirely in Japanese, say) gives no path, so the document stays at its
+generated one and the next name may still claim it; the same goes for a name
+that would itself read as generated, like "Untitled 2". A path you chose, in
+**Name and folder…** or by moving the document, is never replaced. A name
+given AT creation — in **Name and folder…** or the phone's New sheet — makes
+the path by the same rule, falling back to `note` or `canvas` and the next free
+number when the name has nothing the path alphabet can spell.
+[ADR-0008](../contributing/adr/0008-slug-derivation-and-rename.md) records why
+paths were not derived from names to begin with: every non-Latin title
+collapsed to `untitled-N`.
 
 The display name can come from the document instead. A note still at a
 generated path (`untitled`, `untitled-2`, …) that nobody has named takes its
@@ -118,14 +134,15 @@ heading while it is being typed. It stops for good once someone names the
 note — when creating it, by renaming it, or through a `title` a document they
 import carries (one equal to the name it already has says nothing new) — or gives it an address of their own in place of `untitled`. A
 name you choose is kept even when the heading starts with it: "Weekly" stays
-"Weekly" under a `# Weekly review` heading. Both keepers do this, and neither
-touches the path.
+"Weekly" under a `# Weekly review` heading. Both keepers do this, and
+neither touches the path: only naming the document from its title does.
 
 A `[[reference]]` between documents is written as a **path** or a
 **document id** — display names never resolve; they label a link at render
 time instead. The id survives everything; a path reference is repointed
-automatically when its target moves, and a rename (of the display name)
-changes what links show, never what they mean.
+automatically when its target moves, which includes the move a first rename
+makes, and a rename (of the display name) changes what links show, never what
+they mean.
 
 ## One store behind every surface
 
@@ -172,7 +189,7 @@ addenda of
   trash, with its content as it stood before the update and the documents
   below it carried along, before it keeps the update — and if that content
   cannot be stored, the update is refused and nothing of it is kept. The trash
-  section appears only when it holds something. **Delete permanently** on a
+  section appears only when it holds something, and a delete shows a short "Deleted <name> — Undo" line that restores it. **Delete permanently** on a
   trash row is the one step with no way back: after a confirmation that names the
   document by the name it had (its path if it had none), it removes
   the row, the evacuated content and the document's saved versions, so the
@@ -188,6 +205,12 @@ addenda of
   or a `wb_workspace_edit` `document.move` op. An agent asking for a
   contested path gets an error pointing at resolution by `documentId` or a
   rename, never a silent suffix.
+- A **folder** is a path part documents hang from, and it can carry a display
+  name apart from that path, as a document does: renaming a folder changes
+  what it reads as, never where anything is. Display names are refused when
+  they would repeat a name a sibling of the same kind already shows, but only
+  when the writer can see the sibling — two names that collide because two
+  replicas merged are both kept, for the same reason a shadowed path is.
 - The workspace record accumulates every edit's history, and the daemon
   periodically **compacts** it: history older than anything still reachable
   is folded into the snapshot. What stays reachable is exactly what your

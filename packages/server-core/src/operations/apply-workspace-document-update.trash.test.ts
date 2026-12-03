@@ -14,15 +14,19 @@ import {
   MARKDOWN_BODY_KEY,
   readTrashEntries,
   readWorkspaceDocuments,
+  setWorkspaceFolderName,
 } from '@kamiazya/whiteboard-loro-adapter'
 import type { BlobStore } from '@kamiazya/whiteboard-ports'
 import { LoroDoc } from 'loro-crdt'
 import { describe, expect, it } from 'vitest'
-import type { LiveDocuments, WorkspaceDocuments } from '../server-deps.js'
+import type { LiveDocuments } from '../server-deps.js'
 import { FakeBlobStore } from '../test-utils/fake-blob-store.js'
 import { StoredDoc } from '../test-utils/stored-doc.js'
 import { unusedLiveDocuments } from '../test-utils/unused-live-documents.js'
-import { unusedWorkspaceDocuments } from '../test-utils/unused-workspace-documents.js'
+import {
+  unusedWorkspaceDocuments,
+  type WorkspaceDocumentsOverDoc,
+} from '../test-utils/unused-workspace-documents.js'
 import { applyWorkspaceDocumentUpdate } from './apply-workspace-document-update.js'
 
 const WS = 'ws-1'
@@ -41,12 +45,11 @@ function seed(): LoroDoc {
 }
 
 function deps(store: StoredDoc, blobStore: BlobStore) {
-  const workspaceDocuments: WorkspaceDocuments = {
+  const workspaceDocuments: WorkspaceDocumentsOverDoc = {
     ...unusedWorkspaceDocuments(),
     get: async () => store.get(),
     save: async (_workspaceId, doc) => store.save(doc),
     evict: () => store.evict(),
-    evictProjections: () => {},
   }
   const liveDocuments: LiveDocuments = {
     ...unusedLiveDocuments(),
@@ -93,6 +96,24 @@ describe('a workspace-document update that removes a document', () => {
     const restored = await restoredFrom(blobs, OTHER, store)
     expect(restored && readWorkspaceDocuments(restored).map((each) => each.documentId)).toEqual([
       OTHER,
+    ])
+  })
+
+  it('records the display names of the folders it left, for a restore to show again', async () => {
+    const seeded = seed()
+    setWorkspaceFolderName(seeded, { path: 'folder', name: 'Shelf' })
+    const store = new StoredDoc(seeded)
+    const update = updateFrom(store, (replica) =>
+      deleteWorkspaceDocument(replica, { documentId: OTHER }),
+    )
+
+    await applyWorkspaceDocumentUpdate(deps(store, new FakeBlobStore()), {
+      workspaceId: WS,
+      update,
+    })
+
+    expect(readTrashEntries(store.get())).toMatchObject([
+      { documentId: OTHER, folderNames: [{ path: 'folder', name: 'Shelf' }] },
     ])
   })
 

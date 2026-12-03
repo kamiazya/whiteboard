@@ -88,7 +88,7 @@ export function ExtensionConnectOption({
 
 // Docs are not served from apps/web, so this links to the source of truth.
 const HOW_TO_CONNECT_URL =
-  'https://github.com/kamiazya/whiteboard/blob/main/docs/how-to/connect-to-local-daemon.md'
+  'https://github.com/kamiazya/whiteboard/blob/main/docs/how-to-guides/connect-to-local-daemon.md'
 
 function GetTheExtension() {
   return (

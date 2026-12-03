@@ -1,6 +1,6 @@
 /**
  * An operator command's `--json` stdout is a scripting contract
- * (docs/how-to/self-host-with-docker.md), so nothing under `cli/` may print a
+ * (docs/how-to-guides/self-host-with-docker.md), so nothing under `cli/` may print a
  * value no schema has parsed. The sink took `unknown`, and five outputs were
  * hand-typed interfaces beside it: a field a handler added or dropped reached
  * a script without a single check seeing it.

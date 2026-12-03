@@ -29,13 +29,15 @@ scan says.
 - **Every HTTP route the daemon registers is fuzzed from its own schema**
   (`server/app.routes.fuzz.property.test.ts`), the sibling of server-core's
   `/api/v1` lane over everything else `createApp` mounts. Routes are read
-  off `app.routes`; the three wildcard patterns dispatch on the URL's tail,
-  so their actions are read off the `onDocumentAction` /
-  `onDocumentFile` / `onDocumentsRoute` calls in the routes directory and
-  expanded — a route added without a rule fails the ledger, and a rule
-  without a route fails it the other way. A route may answer (2xx, 204 for
+  off `app.routes` — every document route is a concrete
+  `/api/workspaces/:workspaceId/documents/:documentId/<suffix>` pattern, since
+  the path-addressed wildcards left with the path form — so a route added
+  without a rule fails the ledger, and a rule without a route fails it the
+  other way. A route may answer (2xx, 204 for
   a store, 501 when the composition lacks the feature) or refuse with a
-  JSON reason (4xx, and 503 for "no browser is connected"); a 5xx or a
+  JSON reason (4xx, and 503 for "no browser is connected"), and the body
+  parses under `apiErrorBodySchema` — one family, `{ error, message?, hint? }`
+  with a snake_case code; no route answers `{ title }`; a 5xx or a
   plain-text body is a failure. `refusesOnly:` names why the seed cannot
   reach a route (sync needs an open stream, a fresh data dir has no
   installed font) and is checked to stay
@@ -62,7 +64,7 @@ scan says.
   test beside it: a document update whose bytes Loro cannot decode escaped
   the handler as a thrown decode error (now 400 `invalid_body`, checked
   with `decodeImportBlobMeta` before the import, as the workspace-document
-  route already did); an export `scale` the schema admitted but that sized
+  route already did; that per-document route is since retired); an export `scale` the schema admitted but that sized
   the render to nothing answered 500 `headless_export_failed` (the schema
   now bounds `scale`/`padding`, and the renderer's zero-size
   refusal maps to 400); a missing file answered Hono's plain-text 404 (now
@@ -109,13 +111,17 @@ scan says.
   and `createServer` alike: JSON 500 `internal_error`, or 503 `database_busy`
   with `Retry-After` when ports' `isDatabaseBusy` holds. The error reaches the
   log, never the body.
-- **A page-facing write never mints.** `/api/w/:workspaceId/document/*`
-  sits behind `refuseUnknownWorkspace` and `refuseTrashedDocument`
-  (`routes/document.ts`'s `refuseUnaddressable`), so a fixture seeds its
-  workspace with `createWorkspace` / `seedWorkspaceRow` rather than by
-  posting an update to an unknown handle. A never-created PATH in a known
-  workspace still takes its first update: that is how an open page starts
-  a document.
+- **A page-facing write never mints.** Every document route is addressed by
+  id (`/api/workspaces/:workspaceId/documents/:documentId/…`), behind
+  `refuseUnknownWorkspace` and `resolveDocumentAddress`
+  (`routes/document.ts`'s `refuseUnaddressable`): an id the index does not
+  hold live — unknown, another workspace's, in the trash — resolves to nothing
+  and the route answers 404, so a stale tab cannot recreate a deleted document
+  at its old address. A fixture seeds its workspace with `createWorkspace` /
+  `seedWorkspaceRow` and its documents with `createTestDocument`, which answers
+  the id a request needs. Nothing writes a document's content by HTTP outside
+  the sync routes: a fixture seeds content with `writeDocumentUpdate`
+  (`routes/_test-helpers.ts`) or edits the record through `postDocumentEdit`.
 
 ## The export reads the workspace's tag library (ADR-0040 decision 5)
 
@@ -126,9 +132,8 @@ carrying a declared value and no colour of its own in that colour, the
 legend naming the key. Two guards, each held by an example and
 mutation-checked: it asks only for a board that CARRIES a tag
 (`carriesATag`, server-core's), so the common untagged board costs no
-read; and it probes `documentExists` before `getDoc`, because the headless
-read path answers a missing path with an EMPTY document (uncached:
-`getOrLoad` never keeps one for a path the tree does not place), which
+read; and it probes `documentExists` before reading, because the headless
+read path answers a missing path with an EMPTY document, which
 would read as a library declaring nothing rather than as no library. `headless-renderer.tag-library.test.ts` holds the threading
 through the real renderer, since the export test mocks it.
 
@@ -209,6 +214,16 @@ one-shot (~40-60ms stall, 150-220ms wall) and is not registry work.
 `env.WHITEBOARD_*` and `env.MCP_*`, so a new variable of any of those shapes
 needs its documentation in the same increment.
 
+The Rust core has ONE variable, `WHITEBOARD_CORE_DIR` (where the glue and the
+wasm are; `export/layout-core.ts`), and no switch: the daemon loads the core at
+boot (`installRustCoresAtBoot`) and refuses to start without it, since nothing
+TypeScript answers a layout, a codec call or a facet write in its place
+(ADR-0054 step 7). The switches that once chose — `WHITEBOARD_CORE`,
+`WHITEBOARD_CORE_LAYOUT`, `WHITEBOARD_CORE_MISMATCH`, `WHITEBOARD_CORE_OKF`,
+`WHITEBOARD_CORE_SPATIAL`, `WHITEBOARD_CORE_FACETS` — are read by nothing;
+the docs that still name them do so as gone, and `env-docs-contract.test.ts`
+lists each among the names no source reads, with that reason.
+
 A root arms server-core's log sink explicitly: `createApp` for both HTTP
 roots, `startStdioServer` for stdio, both through `routeServerCoreLogs()`.
 Loading the tool registry arms nothing; `composition-roots.guard.test.ts`
@@ -279,8 +294,7 @@ workspace record. `workspace-doc-cache.ts` therefore asks the store, on every
 access, whether the record's persisted frontier holds ops the cached document
 lacks (`recordIsAhead`: one `readFrontier` plus a version-vector compare,
 0.074ms against 1.04ms for `readCursor`). If it does, the document catches up
-from `followedTo`, every projection of that workspace in `doc-cache.ts` is
-evicted, and the gain is announced through `emitWorkspaceDocUpdated`.
+from `followedTo`, and the gain is announced through `emitWorkspaceDocUpdated`.
 Anything that imports into the cached document announces it or returns the
 updates for its caller to (`catchUpWorkspaceDoc` announces); a silent import
 is a subscriber that never hears. The daemon's tail is only the push for pages

@@ -80,6 +80,7 @@ const emptyTally = () => ({
   recoveredByCleanPush: 0,
   epochRuleHeld: 0,
   blockedByBusy: 0,
+  landingsWhileUnsaved: 0,
   blockedByInFlight: 0,
   droppedPushes: 0,
   overlappingPushes: 0,
@@ -161,7 +162,12 @@ function judgeSafety(
     } else {
       expect(report.lastSavedAt, `${report.kind} must carry the last saved time`).toBe(lastSavedAt)
     }
-    if (report.kind === 'pending') {
+    if (report.kind === 'pending' && report.landedAt !== undefined) {
+      expect(
+        model.dirty || model.open.length > 0 || model.busy,
+        'landing said with nothing unsaved',
+      ).toBe(true)
+    } else if (report.kind === 'pending') {
       // A refusal is the one exception: it turns an unanswered failure into
       // a wait for the keeper's state, which no later write can answer.
       expect(
@@ -246,7 +252,11 @@ class StartPush extends Step {
     model.log.push({ event: 'start', id })
     model.open.push(id)
     model.everStarted = true
-    return []
+    // A push with no edit before it (an undo, a redo, a re-send) is a write
+    // in flight all the same, so a settled document reads pending until it lands.
+    if (model.dirty) return []
+    model.dirty = true
+    return ['pending']
   }
 }
 
@@ -277,6 +287,20 @@ abstract class SettlePush extends Step {
 class ResolvePush extends SettlePush {
   readonly label = 'resolved'
   protected readonly settles = true
+  /**
+   * A write that lands while edits are still unsaved behind it settles
+   * nothing, and is said as progress instead: the one `pending` that may
+   * follow another unsaved report.
+   */
+  protected override settleExpectation(model: Model): Kind[] {
+    const kinds = super.settleExpectation(model)
+    if (kinds.length > 0) return kinds
+    const unsavedBehind =
+      model.dirty && !failureOutstanding(model.log) && !model.awaitingKeeperState && !model.gone
+    if (!unsavedBehind) return kinds
+    tally.landingsWhileUnsaved++
+    return ['pending']
+  }
   protected apply(model: Model, real: Real): Kind[] {
     const { handle, startedAt } = this.take(model, real)
     const outstandingBefore = failureOutstanding(model.log)
@@ -419,8 +443,13 @@ const steps = fc.commands(
     ...Array<fc.Arbitrary<Step>>(4).fill(fc.nat(3).map((pick) => new ResolvePush(pick))),
     fc.nat(3).map((pick) => new RejectPush(pick)),
     fc.nat(3).map((pick) => new DropPush(pick)),
-    fc.constant(new StorageFailed()),
-    ...Array<fc.Arbitrary<Step>>(2).fill(fc.constant(new Landed())),
+    // Three storage failures and four landings, not one and two: since a push
+    // with no edit before it reads pending, the only failure that lands on a
+    // settled save is a storage failure, and a landing is what answers it and
+    // settles again. At one and two the "re-saved after a settled failure"
+    // floor was 2 to 11 a run and 0 on a CI seed; at three and four, 9 to 19.
+    ...Array<fc.Arbitrary<Step>>(3).fill(fc.constant(new StorageFailed())),
+    ...Array<fc.Arbitrary<Step>>(4).fill(fc.constant(new Landed())),
     ...Array<fc.Arbitrary<Step>>(2).fill(fc.constant(new Settle())),
     fc.constant(new ToggleBusy()),
     fc.constant(new Refused()),

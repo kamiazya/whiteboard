@@ -22,11 +22,13 @@ import type { KeyboardEvent } from 'react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { TOGGLE_STATE_CLASS } from '../../components/ui/dock-button.js'
 import { ICON_VERB_CLASS } from '../../components/ui/icon-verb.js'
+import { COMMENT_ANNOUNCEMENTS } from '../../lib/comment-announcements.js'
 import { cn } from '../../lib/utils.js'
 import type { SourcePaneApi } from '../markdown-editor/SourcePane.js'
 import { AnnouncerRegion, useAnnouncer } from './announcer.js'
 import { CommentComposer } from './CommentComposer.js'
 import type { CommentsPanelProps, ThreadFilter } from './comments-panel-props.js'
+import { focusIsInRail, ResolveUndoNotice, useResolveUndo } from './resolve-undo.js'
 import { ComposeAbout, type ThreadEdit, ThreadRow } from './thread-row.js'
 
 const FILTERS: readonly { readonly value: ThreadFilter; readonly label: string }[] = [
@@ -186,6 +188,8 @@ export function CommentsPanel({
   onResolve,
   onEditMessage,
   onReturnFocus,
+  showResolvedOnCanvas = false,
+  onShowResolvedOnCanvasChange,
 }: CommentsPanelProps) {
   const [filter, setFilter] = useState<ThreadFilter>('open')
   // At most one conversation is open at a time. A panel of simultaneously
@@ -232,7 +236,7 @@ export function CommentsPanel({
     const body = composeDraft.trim()
     if (body === '' || composeAnchor === null || onCreateThread === undefined) return
     onCreateThread(composeAnchor, body)
-    announce('Comment posted')
+    announce(COMMENT_ANNOUNCEMENTS.posted)
     setComposeDraft('')
   }
 
@@ -309,11 +313,29 @@ export function CommentsPanel({
   const statusOf = (thread: CommentThread): CommentThreadStatus =>
     pending.get(thread.id) ?? thread.status
 
-  function resolveWithBeat(thread: CommentThread): void {
+  const { offer: undo, offerUndo } = useResolveUndo()
+  const undoRef = useRef<HTMLButtonElement | null>(null)
+  const refocusUndo = useRef(false)
+
+  // The verb that was just pressed is replaced by the Undo notice, so a reader
+  // who pressed it with the keyboard would be dropped onto the page.
+  useEffect(() => {
+    if (undo === null || !refocusUndo.current) return
+    refocusUndo.current = false
+    undoRef.current?.focus()
+  }, [undo])
+
+  function resolveWithBeat(thread: CommentThread, withUndo = true): void {
     if (onResolve === undefined) return
+    const inRail = focusIsInRail()
+    if (inRail && withUndo) refocusUndo.current = true
+    // Undo is about to unmount under the reader's focus: hand it to the
+    // conversation it restored.
+    if (inRail && !withUndo) rowRefs.current.get(thread.id)?.focus()
     const next: CommentThreadStatus = statusOf(thread) === 'resolved' ? 'open' : 'resolved'
     onResolve(thread.id, next === 'resolved')
-    announce(next === 'resolved' ? 'Conversation resolved' : 'Conversation reopened')
+    offerUndo(withUndo ? { threadId: thread.id, to: next } : null)
+    announce(next === 'resolved' ? COMMENT_ANNOUNCEMENTS.resolved : COMMENT_ANNOUNCEMENTS.reopened)
     setPending((prev) => new Map(prev).set(thread.id, next))
     window.setTimeout(() => {
       setPending((prev) => {
@@ -399,6 +421,30 @@ export function CommentsPanel({
           </button>
         ))}
       </fieldset>
+      {onShowResolvedOnCanvasChange === undefined ? null : (
+        <button
+          type="button"
+          aria-pressed={showResolvedOnCanvas}
+          onClick={() => onShowResolvedOnCanvasChange(!showResolvedOnCanvas)}
+          className={cn(
+            'self-start rounded px-2 py-1 text-xs text-muted-foreground aria-pressed:font-medium',
+            TOGGLE_STATE_CLASS,
+          )}
+        >
+          Show resolved on canvas
+        </button>
+      )}
+
+      {undo === null ? null : (
+        <ResolveUndoNotice
+          to={undo.to}
+          undoRef={undoRef}
+          onUndo={() => {
+            const target = threads.find((entry) => entry.id === undo.threadId)
+            if (target !== undefined) resolveWithBeat(target, false)
+          }}
+        />
+      )}
 
       {composeAnchor !== null && onCreateThread !== undefined ? (
         <form
@@ -468,7 +514,7 @@ export function CommentsPanel({
               resolveAnchor={resolveAnchor}
               anchorLabelOf={anchorLabelOf}
               onResolve={onResolve}
-              onReply={announcing(onReply, 'Reply sent')}
+              onReply={announcing(onReply, COMMENT_ANNOUNCEMENTS.replied)}
               onEditMessage={onEditMessage}
               rowRefs={rowRefs}
             />

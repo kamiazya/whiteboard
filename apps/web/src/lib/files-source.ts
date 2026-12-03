@@ -1,8 +1,12 @@
-import type { WorkspaceDocumentTagsResponse } from '@kamiazya/whiteboard-daemon-client/api-contracts/index'
+import type {
+  FolderNameSummary,
+  WorkspaceDocumentTagsResponse,
+} from '@kamiazya/whiteboard-daemon-client/api-contracts/index'
 import type { WorkspaceStencils } from '@kamiazya/whiteboard-facet-engine'
 import type { DocumentKind, ExtensionFacets } from '@kamiazya/whiteboard-model'
 import type { TagLibrary } from '@kamiazya/whiteboard-plugin-visual'
 import type { WorkspaceDocumentEntry } from './document-entry.js'
+import type { ImportedDocument } from './document-import.js'
 
 /**
  * What one markdown read answers with: the body a renderer draws, and the
@@ -40,8 +44,20 @@ export interface WorkspaceFilesSource {
    * document. Split into a create then a set-name, the second half can fail
    * alone and leave a document the user named sitting in the list as
    * untitled-N, with nothing on screen saying which half went wrong.
+   *
+   * Answers the path the document LANDED at: an unnamed create shifts past
+   * an address a sibling's name already reads as, so the path asked for may
+   * not exist, and opening it would open nothing.
    */
-  createDocument(path: string, kind: DocumentKind, name?: string): Promise<void>
+  createDocument(path: string, kind: DocumentKind, name?: string): Promise<string>
+  /**
+   * Create a document at `path` holding a file's content — the document is
+   * created and filled by the one call, so a refusal leaves nothing behind.
+   * OPTIONAL: a keeper that cannot take a file's content omits it and the
+   * panel offers no import. A kind the keeper cannot fill rejects with the
+   * reason to show.
+   */
+  importDocument?(path: string, document: ImportedDocument): Promise<void>
   /** Move a document — and everything under it — to a new path. */
   renameDocumentPath(path: string, newPath: string): Promise<void>
   /**
@@ -62,7 +78,26 @@ export interface WorkspaceFilesSource {
    * Both shipped keepers answer it, which `keeper-parity.test.ts` states
    * member by member.
    */
-  setPinned?(entry: Pick<WorkspaceDocumentEntry, 'path'>, pinned: boolean): Promise<void>
+  setPinned?(
+    entry: Pick<WorkspaceDocumentEntry, 'path'> &
+      Partial<Pick<WorkspaceDocumentEntry, 'documentId'>>,
+    pinned: boolean,
+  ): Promise<void>
+  /**
+   * Every NAMED folder, once per path — what a folder is called apart from
+   * its segment, which stays its address. Read beside `listDocuments` and
+   * after it, so a keeper that answers both from one read pays for one.
+   * OPTIONAL like `setPinned`: a keeper whose index names no folders omits
+   * both members, and every folder shows its segment.
+   */
+  listFolderNames?(): Promise<readonly FolderName[]>
+  /**
+   * Call the folder at `path` `name`, or clear it (undefined). Moves nothing:
+   * a folder's address is fixed when it is made. Rejects where no folder
+   * stands — a document used as a folder has none — and for a name a sibling
+   * folder already shows, in the keeper's own words.
+   */
+  setFolderName?(path: string, name: string | undefined): Promise<void>
   /**
    * Documents whose CONTENT answers the query, best first — the search a
    * name-and-path filter cannot do.
@@ -128,6 +163,13 @@ export interface WorkspaceFilesSource {
    */
   readTagLibrary?(): Promise<TagLibrary>
   /**
+   * Replace the library the document at `tags` declares, creating that
+   * document when the workspace has none. OPTIONAL like `setPinned`: the
+   * keeper that cannot write another document's facets omits it, and the
+   * tag chip's colour entry is not offered.
+   */
+  writeTagLibrary?(library: TagLibrary): Promise<void>
+  /**
    * The stencils the workspace's own library document declares (ADR-0034
    * decision 4), or `{}`. The editor's Stencil chips offer them beside the
    * deployment's and its writer accepts them. OPTIONAL for the same reason
@@ -135,6 +177,9 @@ export interface WorkspaceFilesSource {
    */
   readStencilLibrary?(): Promise<WorkspaceStencils>
 }
+
+/** One named folder: the daemon-client contract's own row shape, which both keepers answer. */
+export type FolderName = FolderNameSummary
 
 /** One row of the vocabulary: the daemon-client contract's own row shape. */
 export type TagInUse = WorkspaceDocumentTagsResponse['inUse'][number]
@@ -145,6 +190,8 @@ export interface TrashRow {
   readonly path: string
   /** The display name it had; absent when it had none, and the path stands in. */
   readonly name?: string
+  /** The folders above it as they were named when it went; absent when none was. */
+  readonly folderNames?: readonly { readonly path: string; readonly name: string }[]
   readonly deletedAt: number
 }
 

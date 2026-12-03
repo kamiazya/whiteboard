@@ -9,24 +9,25 @@ import { fileNode, textNode } from '@kamiazya/whiteboard-model/test-utils'
 import 'fake-indexeddb/auto'
 import { MAX_FILE_UPLOAD_BYTES } from '@kamiazya/whiteboard-daemon-client/api-contracts/files'
 import { writeSpatialCanvas } from '@kamiazya/whiteboard-loro-adapter'
-import type { SpatialCanvas } from '@kamiazya/whiteboard-model'
+import { generateDocumentId, newImageRef, type SpatialCanvas } from '@kamiazya/whiteboard-model'
 import { Loro } from 'loro-crdt'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { clearWhiteboardDb } from '../test-utils/browser-document.js'
 import { claimIsolatedWhiteboardDb } from '../test-utils/isolated-whiteboard-db.js'
 import { expectLoggedFailure } from '../test-utils/logged-failures.js'
-import { seedLegacyRow } from '../test-utils/seed-legacy-row.js'
-import { BrowserWorkspaceDocs } from './browser-workspace-docs.js'
+import { seedRetiredFileRecord } from '../test-utils/seed-retired-sync-row.js'
+import { seedTreeContent, seedTreeDocument } from '../test-utils/seed-workspace-content.js'
+import { BrowserDocumentIndex } from './browser-document-index.js'
 import { getBrowserWorkspaceId } from './browser-workspace-id.js'
+import { BrowserWorkspaceRecords } from './browser-workspace-records.js'
 import { transferFragmentImages } from './clipboard-images.js'
 import {
   BROWSER_FILE_ADAPTER,
   loadBrowserReference,
   resetEmbedIndexForTests,
 } from './document-embed-content.js'
+import { RETIRED_PICTURE } from './document-file-contract.js'
 import { DocumentFileStore } from './document-file-store.js'
-import { FoldingBrowserIndex } from './folding-browser-index.js'
-import { LoroStore } from './loro-store.js'
 
 claimIsolatedWhiteboardDb('document-embed-content')
 
@@ -37,7 +38,7 @@ describe('loadBrowserReference', () => {
   })
 
   it('resolves the name of a document the workspace tree holds', async () => {
-    const index = new FoldingBrowserIndex()
+    const index = new BrowserDocumentIndex()
     await index.createWorkspace({ workspaceId: getBrowserWorkspaceId() }).catch(() => {})
     const entry = await index.createDocument({
       workspaceId: getBrowserWorkspaceId(),
@@ -51,7 +52,7 @@ describe('loadBrowserReference', () => {
   })
 
   it('resolves the name of a legacy record through the fold, not a second read path', async () => {
-    const entry = await seedLegacyRow({
+    const entry = await seedTreeDocument({
       workspaceId: getBrowserWorkspaceId(),
       path: 'notes/old',
       kind: 'markdown',
@@ -59,27 +60,10 @@ describe('loadBrowserReference', () => {
     })
     const doc = new Loro()
     doc.getText('body').insert(0, 'legacy body')
-    await new LoroStore().save(entry.documentId, doc.export({ mode: 'snapshot' }))
+    await seedTreeContent(entry.documentId, doc.export({ mode: 'snapshot' }))
 
     const source = await loadBrowserReference(entry.documentId)
     expect(source).toEqual({ documentId: entry.documentId, body: 'legacy body', name: 'Old Note' })
-  })
-
-  it('a document no index row names reads as spatial, the kind every pre-kind document was', async () => {
-    // Conformance with the daemon's readers: a kind recorded nowhere is
-    // spatial on every keeper, so a pre-kind canvas is drawn as a canvas.
-    const documentId = '01ARZ3NDEKTSV4RRFFQ69G5FBZ'
-    const doc = new Loro()
-    writeSpatialCanvas(doc, {
-      nodes: [textNode({ id: 'n1', x: 0, y: 0, width: 10, height: 10, text: 'a canvas' })],
-      edges: [],
-    })
-    await new LoroStore().save(documentId, doc.export({ mode: 'snapshot' }))
-
-    const source = await loadBrowserReference(documentId)
-    await expectLoggedFailure('document entry load failed')
-    expect(source?.canvas?.nodes.map((node) => node.id)).toEqual(['n1'])
-    expect(source?.body).toBeUndefined()
   })
 
   it('a workspace that could not be OPENED is not a document with no content', async () => {
@@ -87,14 +71,14 @@ describe('loadBrowserReference', () => {
     // row's "no record here" is the only answer left — and on its own it
     // says nothing, because the place the content actually lives was never
     // reached.
-    const entry = await seedLegacyRow({
+    const entry = await seedTreeDocument({
       workspaceId: getBrowserWorkspaceId(),
       path: 'notes/tree-only',
       kind: 'markdown',
       name: 'Tree only',
     })
     const unreadableTree = vi
-      .spyOn(BrowserWorkspaceDocs.prototype, 'open')
+      .spyOn(BrowserWorkspaceRecords.prototype, 'open')
       .mockRejectedValue(new Error('the workspace record could not be opened'))
     try {
       await expect(loadBrowserReference(entry.documentId)).rejects.toThrow(/could not be read/)
@@ -104,64 +88,8 @@ describe('loadBrowserReference', () => {
     }
   })
 
-  it("re-throws the store's own read-unavailable, which is a RESULT and not a throw", async () => {
-    // The shape that matters most, and the one a first pass missed: this
-    // store reports a transient read as `{ kind: 'read-unavailable' }` — a
-    // variant that exists to say "the read failed and this says nothing
-    // about the document" — so a fix that only handled REJECTIONS left the
-    // designed signal folded into "no content" exactly as before.
-    const entry = await seedLegacyRow({
-      workspaceId: getBrowserWorkspaceId(),
-      path: 'notes/unavailable',
-      kind: 'markdown',
-      name: 'Unavailable',
-    })
-    const doc = new Loro()
-    doc.getText('body').insert(0, 'a body the caller never gets to see')
-    await new LoroStore().save(entry.documentId, doc.export({ mode: 'snapshot' }))
-    const unavailable = vi
-      .spyOn(LoroStore.prototype, 'load')
-      .mockResolvedValue({ kind: 'read-unavailable' })
-    try {
-      await expect(loadBrowserReference(entry.documentId)).rejects.toThrow(/could not be read/)
-      await expectLoggedFailure('referenced document load failed')
-    } finally {
-      unavailable.mockRestore()
-    }
-  })
-
-  it('re-throws a store read that FAILED, rather than answering "no content"', async () => {
-    // The two answers are opposite instructions to the prefetch above:
-    // `undefined` is the document's own ("nothing here", cached as
-    // terminal), a rejection is the database's ("could not read", asked
-    // again). Reporting a failed read as the first is what left an embed
-    // blank for the life of the page, with nothing logged.
-    // A legacy record, so the read under test is the per-document store's:
-    // a tree-held document answers from the projection and never reaches it.
-    const entry = await seedLegacyRow({
-      workspaceId: getBrowserWorkspaceId(),
-      path: 'notes/unreadable',
-      kind: 'markdown',
-      name: 'Unreadable',
-    })
-    const doc = new Loro()
-    doc.getText('body').insert(0, 'a body the caller never gets to see')
-    await new LoroStore().save(entry.documentId, doc.export({ mode: 'snapshot' }))
-    const failing = vi
-      .spyOn(LoroStore.prototype, 'load')
-      .mockRejectedValue(new Error('the store could not be read'))
-    try {
-      await expect(loadBrowserReference(entry.documentId)).rejects.toThrow(
-        'the store could not be read',
-      )
-      await expectLoggedFailure('referenced document load failed')
-    } finally {
-      failing.mockRestore()
-    }
-  })
-
   it('answers a spatial document with its canvas rather than an empty body', async () => {
-    const entry = await seedLegacyRow({
+    const entry = await seedTreeDocument({
       workspaceId: getBrowserWorkspaceId(),
       path: 'boards/plan',
       kind: 'spatial',
@@ -173,7 +101,7 @@ describe('loadBrowserReference', () => {
     }
     const doc = new Loro()
     writeSpatialCanvas(doc, canvas)
-    await new LoroStore().save(entry.documentId, doc.export({ mode: 'snapshot' }))
+    await seedTreeContent(entry.documentId, doc.export({ mode: 'snapshot' }))
 
     const source = await loadBrowserReference(entry.documentId)
     expect(source).toEqual({ documentId: entry.documentId, name: 'The Plan', canvas })
@@ -189,7 +117,7 @@ describe('BROWSER_FILE_ADAPTER, referenced documents', () => {
   // The name is the embed card's heading; without it the card falls back to
   // the raw reference.
   it('answers an embedded note with its workspace name and its body', async () => {
-    const entry = await seedLegacyRow({
+    const entry = await seedTreeDocument({
       workspaceId: getBrowserWorkspaceId(),
       path: 'notes/spec',
       kind: 'markdown',
@@ -197,7 +125,7 @@ describe('BROWSER_FILE_ADAPTER, referenced documents', () => {
     })
     const doc = new Loro()
     doc.getText('body').insert(0, 'spec body')
-    await new LoroStore().save(entry.documentId, doc.export({ mode: 'snapshot' }))
+    await seedTreeContent(entry.documentId, doc.export({ mode: 'snapshot' }))
 
     const loaded = await BROWSER_FILE_ADAPTER.loadDocument(entry.documentId)
     expect(loaded?.name).toBe('The Spec')
@@ -207,19 +135,12 @@ describe('BROWSER_FILE_ADAPTER, referenced documents', () => {
   it('re-throws a store read that FAILED, so the canvas seam asks again', async () => {
     // The canvas's embeds read through this door, not `loadBrowserReference`,
     // and the contract is the same: `undefined` is cached as terminal.
-    const entry = await seedLegacyRow({
-      workspaceId: getBrowserWorkspaceId(),
-      path: 'boards/unreadable',
-      kind: 'spatial',
-      name: 'Unreadable',
-    })
-    await new LoroStore().save(entry.documentId, new Loro().export({ mode: 'snapshot' }))
     const failing = vi
-      .spyOn(LoroStore.prototype, 'load')
-      .mockRejectedValue(new Error('the store could not be read'))
+      .spyOn(BrowserWorkspaceRecords.prototype, 'open')
+      .mockRejectedValue(new Error('the workspace record could not be opened'))
     try {
-      await expect(BROWSER_FILE_ADAPTER.loadDocument(entry.documentId)).rejects.toThrow(
-        'the store could not be read',
+      await expect(BROWSER_FILE_ADAPTER.loadDocument(generateDocumentId())).rejects.toThrow(
+        /could not be read/,
       )
       await expectLoggedFailure('embedded document load failed')
     } finally {
@@ -340,5 +261,17 @@ describe('BROWSER_FILE_ADAPTER, the upload policy', () => {
     } finally {
       put.mockRestore()
     }
+  })
+})
+
+describe('BROWSER_FILE_ADAPTER, a picture saved in a retired form', () => {
+  beforeEach(clearWhiteboardDb)
+
+  it('answers the retired literal for the slot to label, and no bytes for a copy', async () => {
+    const ref = newImageRef('old-picture')
+    await seedRetiredFileRecord(ref, new Uint8Array([1, 2, 3]))
+
+    await expect(BROWSER_FILE_ADAPTER.loadImageUrl(ref)).resolves.toBe(RETIRED_PICTURE)
+    await expect(BROWSER_FILE_ADAPTER.loadImageBlob(ref)).resolves.toBeUndefined()
   })
 })

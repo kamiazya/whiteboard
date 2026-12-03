@@ -87,9 +87,10 @@ export interface FacetFormPanelProps {
    * Where the inspector sits: a column beside the canvas, or a sheet under
    * it. Decided from the EDITOR SHELL's width — the panel's own column comes
    * out of the canvas, so a breakpoint read off the canvas re-decides itself
-   * every time it opens.
+   * every time it opens. `inline` is the bare form, for a host that already
+   * supplies the vessel (the Display panel's selection section).
    */
-  readonly variant?: 'dock' | 'sheet'
+  readonly variant?: 'dock' | 'sheet' | 'inline'
   /**
    * Per facet key, per text field: the values the rest of the board already
    * holds (`collectFieldSuggestions`), offered by the derived form as a
@@ -97,6 +98,15 @@ export interface FacetFormPanelProps {
    */
   readonly suggestions?: FieldSuggestions
 }
+
+// facet-ui draws its controls with inline sizes (a workspace package
+// generates no classes), so the touch floor is imposed from the panel's root.
+const panelClass = (variant: 'dock' | 'sheet' | 'inline') =>
+  cn(
+    'bg-background p-3 shadow-lg',
+    variant === 'sheet' ? 'border-t' : 'border-l',
+    'pointer-coarse:[&_button]:min-h-11! pointer-coarse:[&_label:has(>input[type=radio])]:min-h-11! pointer-coarse:[&_select]:min-h-11!',
+  )
 
 export function FacetFormPanel({
   subject,
@@ -179,6 +189,7 @@ export function FacetFormPanel({
         {POINT_SECTIONS[point].map((section) => (section === 'facets' ? facetGroups : tagRow))}
       </div>
     )
+  if (variant === 'inline') return <div data-testid="facet-form-panel">{body}</div>
   // Same vessel convention as the other canvas overlays: hand-rolled and
   // inline-positioned, so it behaves identically where the app stylesheet
   // is absent (browser-mode component tests), and marked
@@ -194,7 +205,7 @@ export function FacetFormPanel({
         const root = event.currentTarget.closest('[data-testid="spatial-editor"]')
         if (root instanceof HTMLElement) root.focus()
       }}
-      className={cn('bg-background p-3 shadow-lg', variant === 'sheet' ? 'border-t' : 'border-l')}
+      className={panelClass(variant)}
       // A SIBLING of the canvas, not an overlay on it: the editor root is the
       // pointer surface, so a panel drawn over it swallows the press that
       // would have selected what is underneath. Measured at 540..892 of a

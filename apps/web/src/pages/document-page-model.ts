@@ -26,6 +26,7 @@ import type { useWhiteboardCommands } from '../hooks/use-whiteboard-commands.js'
 import type { UseDocumentSyncResult } from '../hooks/useDocumentSync.js'
 import type { CommentsRailWrite } from '../lib/comments-rail-write.js'
 import type { linkTargets } from '../lib/link-entries.js'
+import type { SaveState } from '../lib/save-indicator.js'
 
 export interface DocumentPageModel {
   /**
@@ -59,6 +60,12 @@ export interface DocumentPageModel {
   readonly title:
     | { readonly value: string; readonly onChange: (next: string) => Promise<string | null> }
     | 'top-bar'
+  /**
+   * The person finished naming the document (left the title box on a name
+   * different from the one they found). The keeper's place to let the
+   * address follow the name; absent for a keeper that never does.
+   */
+  readonly onNameSettled?: (name: string) => void
   readonly properties: {
     /** False while the row must not render yet (the browser's facets have not hydrated). */
     readonly ready: boolean
@@ -95,7 +102,7 @@ export interface DocumentPageModel {
      * link that names nothing. Absent for a keeper that cannot make one from
      * here, which hides the offer.
      */
-    readonly createLinkTarget?: (path: string) => Promise<void>
+    readonly createLinkTarget?: (path: string, name: string) => Promise<void>
     /**
      * How this keeper loads a document a body points at. Required: a default
      * here was the BROWSER's loader, so a keeper that forgot to pass one
@@ -112,26 +119,34 @@ export interface DocumentPageModel {
     readonly registryKey: string | null
   }
   readonly versions: {
-    /** Whether this document has a history to open; gates the column and ⌘S. */
-    readonly enabled: boolean
     readonly workspaceId: string
-    readonly path: string
     readonly save: (
       label: string,
-    ) => Promise<{ workspaceId: string; path: string; versionId: string }>
+    ) => Promise<{ workspaceId: string; documentId: string; versionId: string }>
     /**
      * The beat after a save that re-reads the history column: the daemon
      * keeper raises the page's `onVersionCreated`, the browser keeper's
      * column reads its own store and has nothing to announce.
      */
     readonly announceRefresh: () => void
-  }
+  } & (
+    | {
+        /** This document has a history to open; gates the column and ⌘S. */
+        readonly enabled: true
+        readonly documentId: string
+      }
+    | { readonly enabled: false }
+  )
   /** The merged header row; null while there is no document to name in it. */
   readonly topBar: {
     readonly workspaceId: string
     readonly path: string
+    /** The open document's id; undefined while the keeper's listing has not named it. */
+    readonly documentId: string | undefined
     readonly keeper?: 'daemon' | 'browser'
     readonly onNavigateBack?: () => void
+    /** Where an edit stands, for the row's quiet save status; absent draws none. */
+    readonly saveState?: SaveState
   } | null
   readonly spatial: Pick<
     SpatialEditorPaneProps,

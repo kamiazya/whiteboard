@@ -3,22 +3,20 @@
 // composition. The compositions themselves (what to seed, how to authenticate)
 // are each lane's own, so a route is requested only with credentials that can
 // reach it. Test support only: excluded from the build by its `_test-` prefix.
-import { readdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
 import { signInRefusalSchema } from '@kamiazya/whiteboard-daemon-client/api-contracts/sign-in'
 import { arbitraryForSchema } from '@kamiazya/whiteboard-model/test-utils'
 import { apiErrorBodySchema } from '@kamiazya/whiteboard-server-core'
 import { LoroDoc } from 'loro-crdt'
 import { expect } from 'vitest'
-import { z } from 'zod'
+import type { z } from 'zod'
 import { fc, fcTest, withDefaults } from '../shared/test-utils/fast-check.js'
 import { IDP } from './_test-server-mode-harness.js'
 
 // ---------------------------------------------------------------------------
-// What each route may do, keyed by `METHOD pattern` as the app registers it
-// (wildcards expanded with their action). `answers` is what a 2xx carries;
-// `refuses-only:` says why the seeding cannot reach one and is checked to
-// still be true; `skip:` says why the lane does not request it at all.
+// What each route may do, keyed by `METHOD pattern` as the app registers it.
+// `answers` is what a 2xx carries; `refuses-only:` says why the seeding cannot
+// reach one and is checked to still be true; `skip:` says why the lane does
+// not request it at all.
 // ---------------------------------------------------------------------------
 export type Rule =
   | {
@@ -37,6 +35,14 @@ export type Rule =
        * where no client contract exists for the answer.
        */
       readonly response?: z.ZodTypeAny
+      /**
+       * A body field this ROW draws differently from the harness's shared
+       * override, consulted first. For a route whose answer needs one
+       * particular value of a field the other rows share: the shared draw
+       * is sized for them, and a row it starves fails its ledger on a bad
+       * day rather than on a bad change.
+       */
+      readonly override?: Override
     }
   | { readonly refusesOnly: string; readonly body?: z.ZodTypeAny }
   | { readonly skip: string }
@@ -101,56 +107,21 @@ function bodyArb(method: string, rule: Rule, override: Override): fc.Arbitrary<B
 }
 
 // ---------------------------------------------------------------------------
-// The registered surface: plain routes off `app.routes`, wildcard actions off
-// the registration calls in the source.
+// The registered surface: every requestable route off `app.routes`.
 // ---------------------------------------------------------------------------
-const ROUTES_DIR = join(import.meta.dirname, 'routes')
 
-function wildcardKeysIn(source: string): string[] {
-  const keys: string[] = []
-  for (const m of source.matchAll(/onDocumentAction\(\s*app,\s*'(\w+)',\s*'([\w-]+)'/g)) {
-    keys.push(`${m[1]!.toUpperCase()} /api/w/:workspaceId/document/*/${m[2]}`)
-  }
-  for (const m of source.matchAll(/onDocumentFile\(\s*app,\s*'(\w+)'/g)) {
-    keys.push(`${m[1]!.toUpperCase()} /api/w/:workspaceId/document/*/file/:fileId`)
-  }
-  for (const m of source.matchAll(/onDocumentsRoute\(\s*app,\s*'(\w+)',\s*\[([^\]]*)\]/g)) {
-    const suffix = [...m[2]!.matchAll(/'([^']+)'/g)].map((s) => s[1]).join('/')
-    keys.push(
-      `${m[1]!.toUpperCase()} /api/workspaces/:workspaceId/documents/*${suffix === '' ? '' : `/${suffix}`}`,
-    )
-  }
-  return keys
-}
-
-function sourcesUnder(dir: string): string[] {
-  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-    const full = join(dir, entry.name)
-    if (entry.isDirectory()) return sourcesUnder(full)
-    return entry.name.endsWith('.ts') && !entry.name.includes('.test.') ? [full] : []
-  })
-}
-
-const WILDCARDS = new Set([
-  '/api/w/:workspaceId/document/*',
-  '/api/workspaces/:workspaceId/documents/*',
-])
-
-/** A route a lane requests: not a catch-all, not server-core's own mount, not a wildcard pattern. */
+/** A route a lane requests: not a catch-all, not middleware, not server-core's own mount. */
 function isRequestable(route: { method: string; path: string }): boolean {
   if (route.method === 'ALL') return false
-  if (route.path === '*' || route.path === '/*') return false
+  if (route.path === '*' || route.path === '/*' || route.path.endsWith('/*')) return false
   // server-core's mount, fuzzed by its own lane against its own seed.
-  return !route.path.startsWith('/api/v1/') && !WILDCARDS.has(route.path)
+  return !route.path.startsWith('/api/v1/')
 }
 
 export function registeredKeys(app: {
   routes: readonly { method: string; path: string }[]
 }): string[] {
   const keys = new Set(app.routes.filter(isRequestable).map((r) => `${r.method} ${r.path}`))
-  for (const file of sourcesUnder(ROUTES_DIR)) {
-    for (const key of wildcardKeysIn(readFileSync(file, 'utf8'))) keys.add(key)
-  }
   return [...keys].sort()
 }
 
@@ -170,25 +141,6 @@ export interface Harness {
   readonly override: Override
   dispose(): Promise<void>
 }
-
-/**
- * What server mode's `/api` auth middleware answers a credential it refuses
- * with: `auth.required` (401) and `auth.forbidden` (403), the codes
- * `AuthDecision` pins one to one with their status. They are dotted, which
- * `apiErrorCodeSchema` (lowercase snake_case) does not admit, so they are not
- * `apiErrorBodySchema` bodies — the one place a refusal here is read under a
- * different contract, named rather than waved through.
- */
-const serverModeAuthRefusalSchema = z.union([
-  z.object({
-    status: z.literal(401),
-    body: z.object({ error: z.literal('auth.required') }).strict(),
-  }),
-  z.object({
-    status: z.literal(403),
-    body: z.object({ error: z.literal('auth.forbidden') }).strict(),
-  }),
-])
 
 /** A redirect that goes anywhere but the provider or a path on this origin is an open redirect. */
 function staysOnThisOriginOrGoesToTheProvider(location: string): boolean {
@@ -215,18 +167,14 @@ function judgeRedirect(rule: Rule, res: Response, detail: string): boolean {
 }
 
 /** A refusal's body under the contract the web client reads it with, snake_case code included. */
-function judgeRefusal(res: Response, text: string, detail: string): void {
+function judgeRefusal(text: string, detail: string): void {
   // The runtime half of `routes/error-body-shape.test.ts`. That scan reads
-  // object LITERALS, so it cannot see a body built by `errorBody`, whose
-  // `code` parameter is a plain `string` — a sentence passed to it
-  // typechecks. This parses what actually went out.
+  // object LITERALS, and `errorBody` refuses an ill-formed LITERAL code at
+  // compile time, but a code known only as `string` reaches neither. This
+  // parses what actually went out, server mode's auth refusals included.
   const body: unknown = JSON.parse(text)
   const refusal = apiErrorBodySchema.safeParse(body)
-  const refusedByAuth = serverModeAuthRefusalSchema.safeParse({ status: res.status, body })
-  expect(
-    refusal.success || refusedByAuth.success,
-    `${detail}\n${JSON.stringify(refusal.error?.issues)}`,
-  ).toBe(true)
+  expect(refusal.success, `${detail}\n${JSON.stringify(refusal.error?.issues)}`).toBe(true)
 }
 
 /** What kind of reply this is, against what the rule says its answers are. */
@@ -247,7 +195,7 @@ function judge(rule: Rule, res: Response, text: string, detail: string): boolean
   expect(res.status === 501 || res.status === 503 || res.status < 500, detail).toBe(true)
   if (res.status >= 300 && res.status < 400) return judgeRedirect(rule, res, detail)
   judgeKind(rule, res, isJson, text, detail)
-  if (res.status >= 400 && isJson) judgeRefusal(res, text, detail)
+  if (res.status >= 400 && isJson) judgeRefusal(text, detail)
   if (res.status >= 300) return false
   if ('response' in rule && rule.response !== undefined && isJson) {
     const read = rule.response.safeParse(JSON.parse(text))
@@ -309,7 +257,13 @@ export function fuzzRows(
         try {
           const requestArb = fc.record({
             target: harness.target(key, pattern),
-            body: bodyArb(method, rule, harness.override),
+            body: bodyArb(
+              method,
+              rule,
+              (path, schema) =>
+                ('override' in rule ? rule.override?.(path, schema) : undefined) ??
+                harness.override(path, schema),
+            ),
           })
           await fc.assert(
             fc.asyncProperty(requestArb, async (request) => {

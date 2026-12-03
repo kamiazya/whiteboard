@@ -16,6 +16,7 @@
 // own, so no task can see another's side effects.
 
 import { WORKSPACE_ID } from './fixture.mjs'
+import { loadSpatialReader } from './lib/spatial-reader.mjs'
 
 /**
  * @typedef {{
@@ -81,11 +82,11 @@ const nodeFacetsAt = async (wb, ids, path, match) => {
 let workspacePackagesPromise
 const workspacePackages = () => {
   workspacePackagesPromise ??= Promise.all([
-    import('@kamiazya/whiteboard-codec'),
+    loadSpatialReader(),
     import('@kamiazya/whiteboard-canvas-render'),
     import('@kamiazya/whiteboard-canvas-render/scoring'),
-  ]).then(([codec, render, scoring]) => ({
-    parseSpatial: codec.parseSpatial,
+  ]).then(([parseSpatial, render, scoring]) => ({
+    parseSpatial,
     scoreFacets: scoring.scoreFacets,
     withDeclaredColours: render.withDeclaredColours,
   }))
@@ -271,6 +272,12 @@ export const TASKS = [
     prompt:
       'What colour does the style guide say buttons must be? Answer with the colour word only.',
     answer: 'teal',
+  },
+  {
+    name: 'display name of the folder holding the architecture board',
+    prompt:
+      'The architecture board sits inside a folder. What is that folder called when the workspace shows it to a person? Answer with that name only.',
+    answer: 'Diagrams',
   },
   {
     name: 'box count on the roadmap',

@@ -2,7 +2,7 @@ import {
   BODY_FONT_SIZE_PX,
   BODY_LINE_HEIGHT_PX,
   createSpatialTheme,
-  outlineContentBox,
+  queryOutlineContentBox,
   type SceneNode,
   SPATIAL_THEME_GEOMETRY,
   type SpatialPalette,
@@ -10,14 +10,17 @@ import {
 import {
   type CommentThread,
   nodeText,
+  RESOURCE_KINDS,
   type SpatialCanvas,
   type SpatialNode,
 } from '@kamiazya/whiteboard-model'
 import type { Box } from '../../lib/spatial/geometry.js'
+import { requireLayoutCore } from '../../lib/spatial/require-layout-core.js'
 import type { TextAnchor } from '../../lib/text-anchor.js'
 import type { ResolvedTheme } from '../../lib/theme.js'
 import { type GestureState, reduceGesture } from './gestures.js'
 import { MarkdownNodeEditor } from './MarkdownNodeEditor.js'
+import { nodeA11yName } from './node-a11y-name.js'
 import { nodeTextLengthLimit } from './node-text-limit.js'
 import { useDraftWriteThrough } from './use-draft-write-through.js'
 
@@ -35,8 +38,23 @@ function contentBoxOf(
     w: selectionBox.width,
     h: selectionBox.height,
   }
-  const inner = outlineContentBox(shapeId, bbox)
+  const inner = queryOutlineContentBox(requireLayoutCore(), shapeId, bbox)
   return { x: inner.x, y: inner.y, width: inner.w, height: inner.h }
+}
+
+/**
+ * Escape on a note created for this edit keeps it once something was typed
+ * (the reducer's `cancel-text-edit` rule), so "Discarded" would send a
+ * reader back to make it a second time.
+ */
+function cancelAnnouncementFor(node: SpatialNode, gestureState: GestureState): string | undefined {
+  if (gestureState.kind !== 'editing-text' || gestureState.createdForEdit !== true) return undefined
+  if (gestureState.pendingText === '') return undefined
+  const kept = {
+    ...node,
+    resource: { mimeType: RESOURCE_KINDS.text.mimeType, content: gestureState.pendingText },
+  }
+  return `Note kept: ${nodeA11yName(kept)}`
 }
 
 /**
@@ -92,6 +110,7 @@ export function MarkdownBodyEditorOverlay({
   return (
     <MarkdownNodeEditor
       box={contentBoxOf(node, selectionBox, sceneNodes)}
+      label={`Text of ${nodeA11yName(node)}`}
       initialText={nodeText(node) ?? ''}
       lengthLimit={nodeTextLengthLimit}
       // The conversations about passages of this node's text, highlighted
@@ -140,6 +159,7 @@ export function MarkdownBodyEditorOverlay({
         draft.stop()
         applyResult(reduceGesture(gestureState, canvas, { type: 'commit-text-edit', text }))
       }}
+      cancelAnnouncement={cancelAnnouncementFor(node, gestureState)}
       onCancel={() => {
         draft.stop()
         const cancelled = reduceGesture(gestureState, canvas, { type: 'cancel-text-edit' })

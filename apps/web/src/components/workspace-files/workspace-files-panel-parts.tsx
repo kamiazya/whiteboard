@@ -1,10 +1,13 @@
-import { SEARCH_QUERY_MAX_CHARS } from '@kamiazya/whiteboard-model'
+import type { DuplicateDocumentRequest } from '@kamiazya/whiteboard-daemon-client/api-contracts/index'
+import { type DocumentKind, SEARCH_QUERY_MAX_CHARS } from '@kamiazya/whiteboard-model'
 import {
   CheckCircle2,
   Columns2,
   CopyPlus,
   ExternalLink,
   Eye,
+  FolderInput,
+  FolderPlus,
   List,
   Pencil,
   Pin,
@@ -12,20 +15,29 @@ import {
   Search,
   Trash2,
 } from 'lucide-react'
-import type { ComponentProps } from 'react'
+import { type ComponentProps, useContext } from 'react'
 import { Tooltip, TooltipContent, TooltipTrigger } from '../../components/ui/tooltip.js'
 import type { WorkspaceDocumentEntry } from '../../lib/document-entry.js'
 import { documentLabel } from '../../lib/document-label.js'
+import {
+  DUPLICATE_WITHOUT_COMMENTS,
+  WITHOUT_ANNOTATIONS,
+} from '../../lib/duplicate-without-comments.js'
 import type { WorkspaceFilesSource } from '../../lib/files-source.js'
+import { AnnouncerRegion } from '../annotations/announcer.js'
 import type { ContextMenu } from '../ui/ContextMenu.js'
 import { DocumentPreview } from './DocumentPreview.js'
 import { DocumentThumbnail } from './DocumentThumbnail.js'
 import { FolderBreadcrumb } from './FolderBreadcrumb.js'
 import { FolderContentsList } from './FolderContentsList.js'
 import { NewDocumentMenu } from './NewDocumentMenu.js'
+import { RenameDocumentDialog } from './RenameDocumentDialog.js'
 import { SearchResults } from './SearchResults.js'
 import { searchDocuments, withNameMatches } from './search-documents.js'
-import type { useDebouncedDocumentSearch } from './use-debounced-document-search.js'
+import type { SearchState } from './use-debounced-document-search.js'
+import { FolderNamesContext } from './use-folder-names.js'
+import type { RenameDocument } from './use-rename-document.js'
+import { type SearchCombobox, usePublishSearchResults } from './use-search-combobox.js'
 import type { useWriteOutcome } from './use-write-outcome.js'
 import { WorkspaceFolderTree } from './WorkspaceFolderTree.js'
 import type { WorkspaceFilesPanelProps } from './workspace-files-panel-props.js'
@@ -47,23 +59,24 @@ const REFRESH_FAILURE_VERB: Record<'created' | 'pinned' | 'unpinned', string> = 
  * Two answers, and the difference is where the search HAPPENED. A `#tag`
  * query is a FILTER over what is already loaded and never leaves the client;
  * so is the fallback while content search is unreachable or still in flight,
- * because the names and paths already in hand are a real answer rather than
+ * because the names and folders already in hand are a real answer rather than
  * a blank pane. Everything else is the source's own hits, widened with the
  * documents whose NAME matches — a content index does not rank a name.
  */
-function searchResultRows({
+function useSearchResultRows({
   activeTag,
   hits,
   documents,
   query,
 }: {
   activeTag: string | null
-  hits: ReturnType<typeof useDebouncedDocumentSearch>['hits']
+  hits: SearchState['hits']
   documents: readonly WorkspaceDocumentEntry[]
   query: string
 }): ComponentProps<typeof SearchResults>['results'] {
+  const folderNames = useContext(FolderNamesContext)
   if (activeTag !== null || hits === null) {
-    return searchDocuments(documents, query).map((document) => ({ document }))
+    return searchDocuments(documents, query, folderNames).map((document) => ({ document }))
   }
   return withNameMatches(
     hits.map((hit) => ({
@@ -74,7 +87,14 @@ function searchResultRows({
     })),
     documents,
     query,
+    folderNames,
   )
+}
+
+/** A kind as people say it — never "spatial document", which is the model's word. */
+export const KIND_NOUN: Readonly<Record<DocumentKind, string>> = {
+  spatial: 'a canvas',
+  markdown: 'a note',
 }
 
 /**
@@ -89,9 +109,9 @@ function searchResultRows({
 export function PanelRefusals({ outcome }: { outcome: ReturnType<typeof useWriteOutcome> }) {
   return (
     <>
-      {outcome.createRefusal !== null && (
+      {outcome.createRefusal !== null && !outcome.createRefusal.inForm && (
         <p role="alert" className="text-destructive text-sm">
-          Could not create a {outcome.createRefusal.kind} document here.{' '}
+          Could not create {KIND_NOUN[outcome.createRefusal.kind]} here.{' '}
           {outcome.createRefusal.reason}
         </p>
       )}
@@ -150,7 +170,10 @@ export function PanelPreview({
       onRename={onRename}
       {...(onDuplicateDocument === undefined
         ? {}
-        : { onDuplicate: (entry: WorkspaceDocumentEntry) => onDuplicateDocument(entry.path) })}
+        : {
+            onDuplicate: (entry: WorkspaceDocumentEntry, request?: DuplicateDocumentRequest) =>
+              onDuplicateDocument(entry.path, request),
+          })}
       {...(onRequestDelete === undefined
         ? {}
         : {
@@ -162,15 +185,69 @@ export function PanelPreview({
   )
 }
 
+/** One column or two, as a pressed-state pair. */
+function ColumnToggle({
+  columns,
+  chooseColumns,
+}: {
+  columns: 'one' | 'two'
+  chooseColumns: (next: 'one' | 'two') => void
+}) {
+  return (
+    <fieldset className="flex shrink-0 items-center gap-0.5 rounded border p-0.5">
+      <legend className="sr-only">Column layout</legend>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <button
+            type="button"
+            aria-label="One column"
+            aria-pressed={columns === 'one'}
+            onClick={() => chooseColumns('one')}
+            className="text-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground rounded p-1 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+          >
+            <List className="size-4" />
+          </button>
+        </TooltipTrigger>
+        <TooltipContent>One column</TooltipContent>
+      </Tooltip>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <button
+            type="button"
+            aria-label="Two columns"
+            aria-pressed={columns === 'two'}
+            onClick={() => chooseColumns('two')}
+            className="text-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground rounded p-1 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+          >
+            <Columns2 className="size-4" />
+          </button>
+        </TooltipTrigger>
+        <TooltipContent>Two columns</TooltipContent>
+      </Tooltip>
+    </fieldset>
+  )
+}
+
+/**
+ * A folder is made where the person stands, and labelled in words: behind a
+ * folder's own menu it was found by nobody who did not already know.
+ */
+function NewFolderButton({ onClick }: { onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="text-muted-foreground hover:text-foreground flex shrink-0 items-center gap-1.5 rounded border p-1.5 pr-2.5 text-xs font-medium pointer-coarse:min-h-11"
+    >
+      <FolderPlus aria-hidden="true" className="size-4" />
+      New folder
+    </button>
+  )
+}
+
 /**
  * The row above the columns: where you are, what you are looking for, and
  * the two things you can change about the view.
- *
- * The trail belongs to whatever NARROWS the view, which is why it has two
- * conditions rather than one. In one-column mode nothing narrows — the tree
- * already shows every level at once — and while searching the results are
- * from everywhere, so a trail would name a folder the list is not confined
- * to.
  */
 export function PanelToolbar({
   columns,
@@ -181,9 +258,13 @@ export function PanelToolbar({
   creating,
   workspace,
   derivedNewPath,
+  pathForName,
   outcome,
   createHere,
+  onImportFiles,
   chooseColumns,
+  combobox,
+  onNewFolder,
 }: {
   columns: 'one' | 'two'
   query: string
@@ -193,77 +274,86 @@ export function PanelToolbar({
   creating: boolean
   workspace: WorkspaceFilesPanelProps['workspace']
   derivedNewPath: string
+  pathForName: ComponentProps<typeof NewDocumentMenu>['pathForName']
   outcome: ReturnType<typeof useWriteOutcome>
   createHere: ComponentProps<typeof NewDocumentMenu>['onCreate']
+  onImportFiles: ComponentProps<typeof NewDocumentMenu>['onImportFiles']
   chooseColumns: (next: 'one' | 'two') => void
+  combobox: SearchCombobox
+  /** Absent on a host that renders no folder actions. */
+  onNewFolder?: ((folder: string) => void) | undefined
 }) {
+  const browsing = query.trim() === ''
+  const trail = browsing
+  const newFolder = columns === 'two' && browsing && onNewFolder !== undefined
   return (
-    <div className="flex items-center gap-2">
-      <div className="min-w-0 flex-1">
-        {/* The trail belongs to whatever narrows the view. In one-column
-          mode nothing does — the tree already shows every level at once —
-          and while searching the results are from everywhere, so a trail
-          would name a folder the list is not confined to. */}
-        {columns === 'two' && query.trim() === '' && (
-          <FolderBreadcrumb folder={folder} onSelect={selectFolder} />
-        )}
-      </div>
-      <div className="relative shrink-0">
-        <Search
-          aria-hidden="true"
-          className="text-muted-foreground pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2"
+    // Rows below `sm`: at a phone's width one row gave the search box 144px
+    // and wrapped the trail's last folder name in two. Where you are gets a
+    // row, what you are looking for the whole of the next, and New with the
+    // view choice wrap below it.
+    <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+      {(trail || newFolder) && (
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <div className="min-w-0 flex-1">
+            {/* Absent while searching: the results are from everywhere, so a
+              trail would name a folder the list is not confined to. In the
+              one-column list it still says where a new document lands. */}
+            {trail && <FolderBreadcrumb folder={folder} onSelect={selectFolder} />}
+          </div>
+          {/* Two columns only: the one-column tree draws no empty folder to land in. */}
+          {newFolder && <NewFolderButton onClick={() => onNewFolder(folder)} />}
+        </div>
+      )}
+      <div className="flex min-w-0 flex-wrap items-center justify-end gap-2 sm:ml-auto sm:flex-nowrap">
+        <div className="relative min-w-0 basis-full sm:basis-auto">
+          <Search
+            aria-hidden="true"
+            className="text-muted-foreground pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2"
+          />
+          <input
+            type="search"
+            aria-label="Search documents"
+            placeholder="Search"
+            maxLength={SEARCH_QUERY_MAX_CHARS}
+            value={query}
+            onChange={(event) => changeQuery(event.target.value)}
+            {...combobox.boxProps}
+            className="w-full rounded border py-1 pl-7 pr-2 text-xs sm:w-48 pointer-coarse:min-h-11"
+          />
+        </div>
+        <NewDocumentMenu
+          disabled={creating}
+          workspace={workspace}
+          defaultPath={derivedNewPath}
+          pathForName={pathForName}
+          createError={outcome.createRefusal?.reason ?? null}
+          onCreate={createHere}
+          {...(onImportFiles === undefined ? {} : { onImportFiles })}
+          onDismiss={outcome.dismissCreateRefusal}
         />
-        <input
-          type="search"
-          aria-label="Search documents"
-          placeholder="Search"
-          maxLength={SEARCH_QUERY_MAX_CHARS}
-          value={query}
-          onChange={(event) => changeQuery(event.target.value)}
-          className="w-36 rounded border py-1 pl-7 pr-2 text-xs sm:w-48"
-        />
+        {/* Absent while searching: the results carry their own list/grid
+        choice, and two pairs side by side answered one question twice. */}
+        {browsing && <ColumnToggle columns={columns} chooseColumns={chooseColumns} />}
       </div>
-      <NewDocumentMenu
-        disabled={creating}
-        workspace={workspace}
-        defaultPath={derivedNewPath}
-        createError={outcome.createRefusal?.reason ?? null}
-        onCreate={createHere}
-        onDismiss={outcome.dismissCreateRefusal}
-      />
-      <fieldset className="flex shrink-0 items-center gap-0.5 rounded border p-0.5">
-        <legend className="sr-only">Column layout</legend>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <button
-              type="button"
-              aria-label="One column"
-              aria-pressed={columns === 'one'}
-              onClick={() => chooseColumns('one')}
-              className="text-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground rounded p-1"
-            >
-              <List className="size-4" />
-            </button>
-          </TooltipTrigger>
-          <TooltipContent>One column</TooltipContent>
-        </Tooltip>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <button
-              type="button"
-              aria-label="Two columns"
-              aria-pressed={columns === 'two'}
-              onClick={() => chooseColumns('two')}
-              className="text-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground rounded p-1"
-            >
-              <Columns2 className="size-4" />
-            </button>
-          </TooltipTrigger>
-          <TooltipContent>Two columns</TooltipContent>
-        </Tooltip>
-      </fieldset>
     </div>
   )
+}
+
+/** Pin or Unpin, offered only where the keeper keeps a pinned list. */
+function pinMenuItem(
+  entry: WorkspaceDocumentEntry,
+  source: WorkspaceFilesSource,
+  togglePinned: (entry: WorkspaceDocumentEntry) => Promise<void> | void,
+): ComponentProps<typeof ContextMenu>['items'] {
+  if (source.setPinned === undefined) return []
+  const pinned = entry.pinOrder !== undefined
+  return [
+    {
+      label: pinned ? 'Unpin' : 'Pin',
+      icon: pinned ? <PinOff /> : <Pin />,
+      onSelect: () => void togglePinned(entry),
+    },
+  ]
 }
 
 /**
@@ -293,6 +383,7 @@ export function cardMenuItemsFor(
     setSelection,
     togglePinned,
     openRename,
+    openMove,
   }: {
     tapOpens: boolean
     source: WorkspaceFilesSource
@@ -304,6 +395,7 @@ export function cardMenuItemsFor(
     setSelection: (next: ReadonlySet<string>) => void
     togglePinned: (entry: WorkspaceDocumentEntry) => Promise<void> | void
     openRename: (entry: WorkspaceDocumentEntry) => void
+    openMove: (entry: WorkspaceDocumentEntry) => void
   },
 ): ComponentProps<typeof ContextMenu>['items'] {
   return [
@@ -333,16 +425,13 @@ export function cardMenuItemsFor(
             icon: <CopyPlus />,
             onSelect: () => onDuplicateDocument(entry.path),
           },
-        ]),
-    ...(source.setPinned === undefined
-      ? []
-      : [
           {
-            label: entry.pinOrder === undefined ? 'Pin' : 'Unpin',
-            icon: entry.pinOrder === undefined ? <Pin /> : <PinOff />,
-            onSelect: () => void togglePinned(entry),
+            label: DUPLICATE_WITHOUT_COMMENTS,
+            icon: <CopyPlus />,
+            onSelect: () => onDuplicateDocument(entry.path, WITHOUT_ANNOTATIONS),
           },
         ]),
+    ...pinMenuItem(entry, source, togglePinned),
     ...(onRequestDeleteMany === undefined
       ? []
       : [
@@ -352,6 +441,11 @@ export function cardMenuItemsFor(
             onSelect: () => setSelection(new Set([entry.path])),
           },
         ]),
+    {
+      label: 'Move to folder…',
+      icon: <FolderInput />,
+      onSelect: () => openMove(entry),
+    },
     {
       label: 'Rename…',
       icon: <Pencil />,
@@ -388,6 +482,34 @@ export type ColumnView =
   | { kind: 'browseOne'; documents: readonly WorkspaceDocumentEntry[] }
   | { kind: 'browseTwo'; documents: readonly WorkspaceDocumentEntry[] }
 
+/**
+ * A re-read (a workspace switch, most of all) keeps the toolbar
+ * above and the room below: measured on a real switch, replacing
+ * the whole section with one line of text moved the card area up
+ * 38px and back within 54ms, which is the jolt everything inherits.
+ * `.skeleton-appear` holds it invisible for 300ms, so a fast
+ * re-read shows quiet background rather than a flash of
+ * placeholders.
+ */
+export function LoadingColumns({ cards }: { cards: number }) {
+  return (
+    <div
+      role="status"
+      aria-label="Loading documents"
+      className="skeleton-appear grid min-w-0 flex-1 grid-cols-[repeat(auto-fill,minmax(10rem,1fr))] content-start gap-2 p-0.5 md:grid-cols-[repeat(auto-fill,minmax(13rem,1fr))]"
+    >
+      {Array.from({ length: Math.max(cards, 1) }, (_, i) => (
+        <div key={i} className="overflow-hidden rounded-md border">
+          <div className="bg-muted/40 aspect-video w-full animate-pulse" />
+          <div className="px-2 py-1.5">
+            <div className="bg-muted h-4 w-2/3 animate-pulse rounded" />
+          </div>
+        </div>
+      ))}
+    </div>
+  )
+}
+
 export function columnViewOf(
   documents: readonly WorkspaceDocumentEntry[] | null,
   query: string,
@@ -396,6 +518,18 @@ export function columnViewOf(
   if (documents === null) return { kind: 'loading' }
   if (query.trim() !== '') return { kind: 'searching', documents }
   return columns === 'one' ? { kind: 'browseOne', documents } : { kind: 'browseTwo', documents }
+}
+
+/** A card's picture: the document's own render, filling the card's picture box. */
+function cardThumbnail(loadRender: ComponentProps<typeof DocumentThumbnail>['loadRender']) {
+  return (entry: WorkspaceDocumentEntry) => (
+    <DocumentThumbnail
+      key={entry.documentId}
+      document={entry}
+      loadRender={loadRender}
+      className="size-full"
+    />
+  )
 }
 
 /**
@@ -419,8 +553,10 @@ export function BrowseTwoColumns({
   setSelected,
   toggleSelected,
   openCardMenu,
+  onRename,
   loadRender,
   onGridColumns,
+  onCreateHere,
 }: {
   documents: readonly WorkspaceDocumentEntry[]
   folder: string
@@ -434,8 +570,10 @@ export function BrowseTwoColumns({
   setSelected: (entry: WorkspaceDocumentEntry) => void
   toggleSelected: (entry: WorkspaceDocumentEntry) => void
   openCardMenu: (entry: WorkspaceDocumentEntry, clientX: number, clientY: number) => void
+  onRename: (entry: WorkspaceDocumentEntry) => void
   loadRender: ComponentProps<typeof DocumentThumbnail>['loadRender']
   onGridColumns: (count: number | undefined) => void
+  onCreateHere: ComponentProps<typeof FolderContentsList>['onCreateHere']
 }) {
   /**
    * A press in the contents list, in the order the four answers rank: a
@@ -475,20 +613,28 @@ export function BrowseTwoColumns({
               ? {}
               : { onActivateDocument: openEntry })}
             onDocumentContextMenu={openCardMenu}
+            onRenameDocument={onRename}
             onColumnCount={onGridColumns}
-            renderThumbnail={(entry) => (
-              <DocumentThumbnail
-                key={entry.documentId}
-                document={entry}
-                loadRender={loadRender}
-                className="size-full"
-              />
-            )}
+            onCreateHere={onCreateHere}
+            renderThumbnail={cardThumbnail(loadRender)}
           />
         </div>
       </div>
     </>
   )
+}
+
+/** What a listener hears when a search settles. */
+function resultsAnnouncement(count: number, query: string): string {
+  const q = query.trim()
+  if (count === 0) return `No results for “${q}”`
+  return `${count} ${count === 1 ? 'result' : 'results'} for “${q}”`
+}
+
+function focusSearchBox(): void {
+  document
+    .querySelector<HTMLInputElement>('[data-testid="workspace-files-panel"] input[type="search"]')
+    ?.focus()
 }
 
 /**
@@ -501,8 +647,7 @@ export function SearchColumn({
   documents,
   query,
   activeTag,
-  hits,
-  searchDegraded,
+  search,
   selectedPath,
   tapOpens,
   onOpenDocument,
@@ -510,12 +655,12 @@ export function SearchColumn({
   setSelected,
   openCardMenu,
   loadRender,
+  combobox,
 }: {
   documents: readonly WorkspaceDocumentEntry[]
   query: string
   activeTag: string | null
-  hits: ReturnType<typeof useDebouncedDocumentSearch>['hits']
-  searchDegraded: boolean
+  search: SearchState
   selectedPath: string | undefined
   tapOpens: boolean
   onOpenDocument: WorkspaceFilesPanelProps['onOpenDocument']
@@ -523,38 +668,43 @@ export function SearchColumn({
   setSelected: (entry: WorkspaceDocumentEntry) => void
   openCardMenu: (entry: WorkspaceDocumentEntry, clientX: number, clientY: number) => void
   loadRender: ComponentProps<typeof DocumentThumbnail>['loadRender']
+  combobox: SearchCombobox
 }) {
+  const { hits, searchDegraded, searching } = search
+  const rows = useSearchResultRows({ activeTag, hits, documents, query })
+  usePublishSearchResults(combobox, rows, onOpenDocument === undefined ? undefined : openEntry)
   return (
-    // Results come from everywhere, so neither the folder tree nor the
-    // folder's own contents describes them. One flat list, in both
-    // column modes — a search that behaved differently per mode would
-    // be two features wearing one box.
     <div className="min-w-0 flex-1 overflow-y-auto md:border-r md:pr-3">
-      <div data-testid="search-results">
+      <div data-testid="search-results" aria-busy={searching !== 'idle'}>
         {/* Always mounted, text swapped: a polite live region added to
             the DOM already carrying its message is announced
-            inconsistently (see polite-live-region.test.ts). */}
+            inconsistently (see polite-live-region.test.ts). The count is
+            withheld while the answer is in flight, so a listener hears the
+            settled number once rather than the name-match one. */}
         <p
           role="status"
+          aria-label="Search results"
           className={searchDegraded ? 'text-muted-foreground mb-1 text-xs' : 'sr-only'}
         >
-          {searchDegraded
-            ? 'Searching names and paths only — this workspace’s content search is unavailable.'
-            : ''}
+          {searching !== 'idle' ? '' : resultsAnnouncement(rows.length, query)}
+          {searchDegraded &&
+            ' Searching names and folders only — this workspace’s content search is unavailable.'}
         </p>
+        {searching === 'slow' && (
+          <p className="text-muted-foreground mb-1 text-xs" aria-hidden="true">
+            Searching…
+          </p>
+        )}
         <SearchResults
           {...(onOpenDocument === undefined ? {} : { onActivate: openEntry })}
-          // A `#tag` query is a FILTER over what is loaded (the
-          // search contract), not a content search — it never leaves the
-          // client. Everything else asks the source.
-          results={searchResultRows({
-            activeTag,
-            hits,
-            documents: documents,
-            query,
-          })}
+          // A `#tag` query is a FILTER over what is loaded (the search
+          // contract) and never leaves the client; everything else asks the source.
+          results={rows}
+          onLeaveUp={focusSearchBox}
+          combobox={combobox}
           query={query}
           searchedContents={activeTag === null && hits !== null}
+          pending={searching !== 'idle'}
           selectedPath={selectedPath}
           onSelect={tapOpens ? openEntry : setSelected}
           onDocumentContextMenu={openCardMenu}
@@ -569,5 +719,36 @@ export function SearchColumn({
         />
       </div>
     </div>
+  )
+}
+
+/**
+ * The rename dialog as the panel runs it, and the polite line that says what
+ * a saved rename did — beside the dialog rather than in it, so it is still
+ * mounted to speak once the dialog has gone.
+ */
+export function PanelRenameDialog({
+  rename,
+  workspace,
+}: {
+  rename: RenameDocument
+  workspace: string | undefined
+}) {
+  return (
+    <>
+      <AnnouncerRegion text={rename.announcement} />
+      <RenameDocumentDialog
+        document={rename.renaming}
+        workspace={workspace}
+        busy={rename.busy}
+        error={rename.error}
+        onCancel={rename.cancel}
+        onCloseAutoFocus={rename.onCloseAutoFocus}
+        onSubmit={(name, newPath) => {
+          if (rename.renaming === null) return
+          void rename.submit(rename.renaming, name, newPath)
+        }}
+      />
+    </>
   )
 }

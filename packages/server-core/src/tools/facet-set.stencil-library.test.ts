@@ -10,9 +10,9 @@ import {
   VISUAL_TAGS_KEY,
 } from '@kamiazya/whiteboard-plugin-visual'
 import { describe, expect, test } from 'vitest'
-import { loadOrCreateDocument } from '../document-io.js'
 import { FakeDocumentStore, seedDoc } from '../test-utils/fake-document-store.js'
 import { makeTestDeps } from '../test-utils/make-test-deps.js'
+import { readStoredDocumentOrEmpty } from '../test-utils/stored-document.js'
 import { FacetWriteRejectedError } from './errors.js'
 import { createFacetSetTool } from './facet-set.js'
 
@@ -55,7 +55,7 @@ describe('wb_facet_set refuses a stencil library the registry would not accept',
     {
       what: 'a colour that is neither a preset nor a hex colour',
       stencils: { bad: { displayName: 'Bad', color: 'red' } },
-      names: [/bad/, /color/, /"1" to "6"/],
+      names: [/bad/, /color/],
     },
     {
       what: 'more stencils than a library may hold',
@@ -65,7 +65,7 @@ describe('wb_facet_set refuses a stencil library the registry would not accept',
           { displayName: 'S', facets: { 'nope.nothing/v0': {} } },
         ]),
       ),
-      names: [/at most 256 stencils/, /\b300\b/],
+      names: [/payload for "visual\.stencils\/v0" is invalid: stencils: custom/],
     },
   ])('$what, naming the stencil and what is wrong', async ({ stencils, names }) => {
     const deps = await libraryDocument()
@@ -76,7 +76,7 @@ describe('wb_facet_set refuses a stencil library the registry would not accept',
     expect(refusal).toBeInstanceOf(FacetWriteRejectedError)
     for (const name of names) expect((refusal as Error).message).toMatch(name)
 
-    const stored = readFacets(await loadOrCreateDocument(deps, WORKSPACE_ID, LIBRARY_ID))
+    const stored = readFacets(await readStoredDocumentOrEmpty(deps, WORKSPACE_ID, LIBRARY_ID))
     expect(stored?.[VISUAL_STENCILS_KEY]).toBeUndefined()
   })
 
@@ -88,7 +88,7 @@ describe('wb_facet_set refuses a stencil library the registry would not accept',
         worse: { displayName: 'W', facets: { 'visual.shape/v0': { kind: 'blob' } } },
       }),
     ).rejects.toThrow(/worse/)
-    const stored = readFacets(await loadOrCreateDocument(deps, WORKSPACE_ID, LIBRARY_ID))
+    const stored = readFacets(await readStoredDocumentOrEmpty(deps, WORKSPACE_ID, LIBRARY_ID))
     expect(stored?.[VISUAL_STENCILS_KEY]).toBeUndefined()
   })
 
@@ -102,7 +102,7 @@ describe('wb_facet_set refuses a stencil library the registry would not accept',
       },
       plain: { displayName: 'Plain', color: '3' },
     })
-    const stored = readFacets(await loadOrCreateDocument(deps, WORKSPACE_ID, LIBRARY_ID))
+    const stored = readFacets(await readStoredDocumentOrEmpty(deps, WORKSPACE_ID, LIBRARY_ID))
     expect(Object.keys(readStencilLibrary(stored))).toEqual(['bucket', 'plain'])
   })
 

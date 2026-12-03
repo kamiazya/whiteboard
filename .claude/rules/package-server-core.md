@@ -57,7 +57,7 @@ paths:
   (`packages/server-core/src/tools/tool-inputs.fuzz.property.test.ts`): `arbitraryForSchema` over
   `tool.inputSchema` for each entry of `createServer(deps).tools`, run
   against a seeded in-memory workspace (a spatial document with two text
-  nodes, a group, an edge and a comment; a markdown document with
+  nodes, a group, an edge and a thread in the annotation layer; a markdown document with
   frontmatter and a body; one saved version). Each call must ANSWER or
   REFUSE — a domain error naming what was wrong — never crash (a
   `TypeError` / `RangeError` / `ReferenceError`, a non-Error thrown, or a
@@ -74,7 +74,8 @@ paths:
   `wb_canvas_edit` answered with 7 of its 13 op kinds (16 since the LINE ops
   — `line.add`, `line.patch`, `line.remove`, which is what lets anything but
   the editor author ink, ADR-0038 decision 2), and `node.patch`,
-  `node.splice`, `edge.remove`, `comment.resolve` and `region.set` never
+  `node.splice`, `edge.remove`, `comment.resolve` (since left the tool; ADR-0026
+  decision 6) and `region.set` never
   reached the answering path. `OP_REACH` is the ledger over those arms in
   the repo's sense (`coverage-ledger.md`): read off the schema in both
   directions, `answers` checked against the run at a tenth of the arm's draws
@@ -141,13 +142,26 @@ paths:
   refined schema loses the `.shape` MCP registration reads.
 - Registered-facet validation, unknown-key refusal and locks are ONE
   judgement for every agent writer: `packages/server-core/src/tools/facet-write.ts` (canvas ops, OKF
-  frontmatter and `wb_facet_set` all call `partitionFacetWrites`) and
+  frontmatter and `wb_facet_set` all write through `facetWriterFor`, which asks the
+  Rust core a realm installs with `installFacetWriteCore` and throws
+  `FacetWriteCoreNotInstalled` where none is; a call the core declines is a
+  `FacetWriteRejectedError`, never a second implementation) and
   `element-lock.ts` beside it. A lock also covers deletion by side effect:
   `node.remove` and `region.set` refuse a locked edge their sweep would take
   (`lockedEdgeLossDetail`). A new refusal class needs a `REFUSALS` row in
   `create-server.ts`, or its route answers 500 — `tools/arch-lint`'s
   `v1-refusals-cover-errors.test.ts` fails on an error class in ports, model
   or server-core with neither a row nor a reasoned `EXEMPT` entry.
+- **The facet write is the Rust core's alone** (ADR-0054 step 6, S8, stage 4):
+  `facetWriterFor(deps, workspaceId, buckets)` in `packages/server-core/src/tools/facet-write.ts` is what
+  every writer calls (`wb_facet_set`, `wb_canvas_edit`, frontmatter). It asks the
+  core the realm installed (`installFacetWriteCore` in
+  `packages/server-core/src/facet-write-core.ts`; the daemon at boot, a Node test
+  realm in `test-utils/core-setup.node.setup.ts`), and a realm with none fails by
+  name. The core serves only the bundled plugins, so a test that composes
+  another plugin set may read through it (`wb_facet_list`, stencil resolution) but
+  cannot write that plugin's facets. A call the core declines is a
+  `FacetWriteRejectedError`.
 - A theme id in a clean render is asserted by the glow's filter id
   (`wb-glow`), never by the word `filter`: a drop shadow is a filter too,
   and the e2e smoke failed on exactly that substring once.
@@ -227,8 +241,19 @@ run, a body, node text, a location, a label, a thread message, an element's tags
 by a `TextBreachRefusalError` built only by `textBreachRefusal(breach, at?)`,
 which promote also uses to name the document; into an empty document no run is
 judged, since nothing is replayed there.
-`importWithinSyncLimits` adds the workspace record's placement checks
-(`placementRefusal`): a node left unreadable — any write to a tree node's own
+A retired STORED SHAPE a CRDT update newly writes is judged in the same place, last in
+`judgeImported`'s chain: op-scoped (Map and List inserts only; a delete is the repair),
+peek-only, refusing a `(container, key)` pair retired after the update and not before —
+answered 400 `retired_stored_shape` / `retired_comment_plane` by `RetiredShapeWrittenError` /
+`RetiredCommentPlaneWrittenError`, beside content-root and reserved-map-key. 400 and not 409,
+because daemon-client's `isPermanentWriteRefusal` retries a 409 and the SharedWorker would
+resend the retired bytes forever. Restore and promote inherit it through
+`judgeStateWithinTextLimits`. The browser's short-update fast path skips the judge only for an
+update naming none of `x-whiteboard`, `comments`, `elements`, `okf-body` (not `type`: a short
+pre-ADR-0038 kind write is let through by decision); the daemon's judge has no fast path and is
+the authority for every browser push.
+`importWithinSyncLimits` (`operations/sync-update-limit.ts`) adds the workspace record's placement checks
+(loro-adapter's `judgeWorkspaceSyncImport`, answered by `workspaceSyncRefusal`): a node left unreadable — any write to a tree node's own
 map is node meta, timestamps and folder keys included
 (`UnreadableDocumentMetaError`), a document moved off the path grammar or past
 `DOCUMENT_PATH_MAX_LENGTH` (`OffGrammarPathError`), a name grown past
@@ -245,11 +270,10 @@ takes a fresh `updatedAt` (`stampEditedDocuments`) — except under
 `origin: 'transfer'` (promotion), which keeps the arriving clocks. The edited
 documents are answered as `edited`, which the daemon's route checkpoints.
 A document the update REMOVES is evacuated first (`evacuateRemoved`, over
-loro-adapter's `documentsRemovedSince`): its blob and a trash entry are written
+the record session's `removedSince`, which is loro-adapter's
+`documentsRemovedSince` on a `LoroDoc` and the engine's `removed-since`
+export on a lease): its blob and a trash entry are written
 before the save, so a sync delete stays restorable like a route delete.
-`applyDocumentUpdate`
-does not seed itself; the per-document save goes through loro-adapter's
-`writeDocumentContentAndName`, which does.
 
 ## Common mistakes (append as review finds them)
 

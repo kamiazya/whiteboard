@@ -87,11 +87,11 @@ function makeScopeStrategy(grantedScopes, person) {
   return {
     async authorize(input) {
       if (!input.authorizationHeader) {
-        return { ok: false, status: 401, code: 'auth.required', wwwAuthenticate: 'Bearer' }
+        return { ok: false, status: 401, code: 'auth_required', wwwAuthenticate: 'Bearer' }
       }
       for (const scope of input.requiredScopes) {
         if (!granted.has(scope)) {
-          return { ok: false, status: 403, code: 'auth.forbidden' }
+          return { ok: false, status: 403, code: 'auth_forbidden' }
         }
       }
       return {
@@ -163,12 +163,12 @@ function administeredBySmokeCaller(base) {
 // The scope gate is what scenarios 5a/5b judge. Past it, server mode still
 // gates MEMBERSHIP: `smoke-sub` is nobody's member, so a workspace route may
 // answer 403 `not_a_member` — that is the gate after the one under test, so
-// only an auth refusal (401, or 403 `auth.forbidden`) fails these.
+// only an auth refusal (401, or 403 `auth_forbidden`) fails these.
 async function scopeGateRefused(res) {
   if (res.status === 401) return true
   if (res.status !== 403) return false
   const body = await res.clone().text()
-  return body.includes('auth.forbidden')
+  return body.includes('auth_forbidden')
 }
 
 async function req(app, method, path, opts = {}) {
@@ -359,26 +359,40 @@ try {
   }
   console.log('[server-mode-smoke] scenario 5a (workspaces auth): PASS')
 
-  // --- Scenario 5b: POST /api/w/:wid/document/:path/export — canvas:write ---
+  // --- Scenario 5b: POST /api/workspaces/:wid/documents/:documentId/export — canvas:write ---
   {
     const appEmpty = makeApp([])
-    const res401 = await req(appEmpty, 'POST', '/api/w/w1/document/s1/export')
+    const res401 = await req(
+      appEmpty,
+      'POST',
+      '/api/workspaces/w1/documents/01ARZ3NDEKTSV4RRFFQ69G5FAV/export',
+    )
     if (res401.status !== 401) fail('5b: expected 401 without auth', { status: res401.status })
     assertNoAppLeak('5b 401', await res401.text())
 
     const appRead = makeApp(['canvas:read'])
-    const res403 = await req(appRead, 'POST', '/api/w/w1/document/s1/export', {
-      bearer: SMOKE_TOKEN,
-    })
+    const res403 = await req(
+      appRead,
+      'POST',
+      '/api/workspaces/w1/documents/01ARZ3NDEKTSV4RRFFQ69G5FAV/export',
+      {
+        bearer: SMOKE_TOKEN,
+      },
+    )
     if (res403.status !== 403) {
       fail('5b: canvas:read must be 403 on canvas:write export route', { status: res403.status })
     }
     assertNoAppLeak('5b 403', await res403.text())
 
     const appWrite = makeApp(['canvas:write'])
-    const resPass = await req(appWrite, 'POST', '/api/w/w1/document/s1/export', {
-      bearer: SMOKE_TOKEN,
-    })
+    const resPass = await req(
+      appWrite,
+      'POST',
+      '/api/workspaces/w1/documents/01ARZ3NDEKTSV4RRFFQ69G5FAV/export',
+      {
+        bearer: SMOKE_TOKEN,
+      },
+    )
     if (await scopeGateRefused(resPass)) {
       fail('5b: canvas:write must pass auth gate on export', { status: resPass.status })
     }

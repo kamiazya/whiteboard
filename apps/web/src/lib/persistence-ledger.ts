@@ -49,8 +49,13 @@ export class PersistenceLedger {
     this.report({ kind: 'pending', lastSavedAt: this.lastSavedAt })
   }
 
-  /** A push began; call one of the returned functions when it settles. */
+  /**
+   * A push began; call one of the returned functions when it settles. A push
+   * no edit announced (an undo, a redo, a re-send) is a write in flight all
+   * the same, so a document that read saved reads pending until it lands.
+   */
   pushStarted(): { resolved(): void; rejected(): void; dropped(): void } {
+    this.edited()
     this.inFlightPushes++
     this.written = true
     const epochAtPush = this.failureEpoch
@@ -59,6 +64,7 @@ export class PersistenceLedger {
         this.inFlightPushes--
         if (this.failureEpoch === epochAtPush) this.writeFailed = false
         this.settle()
+        this.reportLanding()
       },
       rejected: () => {
         this.inFlightPushes--
@@ -128,6 +134,17 @@ export class PersistenceLedger {
     this.unsaved = false
     this.lastSavedAt = new Date().toISOString()
     this.report({ kind: 'saved', lastSavedAt: this.lastSavedAt })
+  }
+
+  /**
+   * A write landed and the document is still unsaved behind it — edits kept
+   * coming, so it could not settle. Said again so the store's progress is on
+   * the record; without it a long unbroken burst of typing reads as one write
+   * that never lands.
+   */
+  private reportLanding(): void {
+    if (!this.unsaved || this.writeFailed || this.awaitingKeeperState || this.documentGone) return
+    this.report({ kind: 'pending', lastSavedAt: this.lastSavedAt, landedAt: Date.now() })
   }
 
   private failed(): void {

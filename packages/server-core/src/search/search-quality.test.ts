@@ -1,6 +1,6 @@
 // The search quality scoreboard: what stage-0 lexical retrieval actually
 // answers on a judged corpus, pinned EXACTLY so an improvement is as loud
-// as a regression (same discipline as edge-routing-quality.test.ts).
+// as a regression (same discipline as edge-routing-quality.rust.test.ts).
 //
 // Its reason to exist is a decision, not a guard. The research report that
 // scheduled search deferred stage 2 (embeddings, ~120MB first download)
@@ -21,7 +21,7 @@
 //     paying and stage 0 is the whole feature.
 
 import { InMemoryDocumentStore } from '@kamiazya/whiteboard-ports/test-utils'
-import { tokenize, tokenizeForIndex } from '@kamiazya/whiteboard-search/full-text'
+import { tokenize, tokenizeForIndex } from '@kamiazya/whiteboard-search/tokens'
 import { beforeAll, describe, expect, it } from 'vitest'
 import type { ServerDeps } from '../server-deps.js'
 import { makeTestDeps } from '../test-utils/make-test-deps.js'
@@ -32,7 +32,7 @@ import { createDocumentSetOperation } from '../tools/document-set.js'
 import { ndcgAt, recallAt } from './eval.js'
 import { CORPUS_DOCUMENTS, JUDGED_QUERIES, type QueryCategory } from './search-corpus.js'
 
-const WS = 'quality'
+const WS = '01TC3JM1604359T9BY1YV2427G'
 /**
  * The reporting cutoff, 10 to match what retrieval benchmarks report — BEIR
  * and the Japanese ones (JMTEB, JQaRA) all publish nDCG@10, so a number

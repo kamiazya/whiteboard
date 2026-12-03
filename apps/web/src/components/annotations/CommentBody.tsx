@@ -13,7 +13,9 @@
  * for the reason `package-codec.md` records for the preview pane: a second
  * renderer is how a surface comes to disagree with the export. The
  * producer is `layoutCommentBody`, which fixes the metrics a comment is
- * laid out with, so this and the bubble cannot pick different ones.
+ * laid out with, so this and the bubble cannot pick different ones; it is
+ * reached through `layoutCommentDocumentKeyedPicture`, which the Rust core
+ * answers with the body laid out and drawn as its keyed projection in one call.
  *
  * What that costs, said plainly because it is a real cost and not an
  * oversight: the body is `<text>` elements rather than a paragraph, so it
@@ -22,15 +24,19 @@
  * one here would leave the app with two conventions for the same question.
  */
 import {
-  layoutCommentBody,
+  layoutCommentDocumentKeyedPicture,
   type MeasureText,
-  renderSceneToKeyedSvg,
-  SPATIAL_THEME_FONT_FAMILY,
+  type ReferenceSeams,
 } from '@kamiazya/whiteboard-canvas-render'
 import { createBrowserMeasureText } from '@kamiazya/whiteboard-canvas-viewer'
 import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useKeyedSvg } from '../../hooks/use-keyed-svg.js'
+import { useLayoutCoreGeneration } from '../../hooks/use-layout-core-generation.js'
+import { requireLayoutCore } from '../../lib/spatial/require-layout-core.js'
+import { undrawnRefusal } from '../../lib/undrawn-refusal.js'
 import { cn } from '../../lib/utils.js'
+import { RefusalWords } from '../ui/refusal-words.js'
+import { useCommentReferences } from './comment-references.js'
 
 /**
  * Until the container has been measured. A comment is read in a rail whose
@@ -46,6 +52,32 @@ const UNMEASURED_WIDTH_PX = 200
  * the drawing overflows its column and the last glyphs are clipped.
  */
 const BODY_PADDING_PX = 1
+
+/** The body laid out at `width` and drawn by the core as its keyed projection, in one call. */
+function drawBody(
+  body: string,
+  measure: MeasureText,
+  width: number,
+  compact: boolean,
+  references: ReferenceSeams | undefined,
+) {
+  return layoutCommentDocumentKeyedPicture(
+    body,
+    {
+      measure,
+      core: requireLayoutCore(),
+      maxWidth: width - 2 * BODY_PADDING_PX,
+      // What `compact` has always claimed and, until this, did not do: it
+      // set a `text-xs` class the SVG never reads, so a rail whose chrome
+      // runs at 11-12px drew its prose at the bubble's 16px — the largest
+      // text on the surface, and a third bigger than the row summarising
+      // the same sentence above it.
+      density: compact ? 'compact' : 'comfortable',
+      ...(references === undefined ? {} : { references }),
+    },
+    { padding: BODY_PADDING_PX },
+  )
+}
 
 export interface CommentBodyProps {
   readonly body: string
@@ -75,20 +107,17 @@ export function CommentBody({ body, compact, className, measure }: CommentBodyPr
     return () => observer.disconnect()
   }, [])
 
-  const keyed = useMemo(() => {
-    const scene = layoutCommentBody(body, {
-      measure: resolvedMeasure,
-      fontFamily: SPATIAL_THEME_FONT_FAMILY,
-      maxWidth: (width ?? UNMEASURED_WIDTH_PX) - 2 * BODY_PADDING_PX,
-      // What `compact` has always claimed and, until this, did not do: it
-      // set a `text-xs` class the SVG never reads, so a rail whose chrome
-      // runs at 11-12px drew its prose at the bubble's 16px — the largest
-      // text on the surface, and a third bigger than the row summarising
-      // the same sentence above it.
-      density: compact === true ? 'compact' : 'comfortable',
-    })
-    return renderSceneToKeyedSvg(scene, { padding: BODY_PADDING_PX })
-  }, [body, compact, resolvedMeasure, width])
+  // Draws again when the page's core loads on a retry after a failed boot load.
+  const coreGeneration = useLayoutCoreGeneration()
+  // The same bundle a node's body resolves through, so `[[notes]]` draws the
+  // document's title here as it does on the canvas.
+  const references = useCommentReferences()
+  const { scene, keyed } = useMemo(
+    () =>
+      drawBody(body, resolvedMeasure, width ?? UNMEASURED_WIDTH_PX, compact === true, references),
+    [body, compact, resolvedMeasure, width, references, coreGeneration],
+  )
+  const undrawn = undrawnRefusal(scene)
 
   const mount = useKeyedSvg(keyed)
   // One stable callback: an inline arrow here changes identity every render,
@@ -103,20 +132,23 @@ export function CommentBody({ body, compact, className, measure }: CommentBodyPr
     [mount],
   )
   return (
-    <div
-      ref={attach}
-      data-comment-body=""
-      className={cn(className)}
-      // `currentColor`, not a palette value: canvas-render assigns markdown
-      // body runs no fill of their own precisely so they inherit one, and
-      // each `<text>` would otherwise take the SVG default — black — on
-      // every theme. Taking the colour the host's own CSS already resolves
-      // means this follows the theme with no theme prop threaded down to it
-      // and no second copy of the palette. (The preview pane needs the
-      // literal value instead, because it also feeds a `--preview-fill`
-      // custom property that Chromium's :visited handling will not read
-      // through `inherit`.)
-      style={{ fill: 'currentColor' } as CSSProperties}
-    />
+    <>
+      <div
+        ref={attach}
+        data-comment-body=""
+        className={cn(className)}
+        // `currentColor`, not a palette value: canvas-render assigns markdown
+        // body runs no fill of their own precisely so they inherit one, and
+        // each `<text>` would otherwise take the SVG default — black — on
+        // every theme. Taking the colour the host's own CSS already resolves
+        // means this follows the theme with no theme prop threaded down to it
+        // and no second copy of the palette. (The preview pane needs the
+        // literal value instead, because it also feeds a `--preview-fill`
+        // custom property that Chromium's :visited handling will not read
+        // through `inherit`.)
+        style={{ fill: 'currentColor' } as CSSProperties}
+      />
+      {undrawn === undefined ? null : <RefusalWords refusal={undrawn} />}
+    </>
   )
 }

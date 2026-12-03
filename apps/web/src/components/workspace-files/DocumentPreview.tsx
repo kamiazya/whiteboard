@@ -12,21 +12,27 @@
  */
 
 import { SceneSvg } from '@kamiazya/whiteboard-canvas-viewer'
+import type { DuplicateDocumentRequest } from '@kamiazya/whiteboard-daemon-client/api-contracts/index'
 import { CopyPlus, ExternalLink, FileText, LayoutGrid, Trash2 } from 'lucide-react'
 import { type MouseEvent, useEffect, useState } from 'react'
 import { useThemeFontsGeneration } from '../../hooks/useThemeFonts.js'
 import type { WorkspaceDocumentEntry } from '../../lib/document-entry.js'
 import { documentLabel } from '../../lib/document-label.js'
+import {
+  DUPLICATE_WITHOUT_COMMENTS,
+  WITHOUT_ANNOTATIONS,
+} from '../../lib/duplicate-without-comments.js'
 import { formatRelative } from '../../lib/format-relative.js'
 import { sceneLinkTarget } from '../../lib/scene-link.js'
 import { cn } from '../../lib/utils.js'
 import { fitSvgToBox } from './fit-svg.js'
-import type { DocumentRender } from './load-row-render.js'
+import { EMPTY_DOCUMENT, type RowRender } from './load-row-render.js'
+import { isTagLibrary, TAG_LIBRARY_KEEPS } from './tag-library-document.js'
 
 export interface DocumentPreviewProps {
   /** `null` is the honest empty state: nothing is selected. */
   readonly document: WorkspaceDocumentEntry | null
-  readonly loadRender: (document: WorkspaceDocumentEntry) => Promise<DocumentRender | null>
+  readonly loadRender: (document: WorkspaceDocumentEntry) => Promise<RowRender | null>
   readonly onOpen?: (document: WorkspaceDocumentEntry) => void
   /**
    * Resolves a document id drawn as a link target to its listed entry, so a
@@ -35,8 +41,14 @@ export interface DocumentPreviewProps {
   readonly findDocument?: (documentId: string) => WorkspaceDocumentEntry | undefined
   /** Opens the shared Rename dialog (name + path together). */
   readonly onRename?: (document: WorkspaceDocumentEntry) => void
-  /** Copy it. Absent means the pane offers no copy. */
-  readonly onDuplicate?: (document: WorkspaceDocumentEntry) => void
+  /**
+   * Copy it — whole, or without its comments when `request` says so, the
+   * same two verbs the card menu offers. Absent means the pane offers no copy.
+   */
+  readonly onDuplicate?: (
+    document: WorkspaceDocumentEntry,
+    request?: DuplicateDocumentRequest,
+  ) => void
   /**
    * ASK to delete it. The pane never performs the deletion: it is
    * destructive and takes the whole subtree, so the confirmation belongs to
@@ -50,7 +62,64 @@ type State =
   | { kind: 'idle' }
   | { kind: 'loading'; path: string }
   | { kind: 'drawn'; path: string; svg: string }
+  /** Nothing in it: a blank note, a board with no node. */
   | { kind: 'blank'; path: string }
+  /** It would not draw, which says nothing about what it holds. */
+  | { kind: 'undrawn'; path: string }
+
+/** What the picture's place says while nothing is drawn: a note is written, a canvas is drawn. */
+function undrawnText(document: WorkspaceDocumentEntry, state: State['kind']): string {
+  if (state === 'loading') return 'Drawing…'
+  // Could not be drawn: nothing is known about what it holds.
+  if (state === 'undrawn') return 'No preview.'
+  if (isTagLibrary(document)) return TAG_LIBRARY_KEEPS
+  return (document.kind ?? 'markdown') === 'markdown'
+    ? 'Nothing written yet.'
+    : 'Nothing to draw yet.'
+}
+
+/** A text button beside a name or an address; both open the one rename dialog. */
+function RenameLink({ label, onClick }: { readonly label: string; readonly onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="text-muted-foreground hover:text-foreground shrink-0 text-xs underline"
+    >
+      {label}
+    </button>
+  )
+}
+
+/** Both Duplicate verbs, worded as the card menu words them. */
+function DuplicateButtons({
+  document,
+  onDuplicate,
+}: {
+  document: WorkspaceDocumentEntry
+  onDuplicate: NonNullable<DocumentPreviewProps['onDuplicate']>
+}) {
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => onDuplicate(document)}
+        className="flex items-center gap-1 rounded border px-2.5 py-1 text-xs"
+      >
+        <CopyPlus aria-hidden="true" className="size-3" />
+        Duplicate
+      </button>
+      <button
+        type="button"
+        onClick={() => onDuplicate(document, WITHOUT_ANNOTATIONS)}
+        className="flex items-center gap-1 rounded border px-2.5 py-1 text-xs"
+      >
+        <CopyPlus aria-hidden="true" className="size-3" />
+        {DUPLICATE_WITHOUT_COMMENTS}
+      </button>
+    </>
+  )
+}
 
 export function DocumentPreview({
   document,
@@ -85,16 +154,14 @@ export function DocumentPreview({
     loadRender(document)
       .then((render) => {
         if (!live) return
-        setState(
-          render === null
-            ? { kind: 'blank', path: document.path }
-            : { kind: 'drawn', path: document.path, svg: render.svg },
-        )
+        if (render === null) setState({ kind: 'undrawn', path: document.path })
+        else if (render === EMPTY_DOCUMENT) setState({ kind: 'blank', path: document.path })
+        else setState({ kind: 'drawn', path: document.path, svg: render.svg })
       })
       // A document that will not draw is still a document: the pane keeps
       // its name, path and age rather than becoming an error.
       .catch(() => {
-        if (live) setState({ kind: 'blank', path: document.path })
+        if (live) setState({ kind: 'undrawn', path: document.path })
       })
     return () => {
       live = false
@@ -120,18 +187,21 @@ export function DocumentPreview({
             className="size-full [&>svg]:size-full [&>svg]:[text-rendering:geometricPrecision]"
           />
         ) : (
-          <p className="text-muted-foreground text-sm">
-            {state.kind === 'loading' ? 'Drawing…' : 'Nothing to draw yet.'}
-          </p>
+          <p className="text-muted-foreground text-sm">{undrawnText(document, state.kind)}</p>
         )}
       </div>
 
       <div className="flex min-w-0 flex-col gap-1">
-        <h2 className="truncate text-sm font-medium">{documentLabel(document, 'leaf')}</h2>
+        <div className="flex min-w-0 items-center gap-2">
+          <h2 className="truncate text-sm font-medium">{documentLabel(document, 'leaf')}</h2>
+          {onRename !== undefined && (
+            <RenameLink label="Rename…" onClick={() => onRename(document)} />
+          )}
+        </div>
         {/* The path is the address, not the name — so it goes here, quietly,
-            where someone who needs it can read it. BOTH are edited in the
-            Rename dialog, which is the one place that explains how they
-            differ. */}
+            where someone who needs it can read it. Each control names what
+            it edits; both open the one dialog that explains how name and
+            address differ. */}
         {document.shadowed && (
           <p
             data-testid="preview-shadowed-notice"
@@ -144,13 +214,7 @@ export function DocumentPreview({
         <div className="flex min-w-0 items-center gap-2">
           <p className="text-muted-foreground truncate font-mono text-xs">{document.path}</p>
           {onRename !== undefined && (
-            <button
-              type="button"
-              onClick={() => onRename(document)}
-              className="text-muted-foreground hover:text-foreground shrink-0 text-xs underline"
-            >
-              Rename…
-            </button>
+            <RenameLink label="Change address…" onClick={() => onRename(document)} />
           )}
         </div>
         <dl className="text-muted-foreground grid grid-cols-[auto_1fr] gap-x-3 text-xs">
@@ -192,14 +256,7 @@ export function DocumentPreview({
             </button>
           )}
           {onDuplicate !== undefined && (
-            <button
-              type="button"
-              onClick={() => onDuplicate(document)}
-              className="flex items-center gap-1 rounded border px-2.5 py-1 text-xs"
-            >
-              <CopyPlus aria-hidden="true" className="size-3" />
-              Duplicate
-            </button>
+            <DuplicateButtons document={document} onDuplicate={onDuplicate} />
           )}
           {onDelete !== undefined && (
             <button

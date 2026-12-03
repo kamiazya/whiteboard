@@ -12,7 +12,7 @@ import { resolveWorkspaceDocument, writeSpatialCanvas } from '@kamiazya/whiteboa
 import { textNode } from '@kamiazya/whiteboard-model/test-utils'
 import { DocumentStoreWorkspaceDocs } from '@kamiazya/whiteboard-workspace-index'
 import { LoroDoc } from 'loro-crdt'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 let tempDir: string
 vi.mock('../config.js', () => ({
@@ -25,7 +25,6 @@ vi.mock('../config.js', () => ({
 }))
 
 const { saveDocument, _clearWorkspaceDocCacheForTests } = await import('./document-store.js')
-const { clearDocCacheForTests } = await import('./doc-cache.js')
 const { createIsolatedDb } = await import('./db/test-helpers.js')
 const { getDb } = await import('./db/index.js')
 const { LibsqlDocumentStore } = await import('./libsql/libsql-document-store.js')
@@ -35,7 +34,6 @@ let handle: Awaited<ReturnType<typeof createIsolatedDb>>
 beforeEach(async () => {
   tempDir = await mkdtemp(join(tmpdir(), 'doc-store-failed-write-'))
   handle = await createIsolatedDb({ dataDir: tempDir })
-  clearDocCacheForTests()
   _clearWorkspaceDocCacheForTests()
 })
 afterEach(async () => {
@@ -52,29 +50,33 @@ function canvasDoc(text: string): LoroDoc {
   return doc
 }
 
-/** A source the content write cannot read, so it throws after the node was placed. */
+/** A source whose snapshot is not a document, so the content write throws after the node was placed. */
 function unreadableSource(): LoroDoc {
   const doc = new LoroDoc()
-  Object.defineProperty(doc, 'toJSON', {
-    value: () => {
-      throw new Error('this source cannot be read')
-    },
-  })
+  Object.defineProperty(doc, 'export', { value: () => new Uint8Array([1, 2, 3, 4]) })
   return doc
 }
 
-it('a save that throws after placing its node leaves nothing for the next save to persist', async () => {
-  await saveDocument('ws', 'kept', canvasDoc('first'), { kind: 'spatial' })
+describe('a failed save', () => {
+  it('a save that throws after placing its node leaves nothing for the next save to persist', async () => {
+    await saveDocument('0104Y7DY19FTA30KQYKDRRMNBN', 'kept', canvasDoc('first'), {
+      kind: 'spatial',
+    })
 
-  await expect(
-    saveDocument('ws', 'phantom', unreadableSource(), { kind: 'spatial' }),
-  ).rejects.toThrow('this source cannot be read')
-  await saveDocument('ws', 'kept', canvasDoc('second'), { overwrite: true })
+    await expect(
+      saveDocument('0104Y7DY19FTA30KQYKDRRMNBN', 'phantom', unreadableSource(), {
+        kind: 'spatial',
+      }),
+    ).rejects.toThrow()
+    await saveDocument('0104Y7DY19FTA30KQYKDRRMNBN', 'kept', canvasDoc('second'), {
+      overwrite: true,
+    })
 
-  const stored = await new DocumentStoreWorkspaceDocs(
-    new LibsqlDocumentStore(await getDb(tempDir)),
-  ).open('ws')
-  if (stored === null) throw new Error('the workspace record was never stored')
-  expect(resolveWorkspaceDocument(stored, 'kept')).not.toBeNull()
-  expect(resolveWorkspaceDocument(stored, 'phantom')).toBeNull()
+    const stored = await new DocumentStoreWorkspaceDocs(
+      new LibsqlDocumentStore(await getDb(tempDir)),
+    ).open('0104Y7DY19FTA30KQYKDRRMNBN')
+    if (stored === null) throw new Error('the workspace record was never stored')
+    expect(resolveWorkspaceDocument(stored, 'kept')).not.toBeNull()
+    expect(resolveWorkspaceDocument(stored, 'phantom')).toBeNull()
+  })
 })

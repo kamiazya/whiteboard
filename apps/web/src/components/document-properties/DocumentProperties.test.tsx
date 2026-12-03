@@ -12,8 +12,10 @@
  * prop and leaves through its own callback.
  */
 import { DOCUMENT_NAME_MAX_LENGTH, type StoredCoreFacets } from '@kamiazya/whiteboard-model'
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { mayAutofocus, noteFocusPlaced } from '../../lib/focus-claim.js'
+import { routeAnnouncementSnapshot } from '../../lib/route-announcer.js'
 import { DocumentFacetsEditor, DocumentProperties } from './DocumentProperties.js'
 
 // An `<input list=...>` maps to role combobox, not textbox — the datalist
@@ -26,7 +28,28 @@ function textboxValue(name: RegExp): string {
   return (screen.getByRole('textbox', { name }) as HTMLInputElement).value
 }
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  noteFocusPlaced(Number.NEGATIVE_INFINITY)
+})
+
+// Chromium cannot emulate the coarse pointer for CSS, so the class is the
+// contract (as for the toolbar and the New menu).
+it('gives the title box a 44px touch target on a coarse pointer', () => {
+  render(<DocumentProperties {...titleProps({ title: 'Draft' })} />)
+  expect(screen.getByRole('textbox', { name: /title/i }).className).toMatch(
+    /pointer-coarse:min-h-11/,
+  )
+})
+
+it('records that the reader typed in the title, so the editor will not claim focus', () => {
+  render(<DocumentProperties {...titleProps()} />)
+  expect(mayAutofocus()).toBe(true)
+  fireEvent.change(screen.getByRole('textbox', { name: /title|name/i }), {
+    target: { value: 'a' },
+  })
+  expect(mayAutofocus()).toBe(false)
+})
 
 function meta(overrides: Partial<StoredCoreFacets> = {}): StoredCoreFacets {
   return { type: 'markdown', ...overrides }
@@ -34,15 +57,31 @@ function meta(overrides: Partial<StoredCoreFacets> = {}): StoredCoreFacets {
 
 /** The two title props every render needs, defaulted to an unnamed document. */
 function titleProps(
-  overrides: { title?: string; onTitleChange?: (next: string) => Promise<string | null> } = {},
+  overrides: {
+    title?: string
+    unnamedTitle?: string
+    onTitleChange?: (next: string) => Promise<string | null>
+  } = {},
 ) {
-  return { title: '', onTitleChange: vi.fn(async () => null), ...overrides }
+  return {
+    title: '',
+    unnamedTitle: 'Untitled',
+    onTitleChange: vi.fn(async () => null),
+    ...overrides,
+  }
 }
 
 describe('DocumentProperties', () => {
   it('shows the workspace name as the title, without needing the panel opened', () => {
     render(<DocumentProperties {...titleProps({ title: 'Release plan' })} />)
     expect(textboxValue(/title/i)).toBe('Release plan')
+  })
+
+  it('shows an unnamed document the name the list shows for it', () => {
+    render(<DocumentProperties {...titleProps({ unnamedTitle: 'Untitled 2' })} />)
+    expect(screen.getByRole('textbox', { name: /title/i }).getAttribute('placeholder')).toBe(
+      'Untitled 2',
+    )
   })
 
   it("labels the software keyboard's Enter as Done on the title field", () => {
@@ -212,6 +251,7 @@ describe('DocumentProperties title typing (controlled-input round trip)', () => 
     const view = () => (
       <DocumentProperties
         title={current === 'untitled' ? '' : current}
+        unnamedTitle="Untitled"
         onTitleChange={onTitleChange}
       />
     )
@@ -289,6 +329,49 @@ describe('DocumentProperties title typing (controlled-input round trip)', () => 
     expect(document.activeElement).not.toBe(box)
     // Finishing must not revert: the typed name stands (Escape is the revert).
     expect(onChange).toHaveBeenLastCalledWith('Release plan')
+  })
+
+  // A blur on Enter dropped focus to <body> and said nothing: a screen-reader
+  // user heard no receipt and lost their place. Focus goes to the page
+  // heading and the rename is announced.
+  it('hands focus to the finish target on Enter and announces the rename', async () => {
+    const target = document.createElement('h1')
+    target.tabIndex = -1
+    document.body.append(target)
+    const onSettled = vi.fn()
+    render(
+      <DocumentProperties
+        {...titleProps({ title: 'Draft' })}
+        onTitleSettled={onSettled}
+        finishFocusRef={{ current: target }}
+      />,
+    )
+    const box = screen.getByRole('textbox', { name: /title/i }) as HTMLInputElement
+    box.focus()
+    fireEvent.change(box, { target: { value: 'Release plan' } })
+    fireEvent.keyDown(box, { key: 'Enter' })
+
+    expect(document.activeElement).toBe(target)
+    await waitFor(() => expect(routeAnnouncementSnapshot()).toBe('Renamed to Release plan'))
+    expect(onSettled).toHaveBeenCalledTimes(1)
+    target.remove()
+  })
+
+  // The keeper refuses a sibling's name after the box already showed it; the
+  // alert says so, and a status announcing success beside it told a
+  // screen-reader user both things at once.
+  it('announces no rename when the keeper refuses the name', async () => {
+    const onChange = vi.fn(async (next: string) =>
+      next === 'Sibling name' ? 'Another document here is already called "Sibling name".' : null,
+    )
+    render(<DocumentProperties {...titleProps({ title: 'Draft', onTitleChange: onChange })} />)
+    const box = screen.getByRole('textbox', { name: /title/i }) as HTMLInputElement
+    box.focus()
+    fireEvent.change(box, { target: { value: 'Sibling name' } })
+    fireEvent.keyDown(box, { key: 'Enter' })
+
+    await screen.findByText(/already called/)
+    expect(routeAnnouncementSnapshot()).not.toBe('Renamed to Sibling name')
   })
 
   // The Enter that CONFIRMS a Japanese/Chinese/Korean conversion is not "I am

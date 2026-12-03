@@ -8,8 +8,9 @@
  *   phone overlap).
  * - Creation tools live in a "+" menu, not as one flat button per type
  *   (the tldraw/FigJam shape, user decision 2026-08-08): the dock keeps a
- *   FIXED small button set that fits any viewport in a single row, and new
- *   node types extend the menu, never the dock's width.
+ *   FIXED small button set, and new node types extend the menu, never the
+ *   dock's width. Where one row cannot hold every control whole (a phone at
+ *   the touch size), the tools fold onto a second row rather than scrolling.
  *
  * Design rule (ADR-0006, docs/contributing/adr/0006-object-oriented-ui.md):
  * what does NOT exist yet comes from the palette; what already exists is
@@ -27,6 +28,7 @@
  */
 import {
   CircleHelp,
+  Eraser,
   FileBox,
   Focus,
   Frame,
@@ -38,18 +40,23 @@ import {
   Plus,
   Spline,
   StickyNote,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { DOCK_BUTTON_CLASS, TOGGLE_STATE_CLASS } from '../../components/ui/dock-button.js'
 import { Tooltip, TooltipContent, TooltipTrigger } from '../../components/ui/tooltip.js'
 import type { EditorTool } from '../../lib/editor-tool.js'
+import { hasCoarsePointer } from '../../lib/platform.js'
 import { cn } from '../../lib/utils.js'
 import { useActiveMarkdownEditor } from '../markdown-editor/active-markdown-editor.js'
 import { touchFormattingBarShown } from '../markdown-editor/verb-bar-layout.js'
 import { CREATION_LABELS } from './creation-labels.js'
 import { ShortcutHelpSheet } from './ShortcutHelpSheet.js'
 import { shortcutAriaKeysFor, withShortcut } from './shortcut-labels.js'
+import { useReturnFocusWhenClosed } from './use-canvas-focus-return.js'
 import type { ShortcutHelpControl } from './use-shortcut-help.js'
+import { useStackWhenCramped } from './use-stack-when-cramped.js'
 
 /**
  * Drag payload for placing a creation where it is dropped: the kind travels
@@ -88,21 +95,70 @@ interface ToolPaletteProps {
   readonly onToolChange: (tool: EditorTool) => void
   /** Frames every node in the viewport — the touch equivalent of Shift+1. */
   readonly onZoomToFit: () => void
+  /**
+   * One step closer or further, the same step the `+` / `-` keys take. Touch
+   * only: pinch is otherwise the single way to get closer on a phone, while a
+   * pointer has the wheel and the keyboard. Absent hides the pair.
+   */
+  readonly onZoomStep?: (direction: 'in' | 'out') => void
   /** The shortcut sheet's open state; absent hides the dock's Help button. */
   readonly shortcutHelp?: ShortcutHelpControl
+  /** Puts the keyboard back on the canvas when the Add menu closes and nothing else took it. */
+  readonly onReturnFocus?: () => void
 }
 
 /**
- * Vertical strip of the canvas this dock covers: its own height plus the
- * `bottom-3` offset, doubled so a revealed node clears it rather than
- * touching it. The viewport subtracts this from the visible area — see
- * ViewportOcclusion. Pinned against the real rendered height by
+ * Vertical strip of the canvas a ONE-ROW dock covers: its own height plus
+ * the `bottom-3` offset, with room so a revealed node clears it rather than
+ * touching it. The floor of `bottomChromeOcclusionPx`, which measures the
+ * rest. Pinned against the real rendered height by
  * bottom-dock.browser.test.tsx, which is what stops it drifting when the
  * dock's classes change.
  */
-export const DOCK_OCCLUSION_PX = 70
+const DOCK_OCCLUSION_PX = 70
+
+/**
+ * The chrome along the editor's bottom edge that a placed, revealed or
+ * fitted node must clear: the dock, the Draw options standing above it, and
+ * the overview's corner button on a narrow editor — a node brought into view
+ * under that button has its resize handle beneath it.
+ */
+const BOTTOM_CHROME =
+  '[data-testid="tool-palette"], [data-testid="draw-options"], [data-testid="minimap-toggle-wrap"]'
+
+/** Room kept between a node brought into view and the chrome along the bottom edge. */
+const BOTTOM_CHROME_GAP_PX = 12
+
+/**
+ * The strip along the bottom of `root` that chrome paints over, measured: a
+ * dock folded onto two rows on a phone, the Draw options and the overview's
+ * button above it, stand far higher than DOCK_OCCLUSION_PX, which stays the
+ * floor — the one-row dock's strip, and the answer wherever nothing can be
+ * measured.
+ */
+export function bottomChromeOcclusionPx(root: HTMLElement | null): number {
+  if (root === null) return DOCK_OCCLUSION_PX
+  const floor = root.getBoundingClientRect().bottom
+  let covered = DOCK_OCCLUSION_PX
+  for (const chrome of root.querySelectorAll<HTMLElement>(BOTTOM_CHROME)) {
+    const its = chrome.getBoundingClientRect()
+    if (its.height === 0) continue
+    covered = Math.max(covered, floor - its.top + BOTTOM_CHROME_GAP_PX)
+  }
+  return covered
+}
 
 export const TOOL_BUTTON_CLASS = `${DOCK_BUTTON_CLASS} ${TOGGLE_STATE_CLASS}`
+
+/** A group of dock controls: transparent to the one-row flex, a grid cell once the dock folds. */
+const STACKED_CELL_CLASS =
+  'contents group-data-stacked:flex group-data-stacked:items-center group-data-stacked:gap-0.5'
+
+/** Whether the tools would have to scroll to share the dock's single row. */
+function toolsCramped(dock: HTMLElement): boolean {
+  const tools = dock.querySelector<HTMLElement>('[data-dock-tools]')
+  return tools !== null && tools.scrollWidth > tools.clientWidth + 0.5
+}
 
 /**
  * The entry a menu key moves focus to (Up/Down wrap, Home/End jump), or null
@@ -114,7 +170,7 @@ function menuFocusTarget(
   active: Element | null,
 ): HTMLElement | null {
   if (items.length === 0) return null
-  const at = items.findIndex((item) => item === active)
+  const at = active instanceof HTMLElement ? items.indexOf(active) : -1
   if (key === 'Home') return items[0] ?? null
   if (key === 'End') return items[items.length - 1] ?? null
   if (key === 'ArrowDown') return items[(at + 1) % items.length] ?? null
@@ -158,6 +214,35 @@ function ZoomFitButton({ onZoomToFit }: { readonly onZoomToFit: () => void }) {
       </TooltipTrigger>
       <TooltipContent>{withShortcut('Zoom to fit', 'zoom-to-fit')}</TooltipContent>
     </Tooltip>
+  )
+}
+
+function ZoomStepButtons({ onZoomStep }: { readonly onZoomStep?: (d: 'in' | 'out') => void }) {
+  if (onZoomStep === undefined || !hasCoarsePointer()) return null
+  const steps = [
+    { direction: 'in', id: 'zoom-in', label: 'Zoom in', Icon: ZoomIn },
+    { direction: 'out', id: 'zoom-out', label: 'Zoom out', Icon: ZoomOut },
+  ] as const
+  return (
+    <>
+      {steps.map(({ direction, id, label, Icon }) => (
+        <Tooltip key={id}>
+          <TooltipTrigger asChild>
+            <button
+              type="button"
+              data-testid={`${id}-button`}
+              aria-label={label}
+              aria-keyshortcuts={shortcutAriaKeysFor(id)}
+              onClick={() => onZoomStep(direction)}
+              className={TOOL_BUTTON_CLASS}
+            >
+              <Icon aria-hidden="true" className="size-4" />
+            </button>
+          </TooltipTrigger>
+          <TooltipContent>{withShortcut(label, id)}</TooltipContent>
+        </Tooltip>
+      ))}
+    </>
   )
 }
 
@@ -207,9 +292,12 @@ export function ToolPalette({
   tool,
   onToolChange,
   onZoomToFit,
+  onZoomStep,
   shortcutHelp,
+  onReturnFocus,
 }: ToolPaletteProps) {
   const [addOpen, setAddOpen] = useState(false)
+  useReturnFocusWhenClosed(addOpen, onReturnFocus)
   const dockRef = useRef<HTMLDivElement | null>(null)
   const addMenuRef = useRef<HTMLDivElement | null>(null)
   const addButtonRef = useRef<HTMLButtonElement | null>(null)
@@ -218,6 +306,7 @@ export function ToolPalette({
   // rather than unmounted so the dock's open menu and refs survive the edit.
   useActiveMarkdownEditor()
   const yieldsToFormattingBar = touchFormattingBarShown()
+  const stacked = useStackWhenCramped(dockRef, toolsCramped)
 
   // Menu convention: opening moves focus to the first entry, so the
   // keyboard path is + → Enter → Enter without a mouse detour.
@@ -285,112 +374,67 @@ export function ToolPalette({
         data-testid="tool-palette"
         role="toolbar"
         aria-label="Canvas tools"
+        data-stacked={stacked ? '' : undefined}
+        // `w-max` so a stacked dock is laid out against the editor's width:
+        // a box centred from `left: 50%` otherwise shrinks to the half right
+        // of that line and wraps again.
         className={cn(
-          'absolute bottom-[calc(0.75rem+env(safe-area-inset-bottom))] left-1/2 z-10 flex max-w-[calc(100%-1.5rem)] -translate-x-1/2 items-center gap-0.5 rounded-lg border bg-background p-1 shadow-md',
+          "group absolute bottom-[calc(0.75rem+env(safe-area-inset-bottom))] left-1/2 z-10 flex w-max max-w-[calc(100%-1.5rem)] -translate-x-1/2 items-center gap-0.5 rounded-lg border bg-background p-1 shadow-md data-stacked:grid data-stacked:grid-cols-[auto_auto] data-stacked:justify-center data-stacked:gap-y-1 data-stacked:[grid-template-areas:'lead_rest'_'tools_tools']",
           yieldsToFormattingBar && 'hidden',
         )}
       >
+        {/* `contents` on one row; on two, each of these wrappers is one cell
+          of the dock's grid, and the tools take the whole row beneath — so
+          a folded dock is as wide as its widest row, not as the editor. */}
         {leading !== undefined && (
-          <>
+          <div className={cn(STACKED_CELL_CLASS, 'group-data-stacked:[grid-area:lead]')}>
             {leading}
             <div aria-hidden="true" className="mx-0.5 h-5 w-px bg-border" />
-          </>
+          </div>
         )}
-        {/* Hand leads the tool group: it is the DEFAULT (navigation-first,
-          user decision 2026-08-08), so it sits leftmost where the active
-          mode reads first. */}
-        {/* The TOOLS scroll, and nothing else does. The dock is capped to the
-          editor's width, so something has to give on a phone; a tool that has
-          scrolled out of view is still reachable, where a dock hanging off
-          the screen edge is not. The scroller wraps only this group so the
-          "+" menu — which opens upward, inside this same container — is not
-          clipped by an overflow it never needed. */}
-        <div className="flex min-w-0 items-center gap-0.5 overflow-x-auto">
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                data-testid="hand-tool-button"
-                aria-pressed={tool === 'hand'}
-                aria-label="Hand (pan)"
-                aria-keyshortcuts={shortcutAriaKeysFor('tool-hand')}
-                onClick={() => onToolChange('hand')}
-                className={TOOL_BUTTON_CLASS}
-              >
-                <Hand aria-hidden="true" className="size-4" />
-              </button>
-            </TooltipTrigger>
-            <TooltipContent>{withShortcut('Hand — drag to pan', 'tool-hand')}</TooltipContent>
-          </Tooltip>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                data-testid="select-tool-button"
-                aria-pressed={tool === 'select'}
-                aria-label="Select"
-                aria-keyshortcuts={shortcutAriaKeysFor('tool-select')}
-                onClick={() => onToolChange('select')}
-                className={TOOL_BUTTON_CLASS}
-              >
-                <MousePointer2 aria-hidden="true" className="size-4" />
-              </button>
-            </TooltipTrigger>
-            <TooltipContent>{withShortcut('Select', 'tool-select')}</TooltipContent>
-          </Tooltip>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                data-testid="connect-tool-button"
-                aria-pressed={tool === 'connect'}
-                aria-label="Connect"
-                aria-keyshortcuts={shortcutAriaKeysFor('tool-connect')}
-                onClick={() => onToolChange('connect')}
-                className={TOOL_BUTTON_CLASS}
-              >
-                <Spline aria-hidden="true" className="size-4" />
-              </button>
-            </TooltipTrigger>
-            <TooltipContent>{withShortcut('Connect nodes', 'tool-connect')}</TooltipContent>
-          </Tooltip>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                data-testid="draw-tool-button"
-                aria-pressed={tool === 'draw'}
-                aria-label="Draw"
-                aria-keyshortcuts={shortcutAriaKeysFor('tool-draw')}
-                onClick={() => onToolChange('draw')}
-                className={TOOL_BUTTON_CLASS}
-              >
-                <Pencil aria-hidden="true" className="size-4" />
-              </button>
-            </TooltipTrigger>
-            <TooltipContent>{withShortcut('Draw — freehand ink', 'tool-draw')}</TooltipContent>
-          </Tooltip>
+        {/* When the single row cannot hold every tool (a phone), the tools
+          take a row of their own along the bottom, nearest the thumb, and the
+          history, Add and zoom controls stand above them: a tool scrolled out
+          of a strip gives no sign it is there. Scrolling stays only as the
+          last resort for an editor too narrow even for the tools' own row.
+          The scroller wraps only this group so the "+" menu — which opens
+          upward, inside this same container — is not clipped by it. */}
+        <div
+          data-dock-tools
+          className="flex min-w-0 items-center gap-0.5 overflow-x-auto group-data-stacked:justify-self-center group-data-stacked:[grid-area:tools]"
+        >
+          {DOCK_TOOLS.map((entry) => (
+            <DockToolButton
+              key={entry.tool}
+              entry={entry}
+              pressed={tool === entry.tool}
+              onToolChange={onToolChange}
+            />
+          ))}
         </div>
-        <div aria-hidden="true" className="mx-0.5 h-5 w-px bg-border" />
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <button
-              ref={addButtonRef}
-              type="button"
-              data-testid="add-button"
-              aria-label="Add"
-              aria-haspopup="menu"
-              aria-expanded={addOpen}
-              onClick={() => setAddOpen((open) => !open)}
-              className={TOOL_BUTTON_CLASS}
-            >
-              <Plus aria-hidden="true" className="size-4" />
-            </button>
-          </TooltipTrigger>
-          <TooltipContent>Add</TooltipContent>
-        </Tooltip>
-        <div aria-hidden="true" className="mx-0.5 h-5 w-px bg-border" />
-        <ZoomFitButton onZoomToFit={onZoomToFit} />
+        <div className={cn(STACKED_CELL_CLASS, 'group-data-stacked:[grid-area:rest]')}>
+          <div aria-hidden="true" className="mx-0.5 h-5 w-px bg-border group-data-stacked:hidden" />
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                ref={addButtonRef}
+                type="button"
+                data-testid="add-button"
+                aria-label="Add"
+                aria-haspopup="menu"
+                aria-expanded={addOpen}
+                onClick={() => setAddOpen((open) => !open)}
+                className={TOOL_BUTTON_CLASS}
+              >
+                <Plus aria-hidden="true" className="size-4" />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent>Add</TooltipContent>
+          </Tooltip>
+          <div aria-hidden="true" className="mx-0.5 h-5 w-px bg-border" />
+          <ZoomStepButtons onZoomStep={onZoomStep} />
+          <ZoomFitButton onZoomToFit={onZoomToFit} />
+        </div>
         {addOpen && (
           <div
             ref={addMenuRef}
@@ -428,7 +472,7 @@ export function ToolPalette({
                 type="button"
                 role="menuitem"
                 aria-label={entry.label}
-                className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
+                className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm hover:bg-accent pointer-coarse:min-h-11 focus-visible:bg-accent focus-visible:outline-none"
                 // Tapping keeps the viewport-center placement; dragging hands
                 // the choice of place to the person making the thing, which is
                 // what stops the view jumping to wherever the center happened
@@ -460,5 +504,57 @@ export function ToolPalette({
       </div>
       {shortcutHelp !== undefined && <ShortcutsButton {...shortcutHelp} />}
     </>
+  )
+}
+
+/**
+ * The dock's tools, in order. Hand leads: it is the DEFAULT (navigation-first,
+ * user decision 2026-08-08), so it sits leftmost where the active mode reads
+ * first; the eraser sits beside the pen it takes strokes away from.
+ */
+const DOCK_TOOLS = [
+  { tool: 'hand', label: 'Hand (pan)', tip: 'Hand — drag to pan', Icon: Hand },
+  { tool: 'select', label: 'Select', tip: 'Select', Icon: MousePointer2 },
+  { tool: 'connect', label: 'Connect', tip: 'Connect nodes', Icon: Spline },
+  { tool: 'draw', label: 'Draw', tip: 'Draw — freehand ink', Icon: Pencil },
+  { tool: 'erase', label: 'Eraser', tip: 'Eraser — drag over drawings', Icon: Eraser },
+] as const satisfies readonly {
+  readonly tool: EditorTool
+  readonly label: string
+  readonly tip: string
+  readonly Icon: unknown
+}[]
+
+/** The test id a tool's button has always carried: the eraser's is named for the control, not the tool. */
+const toolTestId = (tool: (typeof DOCK_TOOLS)[number]['tool']) =>
+  `${tool === 'erase' ? 'eraser' : tool}-tool-button`
+
+function DockToolButton({
+  entry: { tool, label, tip, Icon },
+  pressed,
+  onToolChange,
+}: {
+  readonly entry: (typeof DOCK_TOOLS)[number]
+  readonly pressed: boolean
+  readonly onToolChange: (tool: EditorTool) => void
+}) {
+  const shortcut = `tool-${tool}` as const
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <button
+          type="button"
+          data-testid={toolTestId(tool)}
+          aria-pressed={pressed}
+          aria-label={label}
+          aria-keyshortcuts={shortcutAriaKeysFor(shortcut)}
+          onClick={() => onToolChange(tool)}
+          className={TOOL_BUTTON_CLASS}
+        >
+          <Icon aria-hidden="true" className="size-4" />
+        </button>
+      </TooltipTrigger>
+      <TooltipContent>{withShortcut(tip, shortcut)}</TooltipContent>
+    </Tooltip>
   )
 }

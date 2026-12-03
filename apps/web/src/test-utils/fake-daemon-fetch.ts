@@ -20,7 +20,9 @@
 
 import {
   createWorkspaceRequestSchema,
+  type DuplicateDocumentRequest,
   deleteDocumentResponseSchema,
+  duplicateDocumentRequestSchema,
   duplicateDocumentResponseSchema,
   listDocumentsResponseSchema,
   listTrashResponseSchema,
@@ -32,20 +34,20 @@ import {
 import {
   createDocumentV1ResponseSchema,
   type DocumentOkfV1Response,
-  documentApiUrl,
-  documentDuplicateApiUrl,
-  documentNameApiUrl,
+  documentByIdApiUrl,
+  documentDuplicateByIdApiUrl,
+  documentNameByIdApiUrl,
   documentOkfApiUrl,
   documentOkfV1ResponseSchema,
-  documentPathApiUrl,
-  documentRecordApiUrl,
+  documentPathByIdApiUrl,
+  documentRecordByIdApiUrl,
   documentsV1ApiUrl,
   trashApiUrl,
   workspaceDocumentsApiUrl,
   workspaceNamesApiUrl,
   workspacesApiUrl,
 } from '@kamiazya/whiteboard-daemon-client/api-contracts/index'
-import { deriveCopyName, deriveCopyPath } from '@kamiazya/whiteboard-model'
+import { deriveCopyName, deriveCopyPath, shownName } from '@kamiazya/whiteboard-model'
 import { vi } from 'vitest'
 import { jsonResponse } from './json-response.js'
 
@@ -109,7 +111,11 @@ export interface FakeDaemonRoutes {
    * Return a Response (or a pending one) to override the default: the copy a
    * keeper makes beside a listed source, or 404 for a path the list lacks.
    */
-  onDuplicateDocument?: (workspaceId: string, path: string) => Overriding
+  onDuplicateDocument?: (
+    workspaceId: string,
+    path: string,
+    request: DuplicateDocumentRequest,
+  ) => Overriding
   onSetDocumentName?: (workspaceId: string, path: string, name: string) => void
   /** The OKF the preview route answers, by document id. */
   okfByDocumentId?: Record<string, DocumentOkfV1Response>
@@ -136,31 +142,34 @@ export interface FakeDaemonRoutes {
 // the old path answering for a request nothing sends any more.
 const WS_MARK = 'WSMARK'
 const DOC_MARK = 'DOCMARK'
-// A document path keeps its slashes (`encodeDocumentPath` encodes per
-// SEGMENT), so its match has to admit them.
-const PATH_MARK = 'PATHMARK/MORE'
 const regexEscape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const derive = (builtUrl: string) =>
-  new RegExp(
-    `${regexEscape(builtUrl)
-      .replace(WS_MARK, '([^/]+)')
-      .replace(PATH_MARK, '(.+)')
-      .replace(DOC_MARK, '([^/]+)')}$`,
-  )
+  new RegExp(`${regexEscape(builtUrl).replace(WS_MARK, '([^/]+)').replace(DOC_MARK, '([^/]+)')}$`)
 
 const WORKSPACES = derive(workspacesApiUrl())
 const DOCUMENTS = [
   derive(workspaceDocumentsApiUrl(WS_MARK)),
   derive(documentsV1ApiUrl(WS_MARK)),
 ] as const
-const DOCUMENT = derive(documentRecordApiUrl(WS_MARK, PATH_MARK))
-const DOCUMENT_PATH = derive(documentPathApiUrl(WS_MARK, PATH_MARK))
-const DOCUMENT_NAME = derive(documentNameApiUrl(WS_MARK, PATH_MARK))
+const DOCUMENT = derive(documentRecordByIdApiUrl(WS_MARK, DOC_MARK))
+const DOCUMENT_PATH = derive(documentPathByIdApiUrl(WS_MARK, DOC_MARK))
+const DOCUMENT_NAME = derive(documentNameByIdApiUrl(WS_MARK, DOC_MARK))
 const DOCUMENT_OKF = derive(documentOkfApiUrl(WS_MARK, DOC_MARK))
 const TRASH = derive(trashApiUrl(WS_MARK))
 const NAMES = derive(workspaceNamesApiUrl(WS_MARK))
-const SNAPSHOT = derive(documentApiUrl(WS_MARK, PATH_MARK, 'snapshot'))
-const DUPLICATE = derive(documentDuplicateApiUrl(WS_MARK, PATH_MARK))
+const SNAPSHOT = derive(documentByIdApiUrl(WS_MARK, DOC_MARK, 'snapshot'))
+const DUPLICATE = derive(documentDuplicateByIdApiUrl(WS_MARK, DOC_MARK))
+
+/**
+ * The path of the listed row carrying `documentId`, or undefined for an id no
+ * row carries — which the daemon answers 404, and so does this. The hooks
+ * below take the path, the way the fixtures name documents.
+ */
+function pathOfId(routes: FakeDaemonRoutes, workspaceId: string, documentId: string) {
+  const listed = routes.documentsByWorkspace[workspaceId]
+  const rows = withSummaryDefaults(typeof listed === 'function' ? listed() : (listed ?? []))
+  return rows.find((row) => row.documentId === documentId)?.path
+}
 
 const isGet = (init?: RequestInit) => !init || init.method === undefined
 const seg = (match: RegExpMatchArray, index: number) => decodeURIComponent(match[index] ?? '')
@@ -181,7 +190,10 @@ function createWorkspace(routes: FakeDaemonRoutes, init?: RequestInit): Promise<
   const body = createWorkspaceRequestSchema.safeParse(
     JSON.parse(typeof init?.body === 'string' ? init.body : 'null') as unknown,
   )
-  if (!body.success) return Promise.resolve(jsonResponse({ title: 'displayName is required' }, 400))
+  if (!body.success)
+    return Promise.resolve(
+      jsonResponse({ error: 'invalid_body', message: 'displayName is required' }, 400),
+    )
   const { displayName } = body.data
   return (
     overrideOf(routes.onCreateWorkspace?.(displayName)) ??
@@ -206,6 +218,9 @@ function listDocuments(routes: FakeDaemonRoutes, workspaceId: string): Promise<R
   return Promise.resolve(respond())
 }
 
+/** The canonical id the fake answers a create with. */
+const FAKE_WORKSPACE_ID = '01J9ZC8XK4PQRS7TVWXY0ABCDF'
+
 function createDocument(
   routes: FakeDaemonRoutes,
   workspaceId: string,
@@ -220,7 +235,9 @@ function createDocument(
       // body said only `path`, and a fake answering that reads as a create
       // the client refused.
       createDocumentV1ResponseSchema.parse({
-        workspaceId: 'ws-a',
+        // An answer names the workspace by its canonical id, whatever
+        // address the request reached it by.
+        workspaceId: FAKE_WORKSPACE_ID,
         documentId: '01J9ZC8XK4PQRS7TVWXY0ABCDE',
         path: body.path,
       }),
@@ -244,13 +261,23 @@ function setDocumentName(
   )
 }
 
+/** The duplicate's options as the route reads them: an absent body asks for a whole copy. */
+function duplicateRequestOf(init: RequestInit | undefined): DuplicateDocumentRequest {
+  return duplicateDocumentRequestSchema.parse(init?.body === undefined ? {} : parseBody(init))
+}
+
 /** The copy the daemon would make, by the rules both keepers share. */
-function duplicateDocument(routes: FakeDaemonRoutes, workspaceId: string, path: string): Response {
+function duplicateDocument(
+  routes: FakeDaemonRoutes,
+  workspaceId: string,
+  path: string,
+  request: DuplicateDocumentRequest,
+): Response {
   const listed = routes.documentsByWorkspace[workspaceId]
   const rows = withSummaryDefaults(typeof listed === 'function' ? listed() : (listed ?? []))
   const source = rows.find((row) => row.path === path)
   if (source === undefined)
-    return jsonResponse({ title: `No document "${path}" to duplicate` }, 404)
+    return jsonResponse({ error: 'not_found', message: `No document "${path}" to duplicate` }, 404)
   return jsonResponse(
     duplicateDocumentResponseSchema.parse({
       document: {
@@ -260,11 +287,12 @@ function duplicateDocument(routes: FakeDaemonRoutes, workspaceId: string, path: 
           rows.map((row) => row.path),
         ),
         name: deriveCopyName(
-          source.name ?? path,
-          rows.map((row) => row.name ?? row.path),
+          shownName('document', source),
+          rows.map((row) => shownName('document', row)),
         ),
         kind: source.kind,
       },
+      ...(request.withoutAnnotations === true ? { withoutAnnotations: true } : {}),
     }),
   )
 }
@@ -281,7 +309,7 @@ interface Route {
   ) => Response | Promise<Response>
 }
 
-const notFound = () => jsonResponse({ title: 'Not found' }, 404)
+const notFound = () => jsonResponse({ error: 'not_found', message: 'Not found' }, 404)
 
 /**
  * A valid answer for the reads a page makes beside its workspace and document
@@ -314,22 +342,32 @@ const ROUTES: readonly Route[] = [
     pattern: DOCUMENT_PATH,
     method: 'PUT',
     handle: (routes, m, init) => {
+      const from = pathOfId(routes, seg(m, 1), seg(m, 2))
+      if (from === undefined) return notFound()
       const to = parseBody<{ path: string }>(init).path
-      const override = overrideOf(routes.onRenameDocumentPath?.(seg(m, 1), seg(m, 2), to))
+      const override = overrideOf(routes.onRenameDocumentPath?.(seg(m, 1), from, to))
       return override ?? jsonResponse(renameDocumentPathResponseSchema.parse({ path: to }))
     },
   },
   {
     pattern: DOCUMENT_NAME,
     method: 'PUT',
-    handle: (routes, m, init) => setDocumentName(routes, seg(m, 1), seg(m, 2), init),
+    handle: (routes, m, init) => {
+      const path = pathOfId(routes, seg(m, 1), seg(m, 2))
+      return path === undefined ? notFound() : setDocumentName(routes, seg(m, 1), path, init)
+    },
   },
   {
     pattern: DOCUMENT,
     method: 'DELETE',
-    handle: (routes, m) =>
-      overrideOf(routes.onDeleteDocument?.(seg(m, 1), seg(m, 2))) ??
-      jsonResponse(deleteDocumentResponseSchema.parse({ ok: true })),
+    handle: (routes, m) => {
+      const path = pathOfId(routes, seg(m, 1), seg(m, 2))
+      if (path === undefined) return notFound()
+      return (
+        overrideOf(routes.onDeleteDocument?.(seg(m, 1), path)) ??
+        jsonResponse(deleteDocumentResponseSchema.parse({ ok: true }))
+      )
+    },
   },
   {
     pattern: DOCUMENT_OKF,
@@ -358,7 +396,8 @@ const ROUTES: readonly Route[] = [
   {
     pattern: SNAPSHOT,
     handle: (routes, m) => {
-      const bytes = routes.snapshotByDocument?.[seg(m, 2)]
+      const path = pathOfId(routes, seg(m, 1), seg(m, 2))
+      const bytes = path === undefined ? undefined : routes.snapshotByDocument?.[path]
       if (!bytes) return notFound()
       return new Response(bytes as BodyInit, {
         status: 200,
@@ -369,9 +408,14 @@ const ROUTES: readonly Route[] = [
   {
     pattern: DUPLICATE,
     method: 'POST',
-    handle: (routes, m) =>
-      overrideOf(routes.onDuplicateDocument?.(seg(m, 1), seg(m, 2))) ??
-      duplicateDocument(routes, seg(m, 1), seg(m, 2)),
+    handle: (routes, m, init) => {
+      const path = pathOfId(routes, seg(m, 1), seg(m, 2))
+      if (path === undefined) return notFound()
+      return (
+        overrideOf(routes.onDuplicateDocument?.(seg(m, 1), path, duplicateRequestOf(init))) ??
+        duplicateDocument(routes, seg(m, 1), path, duplicateRequestOf(init))
+      )
+    },
   },
 ]
 

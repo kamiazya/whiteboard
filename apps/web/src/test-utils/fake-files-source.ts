@@ -13,8 +13,11 @@ export interface FakeFilesSource extends WorkspaceFilesSource {
   loadMarkdown: ReturnType<typeof vi.fn<WorkspaceFilesSource['loadMarkdown']>>
   loadSpatialSnapshot: ReturnType<typeof vi.fn<WorkspaceFilesSource['loadSpatialSnapshot']>>
   /** Present only when the test asked for it — see the note in `fakeFilesSource`. */
+  importDocument?: ReturnType<typeof vi.fn<NonNullable<WorkspaceFilesSource['importDocument']>>>
   setPinned?: ReturnType<typeof vi.fn<NonNullable<WorkspaceFilesSource['setPinned']>>>
   listTagsInUse?: ReturnType<typeof vi.fn<NonNullable<WorkspaceFilesSource['listTagsInUse']>>>
+  listFolderNames?: ReturnType<typeof vi.fn<NonNullable<WorkspaceFilesSource['listFolderNames']>>>
+  setFolderName?: ReturnType<typeof vi.fn<NonNullable<WorkspaceFilesSource['setFolderName']>>>
 }
 
 /**
@@ -37,7 +40,7 @@ export interface FakeFilesSource extends WorkspaceFilesSource {
 export function fakeFilesSource(overrides: Partial<WorkspaceFilesSource> = {}): FakeFilesSource {
   return {
     listDocuments: vi.fn(overrides.listDocuments ?? (async () => [])),
-    createDocument: vi.fn(overrides.createDocument ?? (async () => {})),
+    createDocument: vi.fn(overrides.createDocument ?? (async (path: string) => path)),
     renameDocumentPath: vi.fn(overrides.renameDocumentPath ?? (async () => {})),
     searchDocuments: vi.fn(
       overrides.searchDocuments ??
@@ -55,9 +58,20 @@ export function fakeFilesSource(overrides: Partial<WorkspaceFilesSource> = {}): 
     setDocumentName: vi.fn(overrides.setDocumentName ?? (async () => {})),
     loadMarkdown: vi.fn(overrides.loadMarkdown ?? (async () => ({ body: '' }))),
     loadSpatialSnapshot: vi.fn(overrides.loadSpatialSnapshot ?? (async () => new Uint8Array())),
+    ...(overrides.importDocument === undefined
+      ? {}
+      : { importDocument: vi.fn(overrides.importDocument) }),
     ...(overrides.setPinned === undefined ? {} : { setPinned: vi.fn(overrides.setPinned) }),
     ...(overrides.listTagsInUse === undefined
       ? {}
       : { listTagsInUse: vi.fn(overrides.listTagsInUse) }),
+    // Optional like `setPinned`: absent, folders show their segments and
+    // offer no Rename….
+    ...(overrides.listFolderNames === undefined
+      ? {}
+      : { listFolderNames: vi.fn(overrides.listFolderNames) }),
+    ...(overrides.setFolderName === undefined
+      ? {}
+      : { setFolderName: vi.fn(overrides.setFolderName) }),
   } as FakeFilesSource
 }

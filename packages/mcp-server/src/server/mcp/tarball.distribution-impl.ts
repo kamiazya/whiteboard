@@ -94,8 +94,14 @@ export function assertTarballFileList(entries: readonly string[]): void {
 // resolve its source-tree paths against a tree that was never packed.
 // Stripping the flag keeps this smoke pinned to the same dist-mode run a real
 // npm install gets.
+//
+// The Rust core answers every read, write and layout, and the daemon refuses
+// to start without it: an install has no sibling core-wasm package, so the
+// only artifact it can find is the one the tarball carries, and an absent or
+// unloadable one fails this smoke. WHITEBOARD_CORE_DIR is dropped so an
+// ambient override cannot stand in for the package.
 export function buildTarballSmokeChildEnv(processEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const { WHITEBOARD_DEV: _unused, ...rest } = processEnv
+  const { WHITEBOARD_DEV: _dev, WHITEBOARD_CORE_DIR: _dir, ...rest } = processEnv
   return rest
 }
 

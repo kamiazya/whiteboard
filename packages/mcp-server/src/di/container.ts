@@ -13,6 +13,11 @@ import {
 } from '@kamiazya/whiteboard-ports'
 import type { ServerDeps } from '@kamiazya/whiteboard-server-core'
 import { Container, type ContainerModule } from 'inversify'
+import {
+  coreLoaders,
+  layoutCoreSettingsFrom,
+  refuseFacetCoreForDeployment,
+} from '../server/export/layout-core.js'
 import { createExportTextMeasurer } from '../server/export/measure-text.js'
 import { resolveSearchEmbedder } from '../server/search/search-embedder.js'
 import { mcpCallerNamespace, toolErrorText } from '../server/security/mcp-caller.js'
@@ -22,6 +27,7 @@ import { liveDocuments, workspaceDocuments } from '../server/store/live-document
 import { globalStoreScope, type StoreScope } from '../server/store/store-scope.js'
 import { FileVersionStore } from '../server/store/version-store.js'
 import { callerNamespaceOfRequest } from '../server/workspace-handle.js'
+import { coreTrapAsEngineTrap } from '../shared/core-trap.js'
 import { agentVersionHistory } from './agent-version-history.js'
 import { STORE_SCOPE } from './store-scope-token.js'
 
@@ -77,6 +83,12 @@ export function resolveServerDeps(
   const blobStore: BlobStore = container.get(TOKENS.BlobStore)
   const documentIndex: DocumentIndex = container.get(TOKENS.DocumentIndex)
   const scope = storeScopeOf(container)
+  // One wasm instance for every function the core answers, loaded on the
+  // first call that asks for it.
+  const coreSettings = layoutCoreSettingsFrom(process.env)
+  const facetRegistry = createFacetRegistry(bundledPlugins)
+  refuseFacetCoreForDeployment(facetRegistry)
+  const core = coreLoaders(coreSettings)
   return {
     documentStore,
     blobStore,
@@ -85,7 +97,7 @@ export function resolveServerDeps(
     // export and the web editor also read. The registry is immutable data,
     // and a fresh one per tool call would rebuild every compat chain and
     // asset table on every write.
-    facetRegistry: createFacetRegistry(bundledPlugins),
+    facetRegistry,
     // The real font metrics, so every tool that lays a scene out measures
     // text the same way an export does. Without this they fall back to a
     // constant-ratio estimate while the PNG exporter — same process, same
@@ -96,6 +108,11 @@ export function resolveServerDeps(
     // declares a theme's family exactly where the PNG export would: from the
     // faces this daemon can measure, never from a second list.
     textMeasurer: () => createExportTextMeasurer({ fontsDir: scope.layout.fontsDir }),
+    // The Rust core every layout, note and query is answered by (ADR-0054),
+    // the instance the OKF envelope, the JSON Canvas codec and the facet
+    // write are installed from at boot.
+    layoutCore: core.layoutCore,
+    asEngineTrap: coreTrapAsEngineTrap,
     // Where a family a theme names can be downloaded. The catalogue is the
     // daemon's — the same one the font installer takes an id from — and
     // server-core cannot import it (daemon-client depends on server-core, so

@@ -7,7 +7,7 @@
 import { SPATIAL_LIGHT_PALETTE } from '@kamiazya/whiteboard-canvas-render'
 import type { DocumentBackend } from '@kamiazya/whiteboard-daemon-client/document-backend-contract'
 import { writeSpatialCanvas } from '@kamiazya/whiteboard-loro-adapter'
-import type { SpatialCanvas } from '@kamiazya/whiteboard-model'
+import type { CommentThread, SpatialCanvas } from '@kamiazya/whiteboard-model'
 import { textNode } from '@kamiazya/whiteboard-model/test-utils'
 import { act, renderHook } from '@testing-library/react'
 import { LoroDoc } from 'loro-crdt'
@@ -102,7 +102,7 @@ describe('useDocumentSync exportScene carries the document', () => {
     expect(source).toContain('hello')
   })
 
-  it('draws a markdown document from its body, not from a canvas it does not have', async () => {
+  it('saves a note as its markdown file, and draws no picture of it', async () => {
     const backend = fakeBackend()
     const { result } = renderHook(() => useDocumentSync(backend))
     const doc = new LoroDoc()
@@ -110,16 +110,15 @@ describe('useDocumentSync exportScene carries the document', () => {
     doc.commit()
     await deliver(backend, doc)
 
-    let markdown: Blob | null = null
-    let spatial: Blob | null = null
+    let picture: Blob | null = null
+    let file: Blob | null = null
     await act(async () => {
-      markdown = await result.current.exportScene('svg', { kind: 'markdown' })
-      spatial = await result.current.exportScene('svg', { kind: 'spatial' })
+      picture = await result.current.exportScene('svg', { kind: 'markdown' })
+      file = await result.current.exportScene('md', { kind: 'markdown' })
     })
 
-    expect(markdown).toEqual(expect.objectContaining({ type: 'image/svg+xml' }))
-    expect(await (markdown as Blob | null)?.text()).toContain('Weekly')
-    expect(await (spatial as Blob | null)?.text()).not.toContain('Weekly')
+    expect(picture).toBeNull()
+    expect(await (file as Blob | null)?.text()).toContain('Weekly')
   })
 
   it("typesets a text node's math block in the saved canvas", async () => {
@@ -174,5 +173,87 @@ describe('useDocumentSync exportScene carries the document', () => {
     // The library is the only difference, so the declared fill is its doing.
     expect(await (plain as Blob | null)?.text()).not.toContain(`fill="${declared}"`)
     expect(await (coloured as Blob | null)?.text()).toContain(`fill="${declared}"`)
+  })
+
+  it('leaves the conversation out of a saved picture unless the with-comments format is chosen', async () => {
+    const backend = fakeBackend()
+    const { result } = renderHook(() => useDocumentSync(backend))
+    const doc = new LoroDoc()
+    writeSpatialCanvas(doc, {
+      nodes: [textNode({ id: 'n-p', x: 0, y: 0, width: 240, height: 60, text: 'ship the plan' })],
+      edges: [],
+    })
+    await deliver(backend, doc)
+    const threads: CommentThread[] = [
+      {
+        id: 't1',
+        anchor: { kind: 'text', nodeId: 'n-p', quote: { exact: 'plan' }, start: 0, end: 1 },
+        status: 'open',
+        messages: [{ id: 'm1', body: 'about it' }],
+      },
+    ]
+
+    let plain: Blob | null = null
+    let commented: Blob | null = null
+    let bare: Blob | null = null
+    await act(async () => {
+      plain = await result.current.exportScene('svg', { kind: 'spatial', threads })
+      commented = await result.current.exportScene('svg-comments', { kind: 'spatial', threads })
+      bare = await result.current.exportScene('svg', { kind: 'spatial' })
+    })
+
+    const text = async (blob: Blob | null) => (await blob?.text()) ?? ''
+    expect(commented).toEqual(expect.objectContaining({ type: 'image/svg+xml' }))
+    expect(await text(plain)).toBe(await text(bare))
+    expect(await text(commented)).not.toBe(await text(plain))
+  })
+
+  it('fills a spatial svg with the paper when asked, and draws the bytes it always did otherwise', async () => {
+    const kind = 'spatial'
+    const backend = fakeBackend()
+    const { result } = renderHook(() => useDocumentSync(backend))
+    const doc = new LoroDoc()
+    writeSpatialCanvas(doc, TEXT_CANVAS)
+    doc.getText('body').insert(0, 'Weekly notes')
+    doc.commit()
+    await deliver(backend, doc)
+
+    let bare: Blob | null = null
+    let off: Blob | null = null
+    let on: Blob | null = null
+    await act(async () => {
+      bare = await result.current.exportScene('svg', { kind })
+      off = await result.current.exportScene('svg', {
+        kind,
+        picture: { scale: 1, background: false },
+      })
+      on = await result.current.exportScene('svg', {
+        kind,
+        picture: { scale: 1, background: true },
+      })
+    })
+
+    const text = async (blob: Blob | null) => (await blob?.text()) ?? ''
+    expect(await text(off)).toBe(await text(bare))
+    expect(await text(on)).toContain(`fill="${SPATIAL_LIGHT_PALETTE.surface}" role="presentation"`)
+  })
+
+  it('rasterises a png at the asked scale, and a plain one at 1x', async () => {
+    const backend = fakeBackend()
+    const { result } = renderHook(() => useDocumentSync(backend))
+    const doc = new LoroDoc()
+    writeSpatialCanvas(doc, TEXT_CANVAS)
+    await deliver(backend, doc)
+    vi.mocked(rasterizeSvgToPng).mockClear()
+
+    await act(async () => {
+      await result.current.exportScene('png', { kind: 'spatial' })
+      await result.current.exportScene('png-comments', {
+        kind: 'spatial',
+        picture: { scale: 2, background: false },
+      })
+    })
+
+    expect(vi.mocked(rasterizeSvgToPng).mock.calls.map((call) => call[3])).toEqual([1, 2])
   })
 })

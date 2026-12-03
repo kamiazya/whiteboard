@@ -13,6 +13,10 @@ type DuplicatingIndex = DocumentIndex & DocumentDuplicates
 interface ContentSeam {
   write(workspaceId: string, path: string, marker: string): Promise<void>
   read(workspaceId: string, path: string): Promise<string>
+  /** Opens a comment thread `threadId` on the document — its annotation layer. */
+  comment(workspaceId: string, path: string, threadId: string): Promise<void>
+  /** The ids of the comment threads the document holds, sorted. */
+  threadIds(workspaceId: string, path: string): Promise<string[]>
 }
 
 type MakeDuplicatingIndex = () => Promise<{
@@ -25,7 +29,7 @@ type WithIndex = (
   body: (index: DuplicatingIndex, content: ContentSeam) => Promise<void>,
 ) => Promise<void>
 
-const WS = 'ws-duplicate-conformance'
+const WS = '0125N7S4EZ454VDY5K57JYHE8S'
 
 async function roadmap(index: DuplicatingIndex, content: ContentSeam): Promise<string> {
   const { documentId } = await index.createDocument({
@@ -73,6 +77,7 @@ export function describeDocumentDuplicatesConformance(makeIndex: MakeDuplicating
 
     describeNumbering(withIndex)
     describeSource(withIndex)
+    describeAnnotations(withIndex)
     describeRefusals(withIndex)
   })
 }
@@ -137,6 +142,26 @@ function describeSource(withIndex: WithIndex): void {
     })
   })
 
+  // A generated address is no word anybody chose: the source reads as
+  // "Untitled 3" in its folder, so its copy starts from that label.
+  it('names the copy of an unnamed source at a generated address after its label', async () => {
+    await withIndex(async (index) => {
+      await index.createDocument({ workspaceId: WS, path: 'notes/untitled-3', kind: 'markdown' })
+
+      const first = await index.duplicateDocument({ workspaceId: WS, path: 'notes/untitled-3' })
+      const second = await index.duplicateDocument({ workspaceId: WS, path: 'notes/untitled-3' })
+
+      expect(first).toMatchObject({ path: 'notes/untitled-3-copy', name: 'Untitled 3 (copy)' })
+      expect(second).toMatchObject({
+        path: 'notes/untitled-3-copy-2',
+        name: 'Untitled 3 (copy 2)',
+      })
+      await expect(
+        index.resolveDocument({ workspaceId: WS, path: 'notes/untitled-3-copy' }),
+      ).resolves.toMatchObject({ name: 'Untitled 3 (copy)' })
+    })
+  })
+
   it('copies once: a later edit to the source leaves the copy as it was', async () => {
     await withIndex(async (index, content) => {
       await roadmap(index, content)
@@ -145,6 +170,43 @@ function describeSource(withIndex: WithIndex): void {
       await content.write(WS, 'notes/roadmap', 'changed afterwards')
 
       await expect(content.read(WS, 'notes/roadmap-copy')).resolves.toBe('ship it')
+    })
+  })
+}
+
+/**
+ * The conversation travels with a plain copy, and stays behind when asked
+ * to: a copy without comments holds the content alone, and the source keeps
+ * every thread it had.
+ */
+function describeAnnotations(withIndex: WithIndex): void {
+  it('carries the comment threads into a plain copy', async () => {
+    await withIndex(async (index, content) => {
+      await roadmap(index, content)
+      await content.comment(WS, 'notes/roadmap', 't1')
+
+      await index.duplicateDocument({ workspaceId: WS, path: 'notes/roadmap' })
+
+      await expect(content.threadIds(WS, 'notes/roadmap-copy')).resolves.toEqual(['t1'])
+    })
+  })
+
+  it('leaves the threads behind in a copy without them, and the source keeps its own', async () => {
+    await withIndex(async (index, content) => {
+      await roadmap(index, content)
+      await content.comment(WS, 'notes/roadmap', 't1')
+      await content.comment(WS, 'notes/roadmap', 't2')
+
+      const copy = await index.duplicateDocument({
+        workspaceId: WS,
+        path: 'notes/roadmap',
+        withoutAnnotations: true,
+      })
+
+      expect(copy).toMatchObject({ path: 'notes/roadmap-copy', name: 'Roadmap (copy)' })
+      await expect(content.read(WS, 'notes/roadmap-copy')).resolves.toBe('ship it')
+      await expect(content.threadIds(WS, 'notes/roadmap-copy')).resolves.toEqual([])
+      await expect(content.threadIds(WS, 'notes/roadmap')).resolves.toEqual(['t1', 't2'])
     })
   })
 }
@@ -178,7 +240,10 @@ function describeRefusals(withIndex: WithIndex): void {
   it('refuses a workspace the index does not hold', async () => {
     await withIndex(async (index) => {
       await expect(
-        index.duplicateDocument({ workspaceId: 'ws-nobody', path: 'notes/roadmap' }),
+        index.duplicateDocument({
+          workspaceId: '01YBPQM6R23CTD6BQ2KFA2FG70',
+          path: 'notes/roadmap',
+        }),
       ).rejects.toThrow(WorkspaceNotFoundError)
     })
   })

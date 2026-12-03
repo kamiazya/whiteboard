@@ -1,6 +1,5 @@
 import {
   canvasColorSchema,
-  canvasCommentSchema,
   canvasLineSchema,
   documentIdSchema,
   edgeSideSchema,
@@ -13,6 +12,13 @@ import {
   storedTagsSchema,
 } from '@kamiazya/whiteboard-model'
 import { z } from 'zod'
+
+/**
+ * A subpath's refusal, worded as zod's `.startsWith('#')` worded it. The check
+ * is an anchored regex rather than `.startsWith`, because zod 4.6 emits the
+ * latter as `"format": "starts_with"`, a format JSON Schema does not define.
+ */
+const SUBPATH_MESSAGE = 'Invalid string: must start with "#"'
 
 // JSON Canvas 1.0 (https://jsoncanvas.org/spec/1.0/) as this package writes and
 // reads it: the specified document, plus the single `x-whiteboard` extension
@@ -71,8 +77,6 @@ export const xWhiteboardSchema = z.union([
   facetsOnlyExtensionSchema,
 ])
 
-export type XWhiteboard = z.infer<typeof xWhiteboardSchema>
-
 // JSON Canvas 1.0 geometry is specified in integer pixels.
 const positionFieldSchema = integerSchema
 // Sizes reject negatives. Zero stays valid: JSON Canvas 1.0 does not forbid a
@@ -109,7 +113,7 @@ const textNodeSchema = sharedNodeFieldsSchema.extend({
 const fileNodeSchema = sharedNodeFieldsSchema.extend({
   type: z.literal('file'),
   file: z.string(),
-  subpath: z.string().startsWith('#').optional(),
+  subpath: z.string().regex(/^#/, SUBPATH_MESSAGE).optional(),
 })
 
 const linkNodeSchema = sharedNodeFieldsSchema.extend({
@@ -188,14 +192,16 @@ const jsonCanvasEdgeSchema = z.object({
 export type JsonCanvasEdge = z.infer<typeof jsonCanvasEdgeSchema>
 
 /**
- * `x-whiteboard` at the DOCUMENT root — the annotation layer and the canvas's
- * own facets. A consumer that drops it still holds the complete content.
+ * `x-whiteboard` at the DOCUMENT root — the canvas's own facets, tags and
+ * ink. A consumer that drops it still holds the complete content. It does not
+ * carry the conversation about the board: that is the document's annotation
+ * layer, which a file does not hold (ADR-0026 decision 1b), and `parseSpatial`
+ * refuses a file an older export wrote it into.
  *
  * `.catch(undefined)` on each BUCKET, not on the whole extension: a malformed
- * comment must cost the comments, not the preferences beside them.
+ * facet must cost the facets, not the ink beside them.
  */
 export const canvasExtensionSchema = z.object({
-  comments: z.array(canvasCommentSchema).optional().catch(undefined),
   /**
    * The ink an edge is not (ADR-0038 decision 2), carried whole rather than
    * mapped onto the format's edges.
@@ -207,9 +213,8 @@ export const canvasExtensionSchema = z.object({
    * collection rides the extension key and a strict reader gets a board with
    * the ink absent rather than a board with relations nobody asserted.
    *
-   * `.catch(undefined)` per bucket, like the comments beside it: a malformed
-   * line must cost the ink, not the conversation, and neither may cost the
-   * board.
+   * `.catch(undefined)` per bucket, like the facets beside it: a malformed
+   * line must cost the ink, not the facets, and neither may cost the board.
    */
   lines: z.array(canvasLineSchema).optional().catch(undefined),
   facets: extensionFacetsSchema.optional().catch(undefined),

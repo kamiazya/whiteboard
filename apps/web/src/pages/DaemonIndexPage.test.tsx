@@ -12,6 +12,7 @@ import type { ReactElement } from 'react'
 import { createMemoryRouter, MemoryRouter, RouterProvider } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DESTRUCTIVE_COPY } from '../lib/destructive-copy.js'
+import { forgetSearchQueries } from '../lib/search-query-memory.js'
 import {
   installFakeDaemonFetch,
   otherReadBody,
@@ -58,6 +59,7 @@ const WS_ULID = '01ARZ3NDEKTSV4RRFFQ69G5FAV'
 
 afterEach(() => {
   cleanup()
+  forgetSearchQueries()
   vi.unstubAllGlobals()
 })
 
@@ -180,7 +182,7 @@ describe('DaemonIndexPage', () => {
         if (workspaceId !== 'ws-a') return undefined
         // ws-a is gone; the workspace list the page already holds is stale.
         routes.workspaces = [{ workspaceId: 'ws-b' }]
-        return jsonResponse({ title: 'Workspace "ws-a" not found' }, 404)
+        return jsonResponse({ error: 'refused', message: 'Workspace "ws-a" not found' }, 404)
       },
     }
     installFakeDaemonFetch(routes)
@@ -220,7 +222,7 @@ describe('DaemonIndexPage', () => {
       onListDocuments: (workspaceId) => {
         if (workspaceId !== 'ws-a') return undefined
         staleFetches += 1
-        return jsonResponse({ title: 'Workspace "ws-a" not found' }, 404)
+        return jsonResponse({ error: 'refused', message: 'Workspace "ws-a" not found' }, 404)
       },
     }
     installFakeDaemonFetch(routes)
@@ -257,7 +259,7 @@ describe('DaemonIndexPage', () => {
         // Only the re-list is held open; the first workspaces GET already ran.
         routes.delayWorkspaces = relistGate
         routes.workspaces = [{ workspaceId: 'ws-b' }]
-        return jsonResponse({ title: 'Workspace "ws-a" not found' }, 404)
+        return jsonResponse({ error: 'refused', message: 'Workspace "ws-a" not found' }, 404)
       },
     }
     installFakeDaemonFetch(routes)
@@ -853,7 +855,11 @@ describe('DaemonIndexPage', () => {
         'ws-a': [{ path: 'alpha', name: 'Alpha', updatedAt: new Date().toISOString() }],
       },
       namesByWorkspace: { 'ws-a': { documents: { alpha: 'Alpha' }, pinned: [] } },
-      onDuplicateDocument: (workspaceId, path) => duplicated.push([workspaceId, path]),
+      onDuplicateDocument: (workspaceId, path, request) => {
+        duplicated.push([workspaceId, path])
+        // A plain Duplicate copies the whole document, conversation included.
+        expect(request).toEqual({})
+      },
     })
     const onOpenDocument = vi.fn()
 
@@ -865,6 +871,26 @@ describe('DaemonIndexPage', () => {
     await waitFor(() => expect(duplicated).toEqual([['ws-a', 'alpha']]))
     // Clicking the Duplicate action must not also open the source canvas.
     expect(onOpenDocument).not.toHaveBeenCalled()
+  })
+
+  it('asks the daemon for a copy without comments from the card menu', async () => {
+    const asked: unknown[] = []
+    installFakeDaemonFetch({
+      workspaces: [{ workspaceId: 'ws-a' }],
+      documentsByWorkspace: {
+        'ws-a': [{ path: 'alpha', name: 'Alpha', updatedAt: new Date().toISOString() }],
+      },
+      namesByWorkspace: { 'ws-a': { documents: { alpha: 'Alpha' }, pinned: [] } },
+      onDuplicateDocument: (_workspaceId, path, request) => asked.push([path, request]),
+    })
+
+    render(<DaemonIndexPage daemonBaseUrl={DAEMON_BASE_URL} onOpenDocument={vi.fn()} />)
+    const card = (await screen.findByText('Alpha')).closest('button') as HTMLElement
+    fireEvent.contextMenu(card, { clientX: 40, clientY: 40 })
+    const menu = await screen.findByRole('menu', { name: 'Document actions' })
+    fireEvent.click(within(menu).getByRole('menuitem', { name: 'Duplicate without comments' }))
+
+    await waitFor(() => expect(asked).toEqual([['alpha', { withoutAnnotations: true }]]))
   })
 
   it('a second Duplicate press while one is in flight starts no second copy', async () => {
@@ -917,7 +943,7 @@ describe('DaemonIndexPage', () => {
         'ws-a': [{ path: 'alpha', name: 'Alpha', updatedAt: new Date().toISOString() }],
       },
       namesByWorkspace: { 'ws-a': { documents: { alpha: 'Alpha' }, pinned: [] } },
-      onDuplicateDocument: () => jsonResponse({ title: 'Not found' }, 404),
+      onDuplicateDocument: () => jsonResponse({ error: 'refused', message: 'Not found' }, 404),
     })
     render(<DaemonIndexPage daemonBaseUrl={DAEMON_BASE_URL} onOpenDocument={vi.fn()} />)
     await selectCard('Alpha')
@@ -1033,7 +1059,7 @@ describe('DaemonIndexPage', () => {
     const onOpenDocument = vi.fn()
 
     render(<DaemonIndexPage daemonBaseUrl={DAEMON_BASE_URL} onOpenDocument={onOpenDocument} />)
-    await screen.findByText('untitled')
+    await screen.findByText('Untitled')
 
     await pickNewDocumentKind('spatial')
 
@@ -1081,7 +1107,7 @@ describe('DaemonIndexPage', () => {
         created.push(JSON.parse(String(init.body)).path as string)
         return Promise.resolve(
           jsonResponse(
-            { workspaceId: 'ws-a', documentId: '01J9ZC8XK4PQRS7TVWXY0ABCDE', path: 'untitled' },
+            { workspaceId: WS_ULID, documentId: '01J9ZC8XK4PQRS7TVWXY0ABCDE', path: 'untitled' },
             201,
           ),
         )
@@ -1142,7 +1168,7 @@ describe('DaemonIndexPage', () => {
 
     resolveCreate?.(
       jsonResponse(
-        { workspaceId: 'ws-a', documentId: '01J9ZC8XK4PQRS7TVWXY0ABCDE', path: 'untitled' },
+        { workspaceId: WS_ULID, documentId: '01J9ZC8XK4PQRS7TVWXY0ABCDE', path: 'untitled' },
         201,
       ),
     )
@@ -1165,12 +1191,14 @@ describe('DaemonIndexPage', () => {
         const path = JSON.parse(String(init?.body ?? '{}')).path as string
         created.push(path)
         if (serverPaths.includes(path)) {
-          return Promise.resolve(jsonResponse({ title: `Document "${path}" already exists` }, 409))
+          return Promise.resolve(
+            jsonResponse({ error: 'refused', message: `Document "${path}" already exists` }, 409),
+          )
         }
         serverPaths = [...serverPaths, path]
         return Promise.resolve(
           jsonResponse(
-            { workspaceId: 'ws-a', documentId: '01J9ZC8XK4PQRS7TVWXY0ABCDE', path },
+            { workspaceId: WS_ULID, documentId: '01J9ZC8XK4PQRS7TVWXY0ABCDE', path },
             201,
           ),
         )
@@ -1204,7 +1232,7 @@ describe('DaemonIndexPage', () => {
     // The failed create re-reads the list, which now shows the colliding
     // canvas — the page leaves the onboarding state and mounts the panel,
     // whose own create button must not repeat the losing path.
-    await screen.findByText('untitled')
+    await screen.findByText('Untitled')
     await pickNewDocumentKind('spatial')
 
     await waitFor(() => expect(created).toEqual(['untitled', 'untitled-2']))
@@ -1421,7 +1449,7 @@ describe('DaemonIndexPage', () => {
           return rows
         },
       },
-      onDeleteDocument: () => jsonResponse({ title: 'Canvas not found' }, 404),
+      onDeleteDocument: () => jsonResponse({ error: 'refused', message: 'Canvas not found' }, 404),
     })
 
     render(<DaemonIndexPage daemonBaseUrl={DAEMON_BASE_URL} onOpenDocument={vi.fn()} />, {
@@ -1861,7 +1889,8 @@ describe('the workspace names the page', () => {
       },
       onDeleteDocument: (_ws, path) => {
         attempts.push(path)
-        if (path === 'beta' && betaFails) return jsonResponse({ title: 'nope' }, 500)
+        if (path === 'beta' && betaFails)
+          return jsonResponse({ error: 'refused', message: 'nope' }, 500)
         rows = rows.filter((r) => r.path !== path)
         return undefined
       },
@@ -1915,7 +1944,7 @@ describe('the workspace names the page', () => {
         },
       },
       onDeleteDocument: (_ws, path) => {
-        if (path === 'beta') return jsonResponse({ title: 'nope' }, 500)
+        if (path === 'beta') return jsonResponse({ error: 'refused', message: 'nope' }, 500)
         rows = rows.filter((r) => r.path !== path)
         return undefined
       },
@@ -1963,7 +1992,7 @@ describe('the workspace names the page', () => {
         },
       },
       onDeleteDocument: (_ws, path) => {
-        if (path === 'beta') return jsonResponse({ title: 'not found' }, 404)
+        if (path === 'beta') return jsonResponse({ error: 'refused', message: 'not found' }, 404)
         rows = rows.filter((r) => r.path !== path)
         return undefined
       },

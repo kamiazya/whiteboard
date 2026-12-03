@@ -24,16 +24,17 @@ import { bootSelfHostDeps } from '../di/boot-self-host-deps.js'
 import { resetDataDirForTests, setDataDirForTests } from '../shared/data-dir-secure.js'
 import { PACKAGE_VERSION } from '../shared/package-version.js'
 import { createApp } from './app.js'
+import { documentIdAt, documentOf } from './routes/_test-helpers.js'
+import { editWorkspaceRecord } from './store/_test-workspace-record.js'
 import { disposeAutoCompact, uninstallAutoCompact } from './store/auto-compact.js'
 import { clearDbCacheForTests, closeDb } from './store/db/index.js'
-import { clearDocCacheForTests } from './store/doc-cache.js'
 import { loadWorkspaceNames } from './store/names-store.js'
 import { storeScope } from './store/store-scope.js'
 import { _clearWorkspaceDocCacheForTests } from './store/workspace-doc-cache.js'
 
-const WS = 'ws-1'
+const WS = '01ZVM89A4A1V9FS03Z9J64KEK1'
 const MARK = 'only-in-served'
-const SERVED_ONLY_WORKSPACE = 'ws-only-in-served'
+const SERVED_ONLY_WORKSPACE = '0167ZVW5JTK6PNPG242QD3F8DE'
 
 let served: string
 let ambient: string
@@ -49,7 +50,6 @@ beforeEach(async () => {
 afterEach(async () => {
   uninstallAutoCompact()
   await disposeAutoCompact()
-  clearDocCacheForTests()
   _clearWorkspaceDocCacheForTests()
   await closeDb(served)
   await closeDb(ambient)
@@ -76,10 +76,12 @@ async function bootBoth() {
   await boot.serverDeps.documentIndex.createWorkspace({ workspaceId: SERVED_ONLY_WORKSPACE })
   // The served `note` carries a node, so a read that landed on the ambient
   // one is told apart from one that did not by what it drew or counted.
-  const doc = await boot.serverDeps.liveDocuments.get(WS, 'note')
+  const doc = await documentOf(boot.serverDeps, WS, 'note')
   writeSpatialNode(doc, textNode({ id: 'n1', x: 0, y: 0, width: 120, height: 40, text: MARK }))
-  await boot.serverDeps.liveDocuments.save(WS, 'note', doc, { overwrite: true })
-  const version = await boot.serverDeps.versions.save(WS, 'note', doc, { auto: false })
+  await boot.serverDeps.liveDocuments.create(WS, 'note', doc.export({ mode: 'snapshot' }), {
+    overwrite: true,
+  })
+  const version = await boot.serverDeps.versions.save(WS, 'note', { auto: false })
   const app = createApp({
     authMode: 'local-daemon',
     serverDeps: boot.serverDeps,
@@ -112,16 +114,18 @@ function json(body: unknown): RequestInit {
 
 describe('createApp over a dir the process global does not name', () => {
   it('lists the versions the served dir holds', async () => {
-    const { app, version } = await bootBoth()
-    const res = await app.request(`/api/workspaces/${WS}/documents/note/versions`)
+    const { app, boot, version } = await bootBoth()
+    const noteId = await documentIdAt(boot.serverDeps, WS, 'note')
+    const res = await app.request(`/api/workspaces/${WS}/documents/${noteId}/versions`)
     const body = (await res.json()) as { versions: { id: string }[] }
     expect(body.versions.map((v) => v.id)).toEqual([version.id])
   })
 
   it('writes a manual save of the served document into the served database only', async () => {
     const { app, boot, other } = await bootBoth()
+    const noteId = await documentIdAt(boot.serverDeps, WS, 'note')
     const res = await app.request(
-      `/api/workspaces/${WS}/documents/note/versions`,
+      `/api/workspaces/${WS}/documents/${noteId}/versions`,
       json({ label: 'manual' }),
     )
     expect(res.status).toBe(200)
@@ -178,28 +182,21 @@ describe('createApp over a dir the process global does not name', () => {
     expect(await readdir(files)).toEqual([])
   })
 
-  it('reports the served workspaces, documents and cache on the debug dump', async () => {
-    const { app, boot } = await bootBoth()
-    // Resident in the served cache, and nowhere in the ambient one.
-    await boot.serverDeps.liveDocuments.get(WS, MARK)
+  it('reports the served workspaces and documents on the debug dump', async () => {
+    const { app } = await bootBoth()
     const res = await app.request('/api/debug')
     const body = (await res.json()) as {
-      workspaces: { workspaceId: string; documents: { path: string; cached: boolean }[] }[]
-      cache: { keys: string[] }
+      workspaces: { workspaceId: string; documents: { path: string }[] }[]
     }
     // Both halves of the listing: which workspaces exist, then which documents.
     expect(body.workspaces.map((w) => w.workspaceId)).toContain(SERVED_ONLY_WORKSPACE)
     const ws = body.workspaces.find((w) => w.workspaceId === WS)
     expect(ws?.documents.map((d) => d.path)).toContain(MARK)
-    expect(ws?.documents.find((d) => d.path === MARK)?.cached).toBe(true)
-    expect(body.cache.keys).toContain(`${WS}/${MARK}`)
   })
 
   it('reads the last compaction stamp off the served dir', async () => {
-    const { app, boot } = await bootBoth()
-    const workspaceDoc = await boot.serverDeps.workspaceDocuments.get(WS)
-    setWorkspaceLastCompactedAt(workspaceDoc, 1_234_567)
-    await boot.serverDeps.workspaceDocuments.save(WS, workspaceDoc)
+    const { app, scope } = await bootBoth()
+    await editWorkspaceRecord(WS, (record) => setWorkspaceLastCompactedAt(record, 1_234_567), scope)
 
     const res = await app.request('/api/runtime/storage')
     expect(((await res.json()) as { lastAutoCompactedAt: number | null }).lastAutoCompactedAt).toBe(
@@ -212,13 +209,13 @@ describe('createApp over a dir the process global does not name', () => {
     [2_000, 1_000],
   ] as const) {
     it(`reports the newest compaction stamp across workspaces (${first} then ${second})`, async () => {
-      const { app, boot } = await bootBoth()
-      const a = await boot.serverDeps.workspaceDocuments.get(WS)
-      setWorkspaceLastCompactedAt(a, first)
-      await boot.serverDeps.workspaceDocuments.save(WS, a)
-      const b = await boot.serverDeps.workspaceDocuments.get(SERVED_ONLY_WORKSPACE)
-      setWorkspaceLastCompactedAt(b, second)
-      await boot.serverDeps.workspaceDocuments.save(SERVED_ONLY_WORKSPACE, b)
+      const { app, scope } = await bootBoth()
+      await editWorkspaceRecord(WS, (a) => setWorkspaceLastCompactedAt(a, first), scope)
+      await editWorkspaceRecord(
+        SERVED_ONLY_WORKSPACE,
+        (b) => setWorkspaceLastCompactedAt(b, second),
+        scope,
+      )
 
       const res = await app.request('/api/runtime/storage')
       expect(
@@ -246,8 +243,9 @@ describe('createApp over a dir the process global does not name', () => {
   })
 
   it('exports the served document, not the ambient one of the same address', async () => {
-    const { app } = await bootBoth()
-    const res = await app.request(`/api/w/${WS}/document/note/export-svg`, json({}))
+    const { app, boot } = await bootBoth()
+    const noteId = await documentIdAt(boot.serverDeps, WS, 'note')
+    const res = await app.request(`/api/workspaces/${WS}/documents/${noteId}/export-svg`, json({}))
     expect(res.status).toBe(200)
     const { filePath } = (await res.json()) as { filePath: string }
     expect(await readFile(filePath, 'utf-8')).toContain(MARK)

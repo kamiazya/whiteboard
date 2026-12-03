@@ -119,9 +119,10 @@ describe('SourcePane markdown ergonomics (real browser)', () => {
     const { onChange, editable } = mountEditor()
     await focusEditable(editable)
     // First Enter continues to "- "; the second, on the now-empty item,
-    // deletes the marker and leaves the caret on the emptied line.
+    // deletes the marker and leaves a blank line, so "after" is a paragraph
+    // rather than a lazy continuation of "one".
     await userEvent.keyboard('- one{Enter}{Enter}after')
-    expect(lastValue(onChange)).toBe('- one\nafter')
+    expect(lastValue(onChange)).toBe('- one\n\nafter')
   })
 
   it('Enter on an empty quote line leaves the quote', async () => {
@@ -164,5 +165,22 @@ describe('SourcePane markdown ergonomics (real browser)', () => {
     await userEvent.keyboard(mod('a'))
     await userEvent.keyboard(mod('e'))
     expect(lastValue(onChange)).toBe('`code`')
+  })
+
+  it('Mod-Enter cycles a task and says what it did', async () => {
+    const { onChange, editable } = mountEditor()
+    await focusEditable(editable)
+    await userEvent.keyboard('buy milk')
+    const said = () => document.querySelector('[data-testid="source-task-announcement"]')
+    await userEvent.keyboard(mod('{Enter}'))
+    await vi.waitFor(() => expect(lastValue(onChange)).toBe('- [ ] buy milk'))
+    expect(said()?.getAttribute('role')).toBe('status')
+    expect(said()?.textContent?.trim()).toBe('Task unchecked')
+    await userEvent.keyboard(mod('{Enter}'))
+    await vi.waitFor(() => expect(lastValue(onChange)).toBe('- [x] buy milk'))
+    expect(said()?.textContent?.trim()).toBe('Task checked')
+    await userEvent.keyboard(mod('{Enter}'))
+    await vi.waitFor(() => expect(lastValue(onChange)).toBe('- buy milk'))
+    expect(said()?.textContent?.trim()).toBe('Task removed')
   })
 })

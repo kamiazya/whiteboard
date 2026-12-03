@@ -14,6 +14,7 @@
 // The numbers are pinned EXACTLY. An improvement has to be as loud as a
 // regression, because the point is that someone says why it moved.
 
+import { testLayoutCore } from '@kamiazya/whiteboard-canvas-render/test-utils/node-core'
 import { writeCoreFacets, writeDocumentKind, writeFacets } from '@kamiazya/whiteboard-loro-adapter'
 import type { SpatialCanvas } from '@kamiazya/whiteboard-model'
 import { textNode } from '@kamiazya/whiteboard-model/test-utils'
@@ -45,7 +46,10 @@ import { InMemoryDocumentStore } from '@kamiazya/whiteboard-ports/test-utils'
 import { liveDocuments } from '../store/live-documents.js'
 import { registerDocumentTools } from './document-tools.js'
 
+// The errands address the workspace as a model would, by its segment; the
+// harness keys it by the canonical id every keeper stores.
 const WORKSPACE_ID = 'ws-count'
+const WORKSPACE_KEY = '01H8XJZ9K5N4M3P2Q1R0S9TWSC'
 const SEED_CANVAS: SpatialCanvas = {
   nodes: [textNode({ id: 'n1', x: 0, y: 0, width: 120, height: 60, text: 'seeded' })],
   edges: [],
@@ -72,10 +76,11 @@ async function harness(
   const documentStore = new InMemoryDocumentStore()
   const documentIndex = new InMemoryDocumentIndex()
   const documentIds: string[] = []
+  documentIndex.seedWorkspace({ workspaceId: WORKSPACE_KEY, segment: WORKSPACE_ID })
   const save = async (documentId: string, doc: LoroDoc) => {
     const { manifest, chunks } = chunkSnapshot(doc.export({ mode: 'snapshot' }), 1_000_000)
     await documentStore.saveSnapshot({
-      docRef: { kind: 'document', workspaceId: WORKSPACE_ID, documentId },
+      docRef: { kind: 'document', workspaceId: WORKSPACE_KEY, documentId },
       manifest,
       chunks,
       frontier: doc.oplogVersion().encode() as Uint8Array<ArrayBuffer>,
@@ -85,7 +90,7 @@ async function harness(
     const documentId = seedId(i)
     documentIds.push(documentId)
     documentIndex.seed({
-      workspaceId: WORKSPACE_ID,
+      workspaceId: WORKSPACE_KEY,
       documentId,
       path: `doc-${i}`,
       kind: seedKind,
@@ -98,7 +103,7 @@ async function harness(
     // conversation's calls into this one's count.
     const libraryId = seedId(900)
     documentIndex.seed({
-      workspaceId: WORKSPACE_ID,
+      workspaceId: WORKSPACE_KEY,
       documentId: libraryId,
       path: STENCIL_LIBRARY_PATH,
       kind: 'markdown',
@@ -116,9 +121,9 @@ async function harness(
     blobStore: {} as never,
     documentIndex,
     versions: new FakeVersionHistory(),
-    // The daemon's own seam: every mutating tool takes its write lock.
-    liveDocuments: liveDocuments(),
+    liveDocuments: liveDocuments(), // the daemon's own seam: every mutating tool takes its write lock
     facetRegistry: bundledFacetRegistry,
+    layoutCore: async () => testLayoutCore(),
   } as never)
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair()
   await server.connect(serverSide)
@@ -203,7 +208,7 @@ describe('what an errand costs in tool calls', () => {
         // complete. A total is what makes a cut visible.
         calls: 2,
         requestBytes: 1592,
-        responseBytes: 3394,
+        responseBytes: 3334, // -60: wb_canvas_edit's answer no longer carries an always-empty `touched.comments` (the batch has no comment verb) nor the snapshot's `comments` (wb_document_get reads threads whole)
       },
       // A DISCOVERY errand (足場4b): learn what this workspace's own stencil
       // library defines, then wear one of its ids. Two calls, and the id is
@@ -320,7 +325,10 @@ describe('what an errand costs in tool calls', () => {
         // the call count does not move.
         // Then 14,226 -> 14,256: +30 because wb_facet_list's schema for
         // `visual.axes/v0` now states its 64-axis `maxItems`.
-        responseBytes: 14256,
+        // Then 14,256 -> 14,966: +710 for `visual.stroke/v0`, how heavy a
+        // stroke is drawn — one two-value field on one target, so near the
+        // floor a facet costs the listing, the same price `visual.ink/v0` paid.
+        responseBytes: 14906, // -60: wb_canvas_edit's answer no longer carries an always-empty `touched.comments` (the batch has no comment verb) nor the snapshot's `comments` (wb_document_get reads threads whole)
       },
       // Axis B on a read, now consolidated. `wb_document_list` answers with
       // METADATA only — id, path, name, kind, updatedAt, shadowed — so the
@@ -414,7 +422,11 @@ describe('what an errand costs in tool calls', () => {
         // bytes a dressed box. This is the price of the snapshot telling
         // the truth about what a node wears: before, the answer to "dress
         // six boxes" never said they were dressed. One call either way.
-        responseBytes: 3480,
+        // Then 3,480 -> 3,926: +446, every bundled stencil now carries a
+        // badge symbol and the dress writes it beside the stencil facet, so
+        // six symbol facets ride in the echoed board — about 75 bytes a box.
+        // Same one call; the extra bytes are the badge saying what it is.
+        responseBytes: 3866, // -60: wb_canvas_edit's answer no longer carries an always-empty `touched.comments` (the batch has no comment verb) nor the snapshot's `comments` (wb_document_get reads threads whole)
       },
       // 2,060 -> 2,056 when an auto-placed box took the board's own width
       // instead of a flat 260. Four bytes, and what they are worth reading
@@ -429,7 +441,7 @@ describe('what an errand costs in tool calls', () => {
       'make a group hold exactly three boxes': {
         calls: 1,
         requestBytes: 549,
-        responseBytes: 2134,
+        responseBytes: 2074, // -60: wb_canvas_edit's answer no longer carries an always-empty `touched.comments` (the batch has no comment verb) nor the snapshot's `comments` (wb_document_get reads threads whole)
       },
     })
   })

@@ -1,9 +1,9 @@
 import { MARKDOWN_MAX_CHARS, nodeText } from '@kamiazya/whiteboard-model'
 import { describe, expect, it } from 'vitest'
 import { createServer } from '../create-server.js'
-import { loadDocument } from '../document-io.js'
 import type { ServerDeps } from '../server-deps.js'
 import { makeTestDeps } from '../test-utils/make-test-deps.js'
+import { readStoredDocument } from '../test-utils/stored-document.js'
 import { backlinksOutputSchema } from './backlinks.js'
 import { createCanvasEditTool } from './canvas-edit.js'
 import { wbDocumentCreate } from './document-crud.js'
@@ -12,7 +12,7 @@ import { createDocumentSetOperation } from './document-set.js'
 import { createFacetSetTool } from './facet-set.js'
 import { linkifyMentionsOutputSchema } from './linkify-mentions.js'
 
-const WS = 'ws-1'
+const WS = '01ZVM89A4A1V9FS03Z9J64KEK1'
 
 function makeDeps(): ServerDeps {
   return makeTestDeps()
@@ -96,7 +96,8 @@ describe('POST /linkify-mentions', () => {
     const deps = makeDeps()
     const h = await harness(deps)
     const target = await h.create('target', 'markdown', 'Dup')
-    await h.create('rival', 'markdown', 'Dup')
+    // In another folder: siblings may not share a name.
+    await h.create('other/rival', 'markdown', 'Dup')
     const src = await h.create('src', 'markdown')
     await h.writeBody(src.documentId, 'about Dup here')
     expect((await h.linkify(src.documentId, target.documentId)).body).toEqual({ linked: 1 })
@@ -186,7 +187,7 @@ describe('POST /linkify-mentions', () => {
 
     expect((await h.linkify(board.documentId, target.documentId)).body).toEqual({ linked: 1 })
 
-    const { canvas } = await loadDocument(deps, WS, board.documentId)
+    const { canvas } = await readStoredDocument(deps, WS, board.documentId)
     expect(nodeText(canvas.nodes.find((n) => n.id === 'a') ?? canvas.nodes[0]!)).toBe(
       'we depend on [[target|Redis]] heavily',
     )

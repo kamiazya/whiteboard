@@ -38,12 +38,14 @@ import {
   type ReferenceWire,
   referenceWire,
   walkReferences,
+  writtenTargets,
 } from '@kamiazya/whiteboard-canvas-render'
 import { createUniqueNameResolver } from '@kamiazya/whiteboard-codec'
 import { decodeSpatialSnapshot } from '../../lib/decode-spatial-snapshot.js'
 import type { WorkspaceDocumentEntry } from '../../lib/document-entry.js'
 import type { WorkspaceFilesSource } from '../../lib/files-source.js'
 import { imageDataUrl } from '../../lib/image-data-url.js'
+import { decodeNaturalSize, type ImageSize } from '../../lib/image-natural-size.js'
 import { linkEntries, linkTitles } from '../../lib/link-entries.js'
 import { type ReferenceKeyRow, referencesKey } from '../../lib/render-key.js'
 
@@ -95,6 +97,8 @@ const ROW_IMAGES_MAX_BYTES = 512 * 1024
 interface InlinedImage {
   readonly href: string
   readonly bytes: number
+  /** Its natural size, so a stand-alone picture in a note draws at its shape. */
+  readonly size?: ImageSize
 }
 
 /**
@@ -111,7 +115,9 @@ function imageReader(source: WorkspaceFilesSource) {
     const blob = await source.loadImage?.(document, ref)
     if (blob === undefined) return undefined
     const href = await imageDataUrl(blob, ROW_IMAGE_MAX_BYTES)
-    return href === undefined ? undefined : { href, bytes: blob.size }
+    if (href === undefined) return undefined
+    const size = await decodeNaturalSize(href)
+    return { href, bytes: blob.size, ...(size === undefined ? {} : { size }) }
   }
   return (document: WorkspaceDocumentEntry, ref: string): Promise<InlinedImage | undefined> => {
     let inlined = held.get(ref)
@@ -148,7 +154,7 @@ async function inlineRowImages(
     const drawn = image !== undefined && image.bytes <= budget ? image : undefined
     if (drawn !== undefined) {
       budget -= drawn.bytes
-      extras.set(ref, { image: { href: drawn.href } })
+      extras.set(ref, { image: { href: drawn.href, ...drawn.size } })
     }
     rows.push({ target: ref, image: drawn?.href ?? '' })
   })
@@ -193,10 +199,36 @@ export function createRowReferenceReader(
     )
 
     return {
-      wire: referenceWire(graph, { resolveAlias, resolveTitle, extras: images.extras }),
-      key: await referencesKey([...keyRows(graph, resolve, resolveTitle), ...images.rows]),
+      wire: referenceWire(graph, { resolveAlias, resolveTitle, extras: images.extras, seeds }),
+      key: await referencesKey([
+        ...keyRows(graph, resolve, resolveTitle),
+        ...linkRows(writtenTargets({ ...seeds, loaded: graph }), graph, resolve, resolveTitle),
+        ...images.rows,
+      ]),
     }
   }
+}
+
+/**
+ * A row for every target the picture's content WRITES that the walk did not
+ * load: past the loading budget, or below the depth cap. The wire still asks
+ * the tables about it, so its link draws the target's name, and the key has
+ * to change when that name, or what the target resolves to, does.
+ */
+function linkRows(
+  written: readonly string[],
+  graph: ReferenceGraph,
+  resolve: (target: string) => WorkspaceDocumentEntry | undefined,
+  resolveTitle: (documentId: string) => string | undefined,
+): ReferenceKeyRow[] {
+  return written
+    .filter((target) => !graph.has(target))
+    .map((target) => {
+      const entry = resolve(target)
+      if (entry === undefined) return { target }
+      const label = resolveTitle(entry.documentId)
+      return { target, link: entry.documentId, ...(label === undefined ? {} : { label }) }
+    })
 }
 
 function keyRows(

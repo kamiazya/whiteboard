@@ -1,21 +1,21 @@
 import { hasOkfFrontmatter } from '@kamiazya/whiteboard-codec'
-import { writeDocumentKind } from '@kamiazya/whiteboard-loro-adapter'
 import {
   generateDocumentId,
   messageOf,
   namespaceHandleSchema,
   parseWorkspaceAddress,
   SINGLE_PERSON_NAMESPACE,
+  workspaceCanonicalIdSchema,
   workspaceSegmentSchema,
 } from '@kamiazya/whiteboard-model'
 import {
+  hasDocumentFolders,
   hasDocumentPins,
   isWorkspaceSegmentTakenError,
   WorkspaceNotFoundError,
 } from '@kamiazya/whiteboard-ports'
-import { LoroDoc } from 'loro-crdt'
 import type { z } from 'zod'
-import { saveDocumentSnapshot } from '../document-io.js'
+import { withNewDocument } from '../document-session.js'
 import { getLogger } from '../log.js'
 import type { ServerDeps } from '../server-deps.js'
 import { callerNamespaceOf } from './caller-namespace.js'
@@ -93,8 +93,7 @@ function segmentToMint(handle: string, namespace: string): string {
  * chooses, and the handle the caller sent is filed as its `segment`.
  *
  * A handle that cannot BE a segment is refused rather than minted with none
- * — see `WorkspaceSegmentUnusableError` for why that is not the same choice
- * migration 0019 makes when backfilling workspaces that already exist.
+ * — see `WorkspaceSegmentUnusableError`.
  */
 async function mintWorkspace(deps: ServerDeps, handle: string): Promise<string> {
   // The flag has always been an IDEMPOTENT bootstrap — a no-op when the
@@ -215,9 +214,10 @@ async function fillCreatedDocument(
     // the document to be conjured on first write, and nothing could then say
     // what a document is: there is no document yet to ask. The kind is
     // written once, at birth.
-    const doc = new LoroDoc()
-    writeDocumentKind(doc, input.kind)
-    await saveDocumentSnapshot(deps, workspaceId, documentId, doc)
+    await withNewDocument(deps, workspaceId, documentId, async (session) => {
+      session.write([{ op: 'writeDocumentKind', args: { kind: input.kind } }])
+      await session.save()
+    })
 
     // A body is written by DELEGATING to `document.set` rather than by
     // repeating what it does. Its write is not a one-liner — it parses OKF,
@@ -253,6 +253,21 @@ export async function wbDocumentCreate(
   // dropped. A schema only guarantees what something actually runs.
   const input = wbDocumentCreateInputSchema.parse(rawInput)
 
+  // Without `createWorkspace` the address must already name a workspace, so
+  // it arrives here resolved to its canonical id; anything else (a segment or
+  // `<namespace>/<segment>` nothing answered to) names none and is refused
+  // here as unknown, before the keeper's own id parse sees it.
+  if (
+    input.createWorkspace !== true &&
+    !workspaceCanonicalIdSchema.safeParse(input.workspaceId).success
+  ) {
+    throw new WorkspaceNotFoundForCallerError(
+      input.workspaceId,
+      'create',
+      (await deps.knownWorkspaceHandles?.()) ?? [],
+    )
+  }
+
   // Parsed BEFORE anything exists, so a refusal leaves nothing behind. The
   // body is applied by delegating to `document.set` once the document
   // exists, so a malformed one would fail there — leaving an empty
@@ -283,8 +298,10 @@ export async function wbDocumentCreate(
   const sent = input.kind === 'markdown' ? (input.markdown ?? '') : undefined
   const markdown = sent !== undefined && !hasOkfFrontmatter(sent) ? asOkfBody(sent) : sent
 
+  let title: string | undefined
   if (markdown !== undefined) {
     const preflight = parseWritableOkf(markdown)
+    title = preflight.frontmatter.title
     // A tag the workspace's library forbids is refused here for exactly the
     // reason the parse above is: the delegated write below would otherwise
     // refuse it AFTER the mint, leaving an empty document squatting the path
@@ -329,7 +346,14 @@ export async function wbDocumentCreate(
   // which the port says cannot exist. But ADR-0006 point 3 is the older rule
   // and outranks tidiness here — naming must never gate creation — so a
   // caller sending a blank one gets a document, not an error.
-  const name = input.name?.trim()
+  //
+  // A frontmatter `title` with no `name` is the name too, handed to the index
+  // at the create rather than applied after it: an unnamed create is
+  // re-addressed away from a sibling's name and a named one is judged by the
+  // duplicate-name refusal, and only the second is right for a document the
+  // caller did name. `refuseConflictingNames` above has already made the two
+  // agree when both are given.
+  const name = (input.name ?? title)?.trim()
   const entry = await rethrowWorkspaceNotFound(deps, workspaceId, 'create', () =>
     deps.documentIndex.createDocument({
       workspaceId,
@@ -390,6 +414,9 @@ export async function wbDocumentList(
   const pinned = hasDocumentPins(deps.documentIndex)
     ? new Set(await deps.documentIndex.listPinnedDocuments({ workspaceId: input.workspaceId }))
     : undefined
+  const folderNames = hasDocumentFolders(deps.documentIndex)
+    ? await deps.documentIndex.listFolderNames({ workspaceId: input.workspaceId })
+    : []
   return {
     documents: entries.map((entry) => ({
       documentId: entry.documentId,
@@ -400,6 +427,7 @@ export async function wbDocumentList(
       ...(entry.shadowed === undefined ? {} : { shadowed: entry.shadowed }),
       ...(pinned === undefined ? {} : { pinned: pinned.has(entry.documentId) }),
     })),
+    ...(folderNames.length === 0 ? {} : { folderNames }),
   }
 }
 

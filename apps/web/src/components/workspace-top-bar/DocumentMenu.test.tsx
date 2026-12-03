@@ -4,10 +4,16 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { DropdownMenuItem } from '../../components/ui/dropdown-menu.js'
+import type { SceneExportFormat } from '../../hooks/useDocumentSync.js'
+import type { SelectionSource } from '../../lib/spatial/editor-handle.js'
+import type { ExportScope } from '../../lib/spatial/selection-picture.js'
+import { createUserSettingsStore } from '../../lib/user-settings-store.js'
 import { DocumentMenu } from './DocumentMenu'
 
 function renderMenu(props?: {
-  onExport?: (format: 'png' | 'svg') => void
+  onExport?: (format: SceneExportFormat, scope?: ExportScope) => void
+  kind?: 'spatial' | 'markdown'
+  selection?: SelectionSource
   notice?: string | null
   onBookmark?: () => void
   display?: React.ReactNode
@@ -18,8 +24,10 @@ function renderMenu(props?: {
   return render(
     <DocumentMenu
       onExport={props?.onExport}
+      {...(props?.kind === undefined ? {} : { kind: props.kind })}
       {...(props?.onBookmark === undefined ? {} : { onBookmark: props.onBookmark })}
       {...(props?.notice === undefined ? {} : { notice: props.notice })}
+      {...(props?.selection === undefined ? {} : { selection: props.selection })}
       {...(props?.display === undefined ? {} : { display: props.display })}
     >
       {props?.children}
@@ -36,15 +44,62 @@ async function openMenu() {
 
 // A submenu opens on pointerMove over its trigger (Radix's hover intent) —
 // keyboard would work too, but the whole menu is driven by pointer here.
-async function openExportSubmenu() {
+async function openExportSubmenu(firstItem = 'Export as PNG') {
   const trigger = screen.getByRole('menuitem', { name: 'Export…' })
   fireEvent.pointerMove(trigger, { pointerType: 'mouse' })
-  return waitFor(() => expect(screen.getByRole('menuitem', { name: 'Export as PNG' })).toBeTruthy())
+  return waitFor(() => expect(screen.getByRole('menuitem', { name: firstItem })).toBeTruthy())
 }
 
 afterEach(() => {
   cleanup()
   vi.clearAllMocks()
+})
+
+describe('DocumentMenu — picture options', () => {
+  const resolution = () => screen.getByRole('menuitemcheckbox', { name: /2× resolution/ })
+  const background = () => screen.getByRole('menuitemcheckbox', { name: 'With background' })
+
+  it('offers 2× resolution off and With background on, until the person chooses otherwise', async () => {
+    renderMenu({ onExport: vi.fn() })
+    await openMenu()
+    await openExportSubmenu()
+
+    expect(resolution().getAttribute('aria-checked')).toBe('false')
+    expect(background().getAttribute('aria-checked')).toBe('true')
+  })
+
+  it('remembers a toggle in the user settings, and reads it back on the next open', async () => {
+    renderMenu({ onExport: vi.fn() })
+    await openMenu()
+    await openExportSubmenu()
+    fireEvent.pointerUp(resolution())
+    await waitFor(() =>
+      expect(createUserSettingsStore().load().pictureExport?.doubleResolution).toBe(true),
+    )
+    cleanup()
+
+    renderMenu({ onExport: vi.fn() })
+    await openMenu()
+    await openExportSubmenu()
+    expect(resolution().getAttribute('aria-checked')).toBe('true')
+    expect(background().getAttribute('aria-checked')).toBe('true')
+  })
+
+  it('keeps the menu open when a toggle is chosen, so both can be set before exporting', async () => {
+    renderMenu({ onExport: vi.fn() })
+    await openMenu()
+    await openExportSubmenu()
+    fireEvent.pointerUp(background())
+
+    await waitFor(() => expect(background().getAttribute('aria-checked')).toBe('false'))
+    expect(screen.getByRole('menuitem', { name: 'Export as PNG' })).toBeTruthy()
+  })
+
+  it('does not offer the toggles to a document with nothing to export', async () => {
+    renderMenu()
+    await openMenu()
+    expect(screen.queryByRole('menuitemcheckbox')).toBeNull()
+  })
 })
 
 describe('DocumentMenu — export entries', () => {
@@ -80,6 +135,25 @@ describe('DocumentMenu — export entries', () => {
     await waitFor(() => expect(onExport).toHaveBeenCalledWith(format))
   })
 
+  it('names the annotation layer in the two board entries that carry it', async () => {
+    const onExport = vi.fn()
+    renderMenu({ onExport, kind: 'spatial' })
+    await openMenu()
+    await openExportSubmenu()
+
+    expect(screen.getByText('Export as PNG')).toBeTruthy()
+    fireEvent.pointerUp(screen.getByText('Export as SVG (with comments)'))
+    await waitFor(() => expect(onExport).toHaveBeenCalledWith('svg-comments'))
+  })
+
+  it('offers no with-comments entry for a note, which has no annotation layer in its picture', async () => {
+    renderMenu({ onExport: vi.fn(), kind: 'markdown' })
+    await openMenu()
+    await openExportSubmenu('Save as Markdown (.md)')
+
+    expect(screen.queryByText(/with comments/)).toBeNull()
+  })
+
   it('carries a polite status region that is mounted before it speaks', () => {
     const { rerender } = renderMenu()
     const status = screen.getByRole('status')
@@ -113,6 +187,49 @@ describe('DocumentMenu — export entries', () => {
  * a future reader proposing to bring it back here should find the reason
  * it left. This menu carries NO display surface of any shape.
  */
+/** A selection that never changes: what the canvas had selected when the menu opened. */
+function fixedSelection(selectedId: string | null, extraIds: readonly string[] = []) {
+  const value = { selectedId, selectedEdgeId: null, extraIds }
+  return { getSelection: () => value, subscribeSelection: () => () => {} }
+}
+
+describe('DocumentMenu — exporting only the selection', () => {
+  const selectionOnly = () => screen.queryByRole('menuitemcheckbox', { name: /Selection only/ })
+
+  it('offers no selection toggle when the canvas has nothing selected', async () => {
+    renderMenu({ onExport: vi.fn(), kind: 'spatial', selection: fixedSelection(null) })
+    await openMenu()
+    await openExportSubmenu()
+    expect(selectionOnly()).toBeNull()
+  })
+
+  it('exports the picture of the selected nodes once the toggle is on', async () => {
+    const onExport = vi.fn()
+    renderMenu({ onExport, kind: 'spatial', selection: fixedSelection('frame', ['note']) })
+    await openMenu()
+    await openExportSubmenu()
+    fireEvent.pointerUp(selectionOnly() as HTMLElement)
+    await waitFor(() => expect(selectionOnly()?.getAttribute('aria-checked')).toBe('true'))
+
+    fireEvent.pointerUp(screen.getByText('Export as PNG (with comments)'))
+    await waitFor(() =>
+      expect(onExport).toHaveBeenCalledWith('png-comments', { nodeIds: ['frame', 'note'] }),
+    )
+  })
+
+  it('keeps the JSON Canvas save whole, whatever the toggle says', async () => {
+    const onExport = vi.fn()
+    renderMenu({ onExport, kind: 'spatial', selection: fixedSelection('frame') })
+    await openMenu()
+    await openExportSubmenu()
+    fireEvent.pointerUp(selectionOnly() as HTMLElement)
+    await waitFor(() => expect(selectionOnly()?.getAttribute('aria-checked')).toBe('true'))
+
+    fireEvent.pointerUp(screen.getByText('Save as JSON Canvas (.canvas)'))
+    await waitFor(() => expect(onExport).toHaveBeenCalledWith('canvas'))
+  })
+})
+
 describe('DocumentMenu — no display surface', () => {
   it('offers no display row, whatever the page passes', async () => {
     renderMenu({ onExport: vi.fn() })
@@ -187,5 +304,68 @@ describe('DocumentMenu — no link handout', () => {
 
     expect(screen.queryByRole('status', { name: /copy status/i })).toBeNull()
     expect(screen.queryByLabelText(/document link/i)).toBeNull()
+  })
+})
+
+describe('DocumentMenu — saving the document itself', () => {
+  it('offers the markdown file for a note', async () => {
+    const onExport = vi.fn()
+    render(<DocumentMenu onExport={onExport} kind="markdown" />, { container: document.body })
+    await openMenu()
+    await openExportSubmenu('Save as Markdown (.md)')
+
+    expect(screen.queryByRole('menuitem', { name: 'Save as JSON Canvas (.canvas)' })).toBeNull()
+    fireEvent.pointerUp(screen.getByRole('menuitem', { name: 'Save as Markdown (.md)' }))
+    await waitFor(() => expect(onExport).toHaveBeenCalledWith('md'))
+  })
+
+  it('offers the JSON Canvas file for a canvas, not the markdown one', async () => {
+    const onExport = vi.fn()
+    render(<DocumentMenu onExport={onExport} kind="spatial" />, { container: document.body })
+    await openMenu()
+    await openExportSubmenu()
+
+    expect(screen.queryByRole('menuitem', { name: 'Save as Markdown (.md)' })).toBeNull()
+    fireEvent.pointerUp(screen.getByRole('menuitem', { name: 'Save as JSON Canvas (.canvas)' }))
+    await waitFor(() => expect(onExport).toHaveBeenCalledWith('canvas'))
+  })
+})
+
+describe('DocumentMenu — export for a markdown note', () => {
+  it('offers only the Markdown save, with no picture formats or picture options', async () => {
+    renderMenu({ onExport: vi.fn(), kind: 'markdown' })
+    await openMenu()
+    await openExportSubmenu('Save as Markdown (.md)')
+    expect(screen.queryByRole('menuitem', { name: 'Export as PNG' })).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: 'Export as SVG' })).toBeNull()
+    expect(screen.queryByRole('menuitemcheckbox', { name: /resolution/ })).toBeNull()
+    expect(screen.queryByRole('menuitemcheckbox', { name: 'With background' })).toBeNull()
+  })
+})
+
+describe('DocumentMenu — handing a note out', () => {
+  it('says beside the Markdown save that pictures and diagrams stay out of it', async () => {
+    renderMenu({ onExport: vi.fn(), kind: 'markdown' })
+    await openMenu()
+    await openExportSubmenu('Save as Markdown (.md)')
+    const save = screen.getByRole('menuitem', { name: 'Save as Markdown (.md)' })
+    const describedBy = save.getAttribute('aria-describedby') ?? ''
+    expect(document.getElementById(describedBy)?.textContent).toMatch(
+      /pictures and embedded diagrams are not included.*Print \/ Save as PDF/,
+    )
+  })
+
+  it('offers Print / Save as PDF when the page can print, and asks for it', async () => {
+    const onPrint = vi.fn()
+    render(<DocumentMenu kind="markdown" onPrint={onPrint} />, { container: document.body })
+    await openMenu()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Print / Save as PDF…' }))
+    await waitFor(() => expect(onPrint).toHaveBeenCalledOnce())
+  })
+
+  it('offers no print row where the page has none to give', async () => {
+    renderMenu({ onExport: vi.fn(), kind: 'spatial' })
+    await openMenu()
+    expect(screen.queryByRole('menuitem', { name: /Print/ })).toBeNull()
   })
 })

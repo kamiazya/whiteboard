@@ -1,10 +1,11 @@
+import { DisplayNameTakenError } from '@kamiazya/whiteboard-ports'
 import { describe, expect, it } from 'vitest'
 import type { ServerDeps } from '../server-deps.js'
 import { makeTestDeps } from '../test-utils/make-test-deps.js'
 import { DocumentNameConflictError } from './document-crud.errors.js'
 import { wbDocumentCreate } from './document-crud.js'
 
-const WS = 'ws-1'
+const WS = '01ZVM89A4A1V9FS03Z9J64KEK1'
 
 async function makeDeps(): Promise<ServerDeps> {
   const deps = makeTestDeps()
@@ -73,5 +74,49 @@ describe('a name given both as `name` and as frontmatter `title`', () => {
       ...content,
     })
     expect(await nameOf(deps, created.documentId)).toBe(expected)
+  })
+})
+
+describe('a frontmatter `title` with no `name` beside it', () => {
+  const OKF = (title: string) => `---\ntype: note\ntitle: ${title}\n---\nbody`
+
+  it('names the document at the asked path, not an unnamed sibling-avoiding one', async () => {
+    const deps = await makeDeps()
+    await wbDocumentCreate(deps, {
+      workspaceId: WS,
+      path: 'week/other',
+      kind: 'markdown',
+      name: 'plan',
+    })
+
+    const created = await wbDocumentCreate(deps, {
+      workspaceId: WS,
+      path: 'week/plan',
+      kind: 'markdown',
+      markdown: OKF('Weekly'),
+    })
+
+    expect(created.path).toBe('week/plan')
+  })
+
+  it('is refused when a sibling already shows it, and nothing is created', async () => {
+    const deps = await makeDeps()
+    await wbDocumentCreate(deps, {
+      workspaceId: WS,
+      path: 'week/other',
+      kind: 'markdown',
+      name: 'Plan',
+    })
+
+    await expect(
+      wbDocumentCreate(deps, {
+        workspaceId: WS,
+        path: 'week/notes',
+        kind: 'markdown',
+        markdown: OKF(' plan '),
+      }),
+    ).rejects.toThrow(DisplayNameTakenError)
+    const paths = (await deps.documentIndex.listDocuments({ workspaceId: WS })).map((e) => e.path)
+    expect(paths).toEqual(['week/other'])
   })
 })

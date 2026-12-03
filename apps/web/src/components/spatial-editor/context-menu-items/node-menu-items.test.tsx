@@ -15,6 +15,7 @@ import {
 } from '@kamiazya/whiteboard-model/test-utils'
 import { describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
+import { canvasAnnouncement } from '../../../lib/canvas-announcer.js'
 import type { NodeMenuItemsInput } from './node-menu-items.js'
 import { nodeMenuItems } from './node-menu-items.js'
 
@@ -72,7 +73,6 @@ function baseInput(
     missingFileRef: undefined,
     fileRefOptions: undefined,
     facetRegistry: emptyRegistry,
-    selectedAlignableBoxes: () => [],
     imagePicker: {
       input: { current: null },
       request: { current: { backgroundGroupId: null, point: null } },
@@ -94,6 +94,7 @@ function baseInput(
     setDocumentPicker: vi.fn(),
     setFacetPanelOpen: vi.fn(),
     setCommentCompose: vi.fn(),
+    close: vi.fn(),
     ...overrides,
   }
 }
@@ -116,16 +117,23 @@ describe('nodeMenuItems', () => {
     expect(onToggleNodeLock).toHaveBeenCalledWith('a', false)
   })
 
-  it('offers Group selection only when a multi-selection exists (extraIds non-empty)', () => {
+  it('offers Frame selection on a single node, framing just that node', () => {
     const canvas: SpatialCanvas = { nodes: [textNode], edges: [] }
-    const without = nodeMenuItems(baseInput(textNode, canvas))
-    expect(without.some((item) => labelOf(item) === 'Group selection')).toBe(false)
+    const groupSelection = vi.fn()
+    const items = nodeMenuItems(baseInput(textNode, canvas, { groupSelection }))
+    const groupItem = items.find((item) => labelOf(item) === 'Frame selection')
+    expect(groupItem).toBeDefined()
+    ;(groupItem as { onSelect: () => void }).onSelect()
+    expect(groupSelection).toHaveBeenCalledWith(['a'])
+  })
 
+  it('offers Frame selection over a multi-selection, framing every member', () => {
+    const canvas: SpatialCanvas = { nodes: [textNode], edges: [] }
     const groupSelection = vi.fn()
     const withExtra = nodeMenuItems(
       baseInput(textNode, canvas, { extraIds: new Set(['b']), groupSelection }),
     )
-    const groupItem = withExtra.find((item) => labelOf(item) === 'Group selection')
+    const groupItem = withExtra.find((item) => labelOf(item) === 'Frame selection')
     expect(groupItem).toBeDefined()
     ;(groupItem as { onSelect: () => void }).onSelect()
     expect(groupSelection).toHaveBeenCalledWith(['a', 'b'])
@@ -154,6 +162,76 @@ describe('nodeMenuItems', () => {
     const trio = nodeMenuItems(baseInput(textNode, canvas, { extraIds: new Set(['b', 'c']) }))
     expect(trio.some((item) => labelOf(item) === 'Align')).toBe(true)
     expect(trio.some((item) => labelOf(item) === 'Distribute')).toBe(true)
+  })
+
+  describe('verbs that change the board close the menu and say so', () => {
+    const canvas: SpatialCanvas = { nodes: [textNode], edges: [] }
+    const optionOf = (items: readonly unknown[], row: string, ariaLabel: string) => {
+      const group = items.find((item) => labelOf(item) === row) as {
+        options: { ariaLabel?: string; onSelect: () => void }[]
+      }
+      return group.options.find((option) => option.ariaLabel === ariaLabel)
+    }
+
+    it('Align closes the menu and announces the side', () => {
+      const close = vi.fn()
+      const applyBoxMoves = vi.fn()
+      const items = nodeMenuItems(
+        baseInput(textNode, canvas, {
+          extraIds: new Set(['b', 'c']),
+          close,
+          applyBoxMoves,
+        }),
+      )
+      optionOf(items, 'Align', 'Align left')?.onSelect()
+      expect(applyBoxMoves).toHaveBeenCalledTimes(1)
+      expect(close).toHaveBeenCalledTimes(1)
+      expect(canvasAnnouncement().trim()).toBe('Aligned 3 nodes left')
+    })
+
+    it('Distribute closes the menu and announces the axis', () => {
+      const close = vi.fn()
+      const items = nodeMenuItems(
+        baseInput(textNode, canvas, { extraIds: new Set(['b', 'c']), close }),
+      )
+      optionOf(items, 'Distribute', 'Distribute horizontally')?.onSelect()
+      expect(close).toHaveBeenCalledTimes(1)
+      expect(canvasAnnouncement().trim()).toBe('Distributed horizontally')
+    })
+
+    it('Tidy, Lock and Unlock announce what they did', () => {
+      const onToggleNodeLock = vi.fn()
+      const items = nodeMenuItems(
+        baseInput(textNode, canvas, {
+          extraIds: new Set(['b']),
+          lockEnabled: true,
+          onToggleNodeLock,
+        }),
+      )
+      const say = (label: string) => {
+        const row = items.find((item) => labelOf(item) === label) as { onSelect: () => void }
+        row.onSelect()
+        return canvasAnnouncement().trim()
+      }
+      expect(say('Tidy')).toBe('Already tidy')
+      expect(say('Lock')).toBe('Locked 1 node')
+      const unlock = nodeMenuItems(
+        baseInput(textNode, canvas, { isLocked: () => true, onToggleNodeLock }),
+      )[0] as { onSelect: () => void }
+      unlock.onSelect()
+      expect(canvasAnnouncement().trim()).toBe('Unlocked 1 node')
+    })
+  })
+
+  it('Tidy says it could not tidy a board the core refuses, not that it was already tidy', () => {
+    const nodes = Array.from({ length: 4200 }, (_, i) =>
+      buildTextNode({ id: `n${i}`, x: 0, y: 0, width: 10, height: 10, text: 'N' }),
+    )
+    const crowded: SpatialCanvas = { nodes, edges: [] }
+    const items = nodeMenuItems(baseInput(textNode, crowded, { extraIds: new Set(['n1']) }))
+    const row = items.find((item) => labelOf(item) === 'Tidy') as { onSelect: () => void }
+    row.onSelect()
+    expect(canvasAnnouncement().trim()).toMatch(/^Could not tidy\. /)
   })
 
   it('hides Open canvas for a missing file ref, and offers it for a live one', () => {

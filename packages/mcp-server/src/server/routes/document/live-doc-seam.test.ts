@@ -26,7 +26,9 @@ vi.mock('../../config.js', () => ({
   REPO_ROOT: '/tmp',
 }))
 
-const { resolveTestServerDeps } = await import('../_test-helpers.js')
+const { documentIdAt, resolveTestServerDeps, writeDocumentUpdate } = await import(
+  '../_test-helpers.js'
+)
 const { createDocumentRouter } = await import('../document.js')
 // Pre-load ws.js, mirroring the other route tests' documented cycle
 // workaround for document.ts's dynamic import.
@@ -43,20 +45,26 @@ function updateBytes(nodeIds: readonly string[]): Uint8Array<ArrayBuffer> {
 }
 
 describe('live-doc routes and the deps they were handed', () => {
-  it('POST /update reads and writes through the INJECTED liveDocuments', async () => {
+  it('GET /snapshot reads through the INJECTED liveDocuments and workspaceDocuments', async () => {
     const deps = await resolveTestServerDeps(tmp.dir)
-    await deps.documentIndex.createWorkspace({ workspaceId: 'seam-ws' })
-    const recorded: string[] = []
+    await deps.documentIndex.createWorkspace({ workspaceId: '01FCF6YZ7AZ4K20T4QCA9JJ9QM' })
     const real = deps.liveDocuments
+    const realRecords = deps.workspaceDocuments
+    await writeDocumentUpdate(deps, '01FCF6YZ7AZ4K20T4QCA9JJ9QM', 'canvas-a', updateBytes(['n1']))
+    const recorded: string[] = []
     deps.liveDocuments = {
       ...real,
-      get: async (workspaceId, path) => {
-        recorded.push(`get ${workspaceId}/${path}`)
-        return real.get(workspaceId, path)
+      exists: async (workspaceId, path) => {
+        recorded.push(`exists ${workspaceId}/${path}`)
+        return real.exists(workspaceId, path)
       },
-      save: async (workspaceId, path, doc, options) => {
-        recorded.push(`save ${workspaceId}/${path}`)
-        return real.save(workspaceId, path, doc, options)
+    }
+
+    deps.workspaceDocuments = {
+      ...realRecords,
+      withRecord: (workspaceId, fn) => {
+        recorded.push(`withRecord ${workspaceId}`)
+        return realRecords.withRecord(workspaceId, fn)
       },
     }
 
@@ -66,16 +74,18 @@ describe('live-doc routes and the deps they were handed', () => {
         autoVersionQuietMs: 60_000,
       }),
     )
-    const res = await app.request('/api/w/seam-ws/document/canvas-a/update', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: updateBytes(['n1']),
-    })
+    const documentId = await documentIdAt(deps, '01FCF6YZ7AZ4K20T4QCA9JJ9QM', 'canvas-a')
+    const res = await app.request(
+      `/api/workspaces/01FCF6YZ7AZ4K20T4QCA9JJ9QM/documents/${documentId}/snapshot`,
+    )
 
     expect(res.status).toBe(200)
     // The recorder on the injected deps is the discriminator: a route that
-    // went around the seam to module-level stores persists the same bytes
+    // went around the seam to module-level stores answers the same bytes
     // and leaves this empty.
-    expect(recorded).toEqual(['get seam-ws/canvas-a', 'save seam-ws/canvas-a'])
+    expect(recorded).toEqual([
+      'exists 01FCF6YZ7AZ4K20T4QCA9JJ9QM/canvas-a',
+      'withRecord 01FCF6YZ7AZ4K20T4QCA9JJ9QM',
+    ])
   })
 })

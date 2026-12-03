@@ -8,7 +8,8 @@
 import type { SpatialCanvas } from '@kamiazya/whiteboard-model'
 import { isFrame } from '@kamiazya/whiteboard-model'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
+import { page, userEvent } from 'vitest/browser'
 import { makeEditorHost } from '../../test-utils/spatial-editor-host.js'
 import { rootOf } from '../../test-utils/spatial-editor-root.js'
 
@@ -27,17 +28,17 @@ function soleNodeCentre(canvas: SpatialCanvas) {
   return { x: node.x + node.width / 2, y: node.y + node.height / 2 }
 }
 
-it('Group creates a frame and leaves no editor open', () => {
+it('Group creates a frame and opens no note editor', () => {
   const { Host, latest } = makeEditorHost({ initial: empty, tool: null })
   const { container } = render(<Host />)
 
   openAddMenu(container)
-  fireEvent.click(screen.getByRole('menuitem', { name: 'Group' }))
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Frame' }))
 
   expect(latest.canvas.nodes).toHaveLength(1)
   expect(latest.canvas.nodes[0] !== undefined && isFrame(latest.canvas.nodes[0])).toBe(true)
-  // Group is the creation that needs no typing, which is what makes it the
-  // one these placement tests drive: no editor to dismiss between steps.
+  // Group opens its name editor, not a note editor, which keeps it the
+  // creation these placement tests can drive without a note to dismiss.
   expect(container.querySelector('[data-testid="text-node-editor"]')).toBeNull()
 })
 
@@ -58,7 +59,7 @@ it('dragging a menu entry onto the canvas creates it AT THE DROP POINT, not the 
   const r = root.getBoundingClientRect()
 
   openAddMenu(container)
-  const entry = screen.getByRole('menuitem', { name: 'Group' })
+  const entry = screen.getByRole('menuitem', { name: 'Frame' })
   // Real DragEvents, not fireEvent's synthesised ones: `dataTransfer` is
   // read-only on a DragEvent, so an assigned property never reaches the
   // handler and the drag silently carries nothing.
@@ -104,7 +105,7 @@ it('two creations from the menu do not stack on the same spot', () => {
 
   for (let i = 0; i < 2; i++) {
     openAddMenu(container)
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Group' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Frame' }))
   }
 
   const [first, second] = latest.canvas.nodes
@@ -120,7 +121,7 @@ it('tapping a menu entry keeps placing it at the viewport centre', () => {
   const { container } = render(<Host />)
 
   openAddMenu(container)
-  fireEvent.click(screen.getByRole('menuitem', { name: 'Group' }))
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Frame' }))
 
   const centre = soleNodeCentre(latest.canvas)
   expect(centre.x).toBeCloseTo(400, 0)
@@ -155,7 +156,7 @@ it('nothing is ever parked under the dock', () => {
 
   for (let i = 0; i < 5; i++) {
     openAddMenu(container)
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Group' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Frame' }))
   }
 
   const rootRect = root.getBoundingClientRect()
@@ -177,3 +178,35 @@ function transformOfRoot(container: HTMLElement): string {
   return (container.querySelector('[data-testid="viewport-transform"]') as HTMLElement).style
     .transform
 }
+
+it('Add > Note lays notes out in the order made, a gap clear of each other', async () => {
+  const { Host, latest } = makeEditorHost({ initial: empty, tool: null })
+  const { container } = render(<Host />)
+  const editor = () => container.querySelector('[data-testid="text-node-editor"]')
+  for (const text of ['one', 'two', 'three', 'four']) {
+    await userEvent.click(page.getByRole('button', { name: 'Add' }))
+    await userEvent.click(page.getByRole('menuitem', { name: 'Note' }))
+    await vi.waitFor(() => expect(editor()).not.toBeNull())
+    await userEvent.keyboard(`${text}{Escape}`)
+    await vi.waitFor(() => expect(editor()).toBeNull())
+  }
+
+  const notes = latest.canvas.nodes
+  expect(notes.map((n) => n.resource?.content)).toEqual(['one', 'two', 'three', 'four'])
+  for (const [i, note] of notes.entries()) {
+    for (const other of notes.slice(i + 1)) {
+      const apart =
+        other.x >= note.x + note.width + 32 ||
+        note.x >= other.x + other.width + 32 ||
+        other.y >= note.y + note.height + 32 ||
+        note.y >= other.y + other.height + 32
+      expect(apart, `${note.resource?.content} / ${other.resource?.content}`).toBe(true)
+    }
+  }
+  // Reading order is creation order: each one right of the last, or a row below.
+  for (const [i, note] of notes.slice(1).entries()) {
+    const previous = notes[i] as (typeof notes)[number]
+    const sameRow = note.y === previous.y && note.x > previous.x
+    expect(sameRow || note.y > previous.y + previous.height).toBe(true)
+  }
+})

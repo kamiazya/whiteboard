@@ -22,13 +22,14 @@
 
 import { FacetOption, FacetOptionGroup } from '@kamiazya/whiteboard-facet-ui'
 import { canvasColorSchema } from '@kamiazya/whiteboard-model'
-import { Fragment, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, type ReactNode, useEffect, useRef, useState } from 'react'
 import { HexColorInput, HexColorPicker } from 'react-colorful'
+import { useEdgeClampedPosition } from '../../hooks/use-edge-clamped-position.js'
+import { useOccluder } from '../../hooks/use-occluder.js'
 import { useRestoreFocus } from '../../hooks/use-restore-focus.js'
+import { useRovingMenu } from '../../hooks/use-roving-menu.js'
 import { cn } from '../../lib/utils.js'
-
-/** Gap kept between the menu and the editor edge when nudging it inside. */
-const MENU_EDGE_MARGIN_PX = 4
+import { SheetHeader, SheetScrim } from './context-menu-sheet.js'
 
 interface ContextMenuActionItem {
   readonly kind?: 'action'
@@ -102,38 +103,21 @@ export interface ContextMenuProps {
   readonly items: readonly ContextMenuItem[]
   readonly onClose: () => void
   /**
-   * One catalog, three vessels: 'list' is the right-click reading surface
-   * (icon + label rows); 'grid' is the ⋯ object-action popover, which
-   * renders runs of verbs as icon-only buttons (aria-label + tooltip carry
-   * the name); 'sheet' is the same grid content anchored to the bottom
-   * edge, full width with thicker targets — the touch-first form the ⋯
-   * takes in a narrow editor. Property option rows and separators render
-   * identically in all three, so what is learned in one vessel transfers
-   * to the others.
+   * One catalog, three vessels, every verb an icon-and-label row in each:
+   * 'list' is the point-anchored popover; 'grid' (the ⋯ popover) draws the
+   * same rows; 'sheet' is the same rows anchored to the bottom edge, full
+   * width with 48px targets — the touch-first form. A label is never
+   * dropped for density, so what is learned in one vessel transfers to
+   * the others.
    */
   readonly variant?: 'list' | 'grid' | 'sheet'
-}
-
-/** Consecutive action items collapse into one icon row in the grid vessel. */
-type GridChunk =
-  | { readonly kind: 'grid'; readonly actions: readonly ContextMenuActionItem[] }
-  | { readonly kind: 'item'; readonly item: ContextMenuItem }
-
-function chunkForGrid(items: readonly ContextMenuItem[]): readonly GridChunk[] {
-  const chunks: GridChunk[] = []
-  for (const item of items) {
-    if (item.kind === undefined || item.kind === 'action') {
-      const last = chunks[chunks.length - 1]
-      if (last !== undefined && last.kind === 'grid') {
-        chunks[chunks.length - 1] = { kind: 'grid', actions: [...last.actions, item] }
-      } else {
-        chunks.push({ kind: 'grid', actions: [item] })
-      }
-    } else {
-      chunks.push({ kind: 'item', item })
-    }
-  }
-  return chunks
+  /**
+   * What the menu is about, drawn at the head of a sheet ("Note: Orders",
+   * "Canvas"). A point-anchored popover sits beside its subject and needs no
+   * caption; a sheet covers the bottom of the screen and has to say whose
+   * actions these are.
+   */
+  readonly title?: string
 }
 
 /**
@@ -174,41 +158,29 @@ function CustomColorPanel({
   )
 }
 
-export function ContextMenu({ x, y, items, onClose, variant = 'list', label }: ContextMenuProps) {
+export function ContextMenu({
+  x,
+  y,
+  items,
+  onClose,
+  variant = 'list',
+  label,
+  title,
+}: ContextMenuProps) {
   const menuRef = useRef<HTMLDivElement | null>(null)
   useRestoreFocus()
-  // A menu opened near the editor's right/bottom edge would clip outside it,
-  // so it is nudged back inside once measurable, before paint (no visible jump).
-  const [pos, setPos] = useState({ x, y })
+  const roving = useRovingMenu(menuRef, onClose)
+  const pos = useEdgeClampedPosition(menuRef, x, y, variant === 'sheet')
   const sheet = variant === 'sheet'
-  useLayoutEffect(() => {
-    // A sheet is edge-anchored, not point-anchored — nothing to clamp.
-    if (sheet) return
-    const el = menuRef.current
-    const parent = el?.offsetParent
-    if (el == null || !(parent instanceof HTMLElement)) {
-      setPos((prev) => (prev.x === x && prev.y === y ? prev : { x, y }))
-      return
-    }
-    const clamp = (value: number, max: number) =>
-      Math.max(MENU_EDGE_MARGIN_PX, Math.min(value, max))
-    // Ceil the measured box: offsetWidth/Height round to integers, so a
-    // fractional menu width would overshoot the margin by a subpixel.
-    const menuRect = el.getBoundingClientRect()
-    const next = {
-      x: clamp(x, parent.clientWidth - Math.ceil(menuRect.width) - MENU_EDGE_MARGIN_PX),
-      y: clamp(y, parent.clientHeight - Math.ceil(menuRect.height) - MENU_EDGE_MARGIN_PX),
-    }
-    setPos((prev) => (prev.x === next.x && prev.y === next.y ? prev : next))
-  }, [x, y, sheet])
+  // A sheet covers a strip of the editor: registering it lets every viewport
+  // verb treat that strip as padding, so the pressed node is panned clear.
+  useOccluder(menuRef)
 
   // Which options row's custom-color panel is expanded (by row label).
   const [openCustomColor, setOpenCustomColor] = useState<string | null>(null)
 
-  // Focus the menu on open so Escape works without an extra click, and close
-  // on any pointerdown outside — both standard menu dismissal paths.
+  // Close on any pointerdown outside (focus on open is the roving hook's).
   useEffect(() => {
-    menuRef.current?.focus()
     const onPointerDownAnywhere = (e: PointerEvent) => {
       if (e.target instanceof Element && e.target.closest('[data-context-menu]') !== null) return
       onClose()
@@ -218,96 +190,53 @@ export function ContextMenu({ x, y, items, onClose, variant = 'list', label }: C
   }, [onClose])
 
   return (
-    <div
-      ref={menuRef}
-      data-editor-overlay
-      data-context-menu
-      data-testid="context-menu"
-      data-variant={variant}
-      role="menu"
-      aria-label={label}
-      tabIndex={-1}
-      className={
-        sheet
-          ? 'rounded-t-xl border-t bg-background py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] shadow-lg focus:outline-none'
-          : 'min-w-36 rounded-md border bg-background py-1 shadow-lg focus:outline-none'
-      }
-      // Positioning (incl. stacking) is inline, not utility classes: the
-      // edge-clamping above measures the absolutely-positioned box, and it
-      // must behave the same where the app stylesheet is absent
-      // (browser-mode component tests).
-      // width: max-content keeps the measured size intrinsic — an absolute
-      // box otherwise shrinks to fit the space left of the containing-block
-      // edge, so a menu opened near the edge would measure (and wrap) narrow
-      // and the clamp would compute from the wrong width.
-      style={
-        sheet
-          ? { position: 'absolute', zIndex: 20, left: 0, right: 0, bottom: 0 }
-          : {
-              position: 'absolute',
-              zIndex: 20,
-              width: 'max-content',
-              // max-content alone lets a long options row set a box wider
-              // than the editor, and no clamp can place a box that does not
-              // fit. Measured at 390px: the menu came out 434.6px.
-              maxWidth: '100%',
-              left: pos.x,
-              top: pos.y,
-            }
-      }
-      onKeyDown={(e) => {
-        if (e.key === 'Escape') {
-          e.stopPropagation()
-          onClose()
+    <>
+      {sheet && <SheetScrim />}
+      <div
+        ref={menuRef}
+        data-editor-overlay
+        data-context-menu
+        data-testid="context-menu"
+        data-variant={variant}
+        role="menu"
+        aria-label={label}
+        tabIndex={-1}
+        className={
+          sheet
+            ? 'overflow-y-auto overscroll-contain rounded-t-xl border-t bg-background pb-[max(0.5rem,env(safe-area-inset-bottom))] shadow-lg focus:outline-none'
+            : 'min-w-36 rounded-md border bg-background py-1 shadow-lg focus:outline-none'
         }
-      }}
-    >
-      {(() => {
-        if (variant === 'grid' || variant === 'sheet') {
-          return chunkForGrid(items).map((chunk, index) =>
-            chunk.kind === 'grid' ? (
-              <div
-                key={`grid-${chunk.actions[0]?.label ?? index}`}
-                className={
-                  sheet
-                    ? 'flex flex-wrap gap-1 px-2 py-1'
-                    : 'flex max-w-56 flex-wrap gap-0.5 px-1.5 py-1'
-                }
-              >
-                {chunk.actions.map((action) => (
-                  <button
-                    key={action.label}
-                    type="button"
-                    role="menuitem"
-                    aria-label={action.label}
-                    // The visible name is gone in this vessel; the tooltip is
-                    // the desktop fallback for the icon a reader misreads.
-                    title={action.label}
-                    className={cn(
-                      'flex items-center justify-center rounded transition-colors duration-(--motion-duration-fast) ease-(--motion-ease-out) hover:bg-accent focus-visible:bg-accent focus-visible:outline-none',
-                      // Thumb-zone targets in the sheet, compact in the popover.
-                      sheet ? 'size-12' : 'size-11',
-                      action.danger ? 'text-destructive' : 'text-foreground',
-                    )}
-                    onClick={() => {
-                      onClose()
-                      action.onSelect()
-                    }}
-                  >
-                    <span aria-hidden="true" className="[&>svg]:size-4.5">
-                      {action.icon}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            ) : (
-              renderCatalogItem(chunk.item, index)
-            ),
-          )
+        // Positioning (incl. stacking) is inline, not utility classes: the
+        // edge-clamping above measures the absolutely-positioned box, and it
+        // must behave the same where the app stylesheet is absent
+        // (browser-mode component tests).
+        // width: max-content keeps the measured size intrinsic — an absolute
+        // box otherwise shrinks to fit the space left of the containing-block
+        // edge, so a menu opened near the edge would measure (and wrap) narrow
+        // and the clamp would compute from the wrong width.
+        style={
+          sheet
+            ? // Half the editor at most, scrolling inside: the object the press
+              // was about stays on screen above it.
+              { position: 'absolute', zIndex: 20, left: 0, right: 0, bottom: 0, maxHeight: '50%' }
+            : {
+                position: 'absolute',
+                zIndex: 20,
+                width: 'max-content',
+                // max-content alone lets a long options row set a box wider
+                // than the editor, and no clamp can place a box that does not
+                // fit. Measured at 390px: the menu came out 434.6px.
+                maxWidth: '100%',
+                left: pos.x,
+                top: pos.y,
+              }
         }
-        return items.map(renderCatalogItem)
-      })()}
-    </div>
+        onKeyDown={roving.onKeyDown}
+      >
+        {sheet && <SheetHeader title={title} />}
+        {items.map((item, index) => renderCatalogItem(item, index))}
+      </div>
+    </>
   )
 
   /**
@@ -319,7 +248,7 @@ export function ContextMenu({ x, y, items, onClose, variant = 'list', label }: C
       <Fragment key={item.label}>
         <fieldset
           aria-label={item.label}
-          className="m-0 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-0 p-0 px-3 py-1"
+          className="m-0 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-0 p-0 px-3 py-1 pointer-coarse:[&_button]:min-h-11! pointer-coarse:[&_button]:min-w-11!"
         >
           <span className="text-xs text-muted-foreground">{item.label}</span>
           {/* An options row is a PICKER, so an option pushed past the edge is
@@ -404,9 +333,11 @@ export function ContextMenu({ x, y, items, onClose, variant = 'list', label }: C
         key={item.label}
         type="button"
         role="menuitem"
-        className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm hover:bg-accent focus-visible:bg-accent focus-visible:outline-none ${
-          item.danger ? 'text-destructive' : ''
-        }`}
+        className={cn(
+          'flex w-full items-center gap-2 px-3 py-1.5 pointer-coarse:min-h-11 text-left text-sm hover:bg-accent focus-visible:bg-accent focus-visible:outline-none',
+          sheet && 'min-h-12 px-4 text-base',
+          item.danger && 'text-destructive',
+        )}
         onClick={() => {
           onClose()
           item.onSelect()

@@ -46,7 +46,6 @@ vi.mock('../config.js', () => ({
 }))
 
 const { saveDocument, compactWorkspace } = await import('./document-store.js')
-const { clearDocCacheForTests } = await import('./doc-cache.js')
 const { purgeDanglingFiles } = await import('./file-gc.js')
 const { FileVersionStore } = await import('./version-store.js')
 const { createIsolatedDb } = await import('./db/test-helpers.js')
@@ -59,7 +58,6 @@ let handle: Awaited<ReturnType<typeof createIsolatedDb>>
 beforeEach(async () => {
   tempDir = await mkdtemp(join(tmpdir(), 'branch-pin-price-'))
   handle = await createIsolatedDb({ dataDir: tempDir })
-  clearDocCacheForTests()
 })
 afterEach(async () => {
   await handle.dispose()
@@ -84,7 +82,7 @@ async function seedAgedFile(workspaceId: string, fileId: string, bytes: number):
 }
 
 it('compaction folds to the earliest version alone, with nothing holding it back', async () => {
-  const WS = 'ws-unpinned'
+  const WS = '01Q8Z3ZK6XEBNZS4F9771SCSJJ'
   await saveDocument(WS, 'doc', canvasDoc('early content'), { kind: 'spatial' })
   // The number of later edits is what makes the fold a real gain rather than
   // a rounding error, and it is the count the measurement above was taken at.
@@ -95,7 +93,7 @@ it('compaction folds to the earliest version alone, with nothing holding it back
     })
   }
   const versionStore = new FileVersionStore()
-  await versionStore.save(WS, 'doc', canvasDoc('later content'), { auto: false, label: 'only' })
+  await versionStore.save(WS, 'doc', { auto: false, label: 'only' })
 
   const result = await compactWorkspace(WS, versionStore)
   expect(result.reason).toBe('ok')
@@ -110,7 +108,7 @@ it('compaction folds to the earliest version alone, with nothing holding it back
 })
 
 it('reclaims a file that only a past state of the document references', async () => {
-  const WS = 'ws-files'
+  const WS = '01164BRH3FBV8QWPKB3SGPMDH8'
   await seedAgedFile(WS, 'no-longer-drawn', 4096)
   await saveDocument(WS, 'doc', makeSpatialDocWithImage('no-longer-drawn'), { kind: 'spatial' })
 

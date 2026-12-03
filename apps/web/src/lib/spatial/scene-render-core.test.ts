@@ -1,13 +1,21 @@
 // @vitest-environment node
 
-import { referenceSeams } from '@kamiazya/whiteboard-canvas-render'
+import { referenceSeamsFromWire, referenceWire } from '@kamiazya/whiteboard-canvas-render'
 import { createFixedMeasure } from '@kamiazya/whiteboard-canvas-render/test-utils'
 import type { SpatialCanvas } from '@kamiazya/whiteboard-model'
 import { fileNode, textNode } from '@kamiazya/whiteboard-model/test-utils'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, expectTypeOf, it, vi } from 'vitest'
 import { layoutWithFragments } from '../fragment-requests.js'
-import { renderCanvasForExport } from './scene-render.js'
-import { renderCanvasToSvgWith } from './scene-render-core.js'
+import { type RenderCanvasOptions, renderCanvasForExport } from './scene-render.js'
+import {
+  type RenderCanvasCoreOptions,
+  renderCanvasForExportWith,
+  renderCanvasToSvgWith,
+} from './scene-render-core.js'
+
+/** A reference bundle rebuilt from a wire, as every root builds one: the core carries a wire. */
+const wired = (...args: Parameters<typeof referenceWire>) =>
+  referenceSeamsFromWire(referenceWire(...args))
 
 const measure = createFixedMeasure({ advance: (text) => text.length * 6, ascent: 10, descent: 2 })
 
@@ -30,14 +38,18 @@ const mathBoard: SpatialCanvas = {
 }
 
 describe('renderCanvasToSvgWith', () => {
-  it("draws a text node's math block through the renderMath seam it is handed", () => {
-    const renderMath = vi.fn(() => MATH_FRAGMENT)
-    const { svg } = renderCanvasToSvgWith(mathBoard, { measure, renderMath })
-    expect(renderMath).toHaveBeenCalledWith('x^2')
+  it("draws a text node's math block from the fragment table it is handed", () => {
+    const onFragmentsAsked = vi.fn()
+    const { svg } = renderCanvasToSvgWith(mathBoard, {
+      measure,
+      fragments: [['math:x^2', MATH_FRAGMENT]],
+      onFragmentsAsked,
+    })
     expect(svg).toContain('math-drawn')
+    expect(onFragmentsAsked).not.toHaveBeenCalled()
   })
 
-  it("draws a text node's diagram fence through the renderDiagram seam it is handed", () => {
+  it('hands the sources its table lacks to onFragmentsAsked, drawing their fallback', () => {
     const board: SpatialCanvas = {
       nodes: [
         textNode({
@@ -51,11 +63,17 @@ describe('renderCanvasToSvgWith', () => {
       ],
       edges: [],
     }
-    const { svg } = renderCanvasToSvgWith(board, {
+    const onFragmentsAsked = vi.fn()
+    const { svg } = renderCanvasToSvgWith(board, { measure, fragments: [], onFragmentsAsked })
+    expect(svg).not.toContain('diagram-drawn')
+    expect(onFragmentsAsked).toHaveBeenCalledWith([
+      { kind: 'diagram', lang: 'mermaid', value: 'graph TD; A-->B' },
+    ])
+    const drawn = renderCanvasToSvgWith(board, {
       measure,
-      renderDiagram: (lang) => (lang === 'mermaid' ? DIAGRAM_FRAGMENT : undefined),
+      fragments: [['fence:mermaid:graph TD; A-->B', DIAGRAM_FRAGMENT]],
     })
-    expect(svg).toContain('diagram-drawn')
+    expect(drawn.svg).toContain('diagram-drawn')
   })
 })
 
@@ -70,11 +88,11 @@ describe('renderCanvasForExport through layoutWithFragments', () => {
     }
     const math = vi.fn(async () => MATH_FRAGMENT)
     const diagram = vi.fn(async () => DIAGRAM_FRAGMENT)
-    const references = referenceSeams(
+    const references = wired(
       new Map([[NOTE_ID, { name: 'Note', body: '```mermaid\ngraph TD; C-->D\n```\n' }]]),
     )
     const { svg } = await layoutWithFragments(
-      (seams) => renderCanvasForExport(board, { measure, references, ...seams }),
+      (table) => renderCanvasForExport(board, { measure, references, ...table }),
       { math, diagram },
     )
     expect(math).toHaveBeenCalledTimes(1)
@@ -82,5 +100,32 @@ describe('renderCanvasForExport through layoutWithFragments', () => {
     expect(diagram).toHaveBeenCalledWith('mermaid', 'graph TD; C-->D')
     expect(svg).toContain('math-drawn')
     expect(svg).toContain('diagram-drawn')
+  })
+})
+
+describe('renderCanvasForExportWith', () => {
+  it('leaves the same margin on every side of what it draws', () => {
+    const board: SpatialCanvas = {
+      nodes: [textNode({ id: 'a', x: 40, y: 30, width: 200, height: 80, text: 'Box' })],
+      edges: [],
+    }
+    const { bounds } = renderCanvasForExportWith(board, { measure })
+    const left = 40 - bounds.x
+    const top = 30 - bounds.y
+    const right = bounds.x + bounds.w - 240
+    const bottom = bounds.y + bounds.h - 110
+    expect(Math.min(left, top, right, bottom)).toBeGreaterThanOrEqual(16)
+    expect(right).toBeCloseTo(left)
+    expect(bottom).toBeCloseTo(top)
+  })
+})
+
+describe('the editor surface options', () => {
+  it('carry the reference chrome on the wire, never as a resolveReference function', () => {
+    // A function seam the request gate cannot hand the core: a layout given
+    // one is skipped as `seam:resolveReference` and drawn by the TypeScript.
+    // File-node labels and dangling marks ride the reference wire instead.
+    expectTypeOf<RenderCanvasOptions>().not.toHaveProperty('resolveReference')
+    expectTypeOf<RenderCanvasCoreOptions>().not.toHaveProperty('resolveReference')
   })
 })

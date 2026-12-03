@@ -6,7 +6,8 @@
 import type { SpatialCanvas } from '@kamiazya/whiteboard-model'
 import { groupNode, textNode } from '@kamiazya/whiteboard-model/test-utils'
 import { cleanup, fireEvent, render } from '@testing-library/react'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
+import { canvasAnnouncement } from '../../lib/canvas-announcer.js'
 import { makeEditorHost } from '../../test-utils/spatial-editor-host.js'
 import { rootOf } from '../../test-utils/spatial-editor-root.js'
 
@@ -139,6 +140,30 @@ it('orders a row by its edges: a hub at the end swaps with the nearest box it fa
   expect(byId(latest.canvas, 'near').x).toBe(40)
 })
 
+it('a second edge joining the hub and its nearest box does not swap the hub back', () => {
+  // Two edges to one box are one partner: counted per edge, `near` passed the
+  // two-partner test as a hub too and traded straight back with `hub`.
+  const hubEdge = (id: string, to: string) => ({ id, from: { node: 'hub' }, to: { node: to } })
+  const board: SpatialCanvas = {
+    nodes: [
+      textNode({ id: 'hub', x: 40, y: 40, width: 160, height: 60, text: 'Hub' }),
+      textNode({ id: 'near', x: 264, y: 40, width: 160, height: 60, text: 'Near' }),
+      textNode({ id: 'far', x: 488, y: 40, width: 160, height: 60, text: 'Far' }),
+    ],
+    edges: [hubEdge('e1', 'near'), hubEdge('e2', 'near'), hubEdge('e3', 'far')],
+  }
+  const { Host, latest } = makeEditorHost({ initial: board, size: SIZE, lockedNodes: [] })
+  const { container } = render(<Host />)
+  const root = rootOf(container)
+
+  openMenuOn(root, 700, 500)
+  clickItem(container, 'Tidy canvas')
+
+  expect(byId(latest.canvas, 'hub').x).toBe(264)
+  expect(byId(latest.canvas, 'near').x).toBe(40)
+  expect(byId(latest.canvas, 'far').x).toBe(488)
+})
+
 it('tidies the whole canvas from the empty-space menu', () => {
   const { Host, latest } = makeEditorHost({ initial: initial, size: SIZE, lockedNodes: [] })
   const { container } = render(<Host />)
@@ -151,6 +176,14 @@ it('tidies the whole canvas from the empty-space menu', () => {
   expect(byId(latest.canvas, 'b').x).toBe(40)
   expect(latest.commands).toHaveLength(1)
   expect(latest.commands[0]).toMatchObject({ kind: 'batch' })
+})
+
+it('says what Tidy canvas did once the menu has closed', async () => {
+  const { Host } = makeEditorHost({ initial: initial, size: SIZE, lockedNodes: [] })
+  const { container } = render(<Host />)
+  openMenuOn(rootOf(container), 600, 500)
+  clickItem(container, 'Tidy canvas')
+  await vi.waitFor(() => expect(canvasAnnouncement().trim()).toBe('Tidied 1 note'))
 })
 
 it('grows a group around a member at its edge, in the same undo step as the moves', () => {

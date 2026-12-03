@@ -1,17 +1,8 @@
-import {
-  documentsRemovedSince,
-  documentsTouchedSince,
-  organisationChangedSince,
-  recordTrashEntry,
-  seedNamesFromTitles,
-  stampEditedDocuments,
-  type TouchedDocument,
-} from '@kamiazya/whiteboard-loro-adapter'
-import type { LoroDoc, VersionVector } from 'loro-crdt'
-import { runEvictingOnEngineTrap } from '../document-io.js'
+import type { RecordSession, TouchedDocument } from '@kamiazya/whiteboard-loro-adapter'
+import { runEvictingOnEngineTrap, runEvictingOnEngineTrapLater } from '../document-io.js'
 import { getLogger } from '../log.js'
 import type { ServerDeps } from '../server-deps.js'
-import { importWithinSyncLimits } from './apply-document-update-limit.js'
+import { importWithinSyncLimits } from './sync-update-limit.js'
 import { isSyncWriteRefusal } from './sync-write-refusals.js'
 
 const log = getLogger('workspace-document')
@@ -40,6 +31,13 @@ export interface ApplyWorkspaceDocumentUpdateInput {
   readonly mayPlaceDocuments?: boolean
 }
 
+/** What a since-read names: the version the record stood at, as the engine asks it. */
+type Since = Array<[string, number]>
+
+// The engine answers in the shapes the loro-adapter readers return; this
+// package asserts the type and holds no schema of its own for it.
+const assertedAs = <T>() => ({ parse: (value: unknown) => value as T })
+
 /** A document whose content an applied update wrote. */
 type EditedDocument = Pick<TouchedDocument, 'documentId' | 'path'>
 
@@ -54,13 +52,13 @@ type ApplyWorkspaceDocumentUpdateResult =
  * unsaved: the import already landed in it, and dropping it is what leaves
  * nothing of the refused update.
  */
-function refusePlacement(
-  doc: LoroDoc,
-  since: VersionVector,
+async function refusePlacement(
+  record: RecordSession,
+  since: Since,
   target: Parameters<typeof runEvictingOnEngineTrap>[0],
-): boolean {
-  const placed = runEvictingOnEngineTrap(target, 'importing an update into', () =>
-    organisationChangedSince(doc, since),
+): Promise<boolean> {
+  const placed = await runEvictingOnEngineTrapLater(target, 'importing an update into', () =>
+    record.read({ query: 'organisationChangedSince', args: { since } }, assertedAs<boolean>()),
   )
   if (placed) target.evict()
   return placed
@@ -106,34 +104,43 @@ export async function applyWorkspaceDocumentUpdate(
   deps: Pick<ServerDeps, 'liveDocuments' | 'workspaceDocuments' | 'blobStore'>,
   input: ApplyWorkspaceDocumentUpdateInput,
 ): Promise<ApplyWorkspaceDocumentUpdateResult> {
+  const { workspaceId } = input
+  return deps.liveDocuments.withWriteLock(workspaceId, () =>
+    deps.workspaceDocuments.withRecord(workspaceId, (record) => applyToRecord(deps, input, record)),
+  )
+}
+
+/** The import, the placement check, the trash, the naming and the save, over the record held for the call. */
+async function applyToRecord(
+  deps: Pick<ServerDeps, 'workspaceDocuments' | 'blobStore'>,
+  input: ApplyWorkspaceDocumentUpdateInput,
+  record: RecordSession,
+): Promise<ApplyWorkspaceDocumentUpdateResult> {
   const { workspaceId, update } = input
-  return deps.liveDocuments.withWriteLock(workspaceId, async () => {
-    const doc = await deps.workspaceDocuments.get(workspaceId)
-    const target = droppableRecord(deps, workspaceId)
-    const since = doc.oplogVersion()
-    try {
-      importWithinSyncLimits(doc, update, target, { workspaceRecord: true })
-    } catch (err: unknown) {
-      if (isSyncWriteRefusal(err)) {
-        throw err
-      }
-      log.warning('workspace-document update rejected: the import was refused or not judged', {
-        workspaceId,
-        updateBytes: update.byteLength,
-        err,
-      })
-      return { kind: 'malformed-update' }
-    }
-    // From here the cached record holds the update, so a throw anywhere
-    // before the save completes drops it unsaved: kept, it would ride the
-    // next ordinary save by anyone, unrefused.
-    try {
-      return await keepImported(deps, input, doc, since, target)
-    } catch (err) {
-      target.evict()
+  const target = droppableRecord(deps, workspaceId)
+  const since: Since = record.version().entries.map(({ peer, counter }) => [peer, counter])
+  try {
+    importWithinSyncLimits(record, update, target)
+  } catch (err: unknown) {
+    if (isSyncWriteRefusal(err)) {
       throw err
     }
-  })
+    log.warning('workspace-document update rejected: the import was refused or not judged', {
+      workspaceId,
+      updateBytes: update.byteLength,
+      err,
+    })
+    return { kind: 'malformed-update' }
+  }
+  // From here the cached record holds the update, so a throw anywhere
+  // before the save completes drops it unsaved: kept, it would ride the
+  // next ordinary save by anyone, unrefused.
+  try {
+    return await keepImported(deps, input, record, since, target)
+  } catch (err) {
+    target.evict()
+    throw err
+  }
 }
 
 /**
@@ -152,7 +159,6 @@ function droppableRecord(
       if (dropped) return
       dropped = true
       deps.workspaceDocuments.evict(workspaceId)
-      deps.workspaceDocuments.evictProjections(workspaceId)
     },
   }
 }
@@ -168,27 +174,35 @@ function droppableRecord(
  */
 async function evacuateRemoved(
   blobStore: ServerDeps['blobStore'],
-  doc: LoroDoc,
-  since: VersionVector,
+  record: RecordSession,
+  since: Since,
   target: Parameters<typeof runEvictingOnEngineTrap>[0],
 ): Promise<void> {
   const removed = runEvictingOnEngineTrap(target, 'importing an update into', () =>
-    documentsRemovedSince(doc, since),
+    record.removedSince(since.map(([peer, counter]) => ({ peer, counter }))),
   )
   const deletedAt = Date.now()
-  for (const { documentId, path, name, bytes } of removed) {
+  for (const { documentId, path, name, folderNames, bytes } of removed) {
     const { ref } = await blobStore.put({
       // Copied so the DTO's narrow buffer type is satisfied without a cast.
       bytes: new Uint8Array(bytes),
       contentType: 'application/octet-stream',
     })
-    recordTrashEntry(doc, {
-      documentId,
-      path,
-      ...(name === undefined ? {} : { name }),
-      deletedAt,
-      blob: ref,
-    })
+    record.write([
+      {
+        op: 'recordTrashEntry',
+        args: {
+          entry: {
+            documentId,
+            path,
+            ...(name === undefined ? {} : { name }),
+            ...(folderNames === undefined ? {} : { folderNames }),
+            deletedAt,
+            blob: ref,
+          },
+        },
+      },
+    ])
   }
 }
 
@@ -196,25 +210,37 @@ async function evacuateRemoved(
 async function keepImported(
   deps: Pick<ServerDeps, 'workspaceDocuments' | 'blobStore'>,
   input: ApplyWorkspaceDocumentUpdateInput,
-  doc: LoroDoc,
-  since: VersionVector,
+  record: RecordSession,
+  since: Since,
   target: Parameters<typeof runEvictingOnEngineTrap>[0],
 ): Promise<ApplyWorkspaceDocumentUpdateResult> {
-  if (input.mayPlaceDocuments === false && refusePlacement(doc, since, target)) {
+  if (input.mayPlaceDocuments === false && (await refusePlacement(record, since, target))) {
     return { kind: 'placement-refused' }
   }
-  await evacuateRemoved(deps.blobStore, doc, since, target)
+  await evacuateRemoved(deps.blobStore, record, since, target)
   // Before the save, so the name and the stamp ride the same write and its
   // fan-out hands them back to the replica that made the edit.
-  const touched = runEvictingOnEngineTrap(target, 'importing an update into', () => {
-    const found = documentsTouchedSince(doc, since)
-    seedNamesFromTitles(doc, found)
-    if (input.origin !== 'transfer') stampEditedDocuments(doc, found)
-    return found
-  })
+  const touched = await runEvictingOnEngineTrapLater(
+    target,
+    'importing an update into',
+    async () => {
+      const found = await record.read(
+        { query: 'touchedSince', args: { since } },
+        assertedAs<TouchedDocument[]>(),
+      )
+      // Both writers read what was touched since `since` themselves; the names
+      // and the stamp land as one change.
+      record.write([
+        { op: 'seedNamesFromTitles', args: { since } },
+        ...(input.origin === 'transfer'
+          ? []
+          : [{ op: 'stampEditedDocuments' as const, args: { since, at: Date.now() } }]),
+      ])
+      return found
+    },
+  )
   // Fan-out to subscribers happens inside save.
-  await deps.workspaceDocuments.save(input.workspaceId, doc)
-  deps.workspaceDocuments.evictProjections(input.workspaceId)
+  await record.save()
   const edited = touched
     .filter((each) => each.contentWritten)
     .map(({ documentId, path }) => ({ documentId, path }))
