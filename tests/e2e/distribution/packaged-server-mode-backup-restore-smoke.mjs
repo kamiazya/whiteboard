@@ -11,7 +11,7 @@
 //   3.  Start container A with a fresh source data volume.
 //   4.  Seed via valid JWT:
 //         - workspace + canvas, with one node written through /update
-//         - file blob  (PUT /api/w/:ws/document/:path/file/:fileId)
+//         - file blob  (PUT /api/workspaces/:ws/documents/:documentId/files/:fileId)
 //         - manual version
 //         - workspace display name (PUT /api/workspaces/:ws/name)
 //   5.  Capture snapshot bytes from server A for byte-equality check.
@@ -76,7 +76,7 @@ const CANVAS_NODE_ID = 'smoke-node-1'
 const requireFromServer = createRequire(
   pathToFileURL(resolve(REPO_ROOT, 'packages/mcp-server/package.json')),
 )
-const { LoroDoc } = requireFromServer('loro-crdt')
+const { LoroDoc, LoroMap } = requireFromServer('loro-crdt')
 
 /**
  * The canvas NODES a snapshot carries, as a stable string.
@@ -98,23 +98,36 @@ function canvasNodes(bytes) {
   )
 }
 
-/** A Loro update that puts one node into an otherwise empty canvas. */
-function nodeUpdateBytes() {
-  const doc = new LoroDoc()
-  // `nodes`, keyed by node id, is the shape loro-adapter's readSpatialCanvas
-  // reads; the fields are spatialNodeSchema's text variant. Writing anywhere
-  // else would store bytes the product never looks at.
-  doc.getMap('nodes').set(CANVAS_NODE_ID, {
+/**
+ * The workspace-record update that puts one node into the otherwise empty
+ * root-level canvas at `path`, built on the record as `snapshot` holds it —
+ * what an editor sends to `workspace-document/update`. A document's content
+ * lives on its node in the record's `tree`, under the same keys a standalone
+ * document uses: `nodes`, keyed by node id, is what loro-adapter's
+ * readSpatialCanvas reads, and the fields are spatialNodeSchema's — what the
+ * node SHOWS is a resource (ADR-0038), not a `type`: the pre-ADR-0038 kind
+ * union is a retired stored shape, and the sync judge refuses an update that
+ * writes one with 400.
+ */
+function nodeUpdateBytes(snapshot, path) {
+  const record = new LoroDoc()
+  record.import(snapshot)
+  const from = record.oplogVersion()
+  const node = record
+    .getTree('tree')
+    .roots()
+    .find((root) => root.data.get('segment') === path)
+  if (node === undefined) fail(`scenario 3: no node at "${path}" in the workspace record`)
+  node.data.getOrCreateContainer('nodes', new LoroMap()).set(CANVAS_NODE_ID, {
     id: CANVAS_NODE_ID,
-    type: 'text',
-    text: 'seeded by the backup/restore smoke',
     x: 10,
     y: 20,
     width: 200,
     height: 60,
+    resource: { mimeType: 'text/markdown', content: 'seeded by the backup/restore smoke' },
   })
-  doc.commit()
-  return doc.export({ mode: 'update' })
+  record.commit()
+  return record.export({ mode: 'update', from })
 }
 
 const BACKUP_RESTORE_ENTRY = resolve(
@@ -352,18 +365,28 @@ try {
         documentCount: (list?.documents ?? []).length,
       })
     }
+    // The routes address a document by id; the listing is where a path maps to one.
+    const canvasId = (list?.documents ?? []).find((c) => c.path === CANVAS_PATH)?.documentId
+    if (!canvasId) fail('scenario 3: seeded canvas has no documentId in the listing')
 
     // Put real content in the canvas before capturing it. Without this the
     // smoke backed up an EMPTY document and asserted over its bytes, which
     // could not have caught a backup that dropped canvas content.
+    const recordRes = await authedFetch(
+      serverBaseUrl,
+      `/api/w/${encodeURIComponent(WORKSPACE_ID)}/workspace-document/snapshot`,
+      jwt,
+    )
+    if (!recordRes.ok) fail(`scenario 3: workspace record fetch failed with ${recordRes.status}`)
+    const record = new Uint8Array(await recordRes.arrayBuffer())
     const updateRes = await authedFetch(
       serverBaseUrl,
-      `/api/w/${encodeURIComponent(WORKSPACE_ID)}/document/${encodeURIComponent(CANVAS_PATH)}/update`,
+      `/api/w/${encodeURIComponent(WORKSPACE_ID)}/workspace-document/update`,
       jwt,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/octet-stream' },
-        body: nodeUpdateBytes(),
+        body: nodeUpdateBytes(record, CANVAS_PATH),
       },
     )
     if (!updateRes.ok) fail(`scenario 3: canvas update failed with ${updateRes.status}`)
@@ -371,7 +394,7 @@ try {
     // Capture Loro snapshot bytes (canvas:read).
     const snapshotRes = await authedFetch(
       serverBaseUrl,
-      `/api/w/${encodeURIComponent(WORKSPACE_ID)}/document/${encodeURIComponent(CANVAS_PATH)}/snapshot`,
+      `/api/workspaces/${encodeURIComponent(WORKSPACE_ID)}/documents/${canvasId}/snapshot`,
       jwt,
     )
     if (!snapshotRes.ok) fail(`scenario 3: snapshot fetch failed with ${snapshotRes.status}`)
@@ -381,7 +404,7 @@ try {
     // Upload file blob (files:write).
     const uploadRes = await authedFetch(
       serverBaseUrl,
-      `/api/w/${encodeURIComponent(WORKSPACE_ID)}/document/${encodeURIComponent(CANVAS_PATH)}/file/${FILE_ID}`,
+      `/api/workspaces/${encodeURIComponent(WORKSPACE_ID)}/documents/${canvasId}/files/${FILE_ID}`,
       jwt,
       { method: 'PUT', headers: { 'Content-Type': 'image/png' }, body: MINIMAL_PNG },
     )
@@ -390,7 +413,7 @@ try {
     // Save manual version (versions:write).
     const versionRes = await authedFetch(
       serverBaseUrl,
-      `/api/workspaces/${encodeURIComponent(WORKSPACE_ID)}/documents/${encodeURIComponent(CANVAS_PATH)}/versions`,
+      `/api/workspaces/${encodeURIComponent(WORKSPACE_ID)}/documents/${canvasId}/versions`,
       jwt,
       {
         method: 'POST',
@@ -528,11 +551,13 @@ try {
         documentCount: (list?.documents ?? []).length,
       })
     }
+    const canvasId = (list?.documents ?? []).find((c) => c.path === CANVAS_PATH)?.documentId
+    if (!canvasId) fail('scenario 7: restored canvas has no documentId in the listing')
 
     // Snapshot byte-equality (canvas:read).
     const snapshotRes = await authedFetch(
       serverBaseUrl,
-      `/api/w/${encodeURIComponent(WORKSPACE_ID)}/document/${encodeURIComponent(CANVAS_PATH)}/snapshot`,
+      `/api/workspaces/${encodeURIComponent(WORKSPACE_ID)}/documents/${canvasId}/snapshot`,
       jwt,
     )
     if (!snapshotRes.ok)
@@ -571,7 +596,7 @@ try {
     // File blob (files:read).
     const fileRes = await authedFetch(
       serverBaseUrl,
-      `/api/w/${encodeURIComponent(WORKSPACE_ID)}/document/${encodeURIComponent(CANVAS_PATH)}/file/${FILE_ID}`,
+      `/api/workspaces/${encodeURIComponent(WORKSPACE_ID)}/documents/${canvasId}/files/${FILE_ID}`,
       jwt,
     )
     if (!fileRes.ok) fail(`scenario 7: file GET on restored server failed with ${fileRes.status}`)
@@ -586,7 +611,7 @@ try {
     // Version list (versions:read).
     const versionsRes = await authedFetch(
       serverBaseUrl,
-      `/api/workspaces/${encodeURIComponent(WORKSPACE_ID)}/documents/${encodeURIComponent(CANVAS_PATH)}/versions`,
+      `/api/workspaces/${encodeURIComponent(WORKSPACE_ID)}/documents/${canvasId}/versions`,
       jwt,
     )
     if (!versionsRes.ok)

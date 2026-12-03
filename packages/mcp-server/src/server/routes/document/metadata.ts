@@ -18,7 +18,7 @@ import {
   invalidBodyRefusal,
   STORED_DOCUMENT_ANSWERS,
 } from './_shared.js'
-import { onDocumentsRoute } from './path-route.js'
+import { onDocumentRoute } from './path-route.js'
 
 // User-facing workspace / document names.
 // When unnamed, the UI falls back to session id / path, so the API only returns stored values.
@@ -54,7 +54,6 @@ export function createDocumentMetadataRouter({ scope }: DocumentMetadataRouterOp
     if ('refusal' in address) return address.refusal
     const { workspaceId } = address
     const parsed = await readJsonBody(c, setNameRequestSchema, {
-      voice: 'code',
       refuseShape: (error) => invalidBodyRefusal(error, 'name must be a string'),
     })
     if ('refusal' in parsed) return parsed.refusal
@@ -68,9 +67,8 @@ export function createDocumentMetadataRouter({ scope }: DocumentMetadataRouterOp
     }
   })
 
-  onDocumentsRoute(app, 'put', ['name'], async (c, workspaceId, path) => {
+  onDocumentRoute(app, 'put', '/name', async (c, workspaceId, path) => {
     const parsed = await readJsonBody(c, setNameRequestSchema, {
-      voice: 'code',
       refuseShape: (error) => invalidBodyRefusal(error, 'name must be a string'),
     })
     if ('refusal' in parsed) return parsed.refusal
@@ -85,9 +83,8 @@ export function createDocumentMetadataRouter({ scope }: DocumentMetadataRouterOp
   })
 
   // Idempotently set pin on/off and return the full updated WorkspaceNames payload.
-  onDocumentsRoute(app, 'put', ['pin'], async (c, workspaceId, path) => {
+  onDocumentRoute(app, 'put', '/pin', async (c, workspaceId, path) => {
     const parsed = await readJsonBody(c, setPinnedRequestSchema, {
-      voice: 'code',
       refuseShape: (error) => invalidBodyRefusal(error, 'pinned must be boolean'),
     })
     if ('refusal' in parsed) return parsed.refusal

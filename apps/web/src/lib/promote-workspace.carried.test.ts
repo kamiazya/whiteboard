@@ -11,7 +11,11 @@
  */
 import 'fake-indexeddb/auto'
 import type { PromoteWorkspaceRequest } from '@kamiazya/whiteboard-daemon-client/api-contracts/promotion'
-import { readTrashEntries, writeSpatialCanvas } from '@kamiazya/whiteboard-loro-adapter'
+import {
+  type RecordLease,
+  readTrashEntries,
+  writeSpatialCanvas,
+} from '@kamiazya/whiteboard-loro-adapter'
 import { newImageRef } from '@kamiazya/whiteboard-model'
 import { fileNode } from '@kamiazya/whiteboard-model/test-utils'
 import { StoredDocumentUnreadableError } from '@kamiazya/whiteboard-ports'
@@ -22,14 +26,16 @@ import { clearWhiteboardDb } from '../test-utils/browser-document.js'
 import { claimIsolatedWhiteboardDb } from '../test-utils/isolated-whiteboard-db.js'
 import { jsonResponse } from '../test-utils/json-response.js'
 import { expectLoggedFailure } from '../test-utils/logged-failures.js'
-import { seedWorkspaceDocumentContent } from '../test-utils/seed-workspace-content.js'
+import { watchEngineHandles } from '../test-utils/replica-lease.js'
+import { seedTreeContent } from '../test-utils/seed-workspace-content.js'
+import { BrowserDocumentIndex } from './browser-document-index.js'
 import { ensureBrowserWorkspace } from './browser-document-summary.js'
 import { BrowserVersionStore } from './browser-version-store.js'
 import { BrowserWorkspaceDocs } from './browser-workspace-docs.js'
 import { getBrowserWorkspaceId } from './browser-workspace-id.js'
+import { BrowserWorkspaceRecords } from './browser-workspace-records.js'
 import { readCarriedPlanes } from './carried-planes.js'
 import { DocumentFileStore } from './document-file-store.js'
-import { FoldingBrowserIndex } from './folding-browser-index.js'
 import { IdbBlobStore } from './idb-blob-store.js'
 import { promoteWorkspace } from './promote-workspace.js'
 
@@ -60,8 +66,8 @@ function daemonStub(options: { confirms: boolean }) {
         versionsKept: options.confirms ? (body.versions ?? []).map((each) => each.id) : [],
       })
     }
-    if (url.includes('/file/') && init?.method === 'PUT') {
-      putFiles.push(decodeURIComponent(url.slice(url.indexOf('/document/'))))
+    if (url.includes('/files/') && init?.method === 'PUT') {
+      putFiles.push(decodeURIComponent(url.slice(url.indexOf('/documents/'))))
       return new Response(null, { status: 204 })
     }
     if (url.endsWith('/documents')) return jsonResponse({ documents: [] })
@@ -93,17 +99,17 @@ async function storePicture(id: string) {
 }
 
 async function newWorkspace() {
-  const index = new FoldingBrowserIndex()
+  const index = new BrowserDocumentIndex()
   await ensureBrowserWorkspace(index)
   return { index, workspaceId: getBrowserWorkspaceId() }
 }
 
 /** A canvas at `path` drawing `imageId`, then moved to the trash. */
-async function trashedCanvas(index: FoldingBrowserIndex, path: string, imageId: string) {
+async function trashedCanvas(index: BrowserDocumentIndex, path: string, imageId: string) {
   const workspaceId = getBrowserWorkspaceId()
   const created = await index.createDocument({ workspaceId, path, kind: 'spatial' })
   await storePicture(imageId)
-  expect(await seedWorkspaceDocumentContent(created.documentId, canvasWith(imageId))).toBe(true)
+  await seedTreeContent(created.documentId, canvasWith(imageId))
   await index.deleteDocument({ workspaceId, path })
   return created
 }
@@ -113,7 +119,7 @@ const promote = (fetch: typeof globalThis.fetch) =>
     fetch,
     keeperBaseUrl: BASE,
     workspaceId: 'ws-a',
-    workspaceDocs: new BrowserWorkspaceDocs(),
+    workspaceDocs: new BrowserWorkspaceRecords(),
   })
 
 describe('promoteWorkspace, the planes beside the record', () => {
@@ -122,7 +128,7 @@ describe('promoteWorkspace, the planes beside the record', () => {
     vi.mocked(readCarriedPlanes).mockClear()
   })
 
-  it('sends a workspace holding only trash its entry and uploads its image under its path', async () => {
+  it('reports a picture only a trashed document names and sends nothing for it', async () => {
     const { index } = await newWorkspace()
     const gone = await trashedCanvas(index, 'gone', 'only-in-the-trash')
     const daemon = daemonStub({ confirms: true })
@@ -131,21 +137,35 @@ describe('promoteWorkspace, the planes beside the record', () => {
 
     expect(result).toEqual(expect.objectContaining({ kind: 'ok', leftBehind: [] }))
     expect(daemon.promotes[0]?.trash?.map((each) => each.documentId)).toEqual([gone.documentId])
-    expect(daemon.putFiles).toEqual(['/document/gone/file/only-in-the-trash'])
+    // The id file route resolves live documents only, so there is nothing to
+    // address this picture through.
+    expect(daemon.putFiles).toEqual([])
+    if (result.kind !== 'ok') return
+    expect(result.blobs).toEqual({
+      transferred: [],
+      missing: [],
+      failed: [
+        {
+          fileId: 'only-in-the-trash',
+          reason:
+            'no live document to send that picture through; restore the document on the daemon and move again',
+        },
+      ],
+    })
   })
 
-  it('uploads an image only a saved version names under a live document path', async () => {
+  it('uploads an image only a saved version names under the id of the first live document', async () => {
     const { index, workspaceId } = await newWorkspace()
-    const docs = new BrowserWorkspaceDocs()
     const sketch = await index.createDocument({ workspaceId, path: 'sketch', kind: 'spatial' })
     await storePicture('only-in-a-version')
-    expect(
-      await seedWorkspaceDocumentContent(sketch.documentId, canvasWith('only-in-a-version')),
-    ).toBe(true)
-    const drafted = await new BrowserVersionStore({ docs, index }).save(workspaceId, 'sketch', {
+    await seedTreeContent(sketch.documentId, canvasWith('only-in-a-version'))
+    const drafted = await new BrowserVersionStore({
+      docs: new BrowserWorkspaceRecords(),
+      index,
+    }).save(workspaceId, 'sketch', {
       label: 'as drafted',
     })
-    expect(await seedWorkspaceDocumentContent(sketch.documentId, canvasWith('redrawn'))).toBe(true)
+    await seedTreeContent(sketch.documentId, canvasWith('redrawn'))
     // The live canvas now draws a picture this browser never stored, so the
     // one upload is the picture only the version still draws.
     const daemon = daemonStub({ confirms: true })
@@ -157,17 +177,20 @@ describe('promoteWorkspace, the planes beside the record', () => {
     expect(daemon.promotes[0]?.versions?.map((each) => each.id)).toEqual([drafted.id])
     expect(result.blobs.transferred).toEqual(['only-in-a-version'])
     expect(result.blobs.missing).toEqual(['redrawn'])
-    expect(daemon.putFiles).toEqual(['/document/sketch/file/only-in-a-version'])
+    expect(daemon.putFiles).toEqual([`/documents/${sketch.documentId}/files/only-in-a-version`])
   })
 
   it('lists what could not be read before what the daemon did not confirm', async () => {
     const { index, workspaceId } = await newWorkspace()
     await trashedCanvas(index, 'gone', 'only-in-the-trash')
-    const docs = new BrowserWorkspaceDocs()
     const sketch = await index.createDocument({ workspaceId, path: 'sketch', kind: 'spatial' })
-    expect(await seedWorkspaceDocumentContent(sketch.documentId, canvasWith('live'))).toBe(true)
-    await new BrowserVersionStore({ docs, index }).save(workspaceId, 'sketch', { label: 'one' })
-    const record = await docs.open(workspaceId)
+    await seedTreeContent(sketch.documentId, canvasWith('live'))
+    await new BrowserVersionStore({ docs: new BrowserWorkspaceRecords(), index }).save(
+      workspaceId,
+      'sketch',
+      { label: 'one' },
+    )
+    const record = await new BrowserWorkspaceDocs().open(workspaceId)
     const entry = record === null ? undefined : readTrashEntries(record)[0]
     if (entry === undefined) throw new Error('no trash entry')
     await new IdbBlobStore().delete({ ref: entry.blob })
@@ -263,13 +286,13 @@ describe('promoteWorkspace, the planes beside the record', () => {
 
 const NETWORK_SENTENCE = 'Could not reach the destination (network error).'
 
-function openThrowing(err: unknown): WorkspaceDocs {
-  const docs = new BrowserWorkspaceDocs()
+function openThrowing(err: unknown): WorkspaceDocs<RecordLease> {
+  const docs = new BrowserWorkspaceRecords()
   vi.spyOn(docs, 'open').mockRejectedValue(err)
   return docs
 }
 
-const promoteFrom = (fetch: typeof globalThis.fetch, workspaceDocs: WorkspaceDocs) =>
+const promoteFrom = (fetch: typeof globalThis.fetch, workspaceDocs: WorkspaceDocs<RecordLease>) =>
   promoteWorkspace({ fetch, keeperBaseUrl: BASE, workspaceId: 'ws-a', workspaceDocs })
 
 describe('promoteWorkspace failure reasons', () => {
@@ -345,9 +368,7 @@ describe('promoteWorkspace failure reasons', () => {
     const { index, workspaceId } = await newWorkspace()
     const sketch = await index.createDocument({ workspaceId, path: 'sketch', kind: 'spatial' })
     await storePicture('unreadable-here')
-    expect(
-      await seedWorkspaceDocumentContent(sketch.documentId, canvasWith('unreadable-here')),
-    ).toBe(true)
+    await seedTreeContent(sketch.documentId, canvasWith('unreadable-here'))
     // The record names its bytes; the read of those bytes is what fails.
     vi.spyOn(IdbBlobStore.prototype, 'get').mockRejectedValue(
       new DOMException('the read was refused', 'NotReadableError'),
@@ -365,5 +386,70 @@ describe('promoteWorkspace failure reasons', () => {
     })
     expect(daemon.putFiles).toEqual([])
     await expectLoggedFailure('image could not be read for the move')
+  })
+})
+
+/**
+ * Every engine handle a move opens (the record, a version view, a scratch
+ * document for each trash entry's bytes) is given back, whether the move
+ * lands or fails: a handle left open holds the whole record in memory.
+ */
+async function handlesOpenedAndClosed(run: () => Promise<unknown>) {
+  const watched = await watchEngineHandles()
+  await run()
+  return { opened: watched.minted().length, unaccounted: watched.unaccounted() }
+}
+
+describe('promoteWorkspace gives back every engine handle it opens', () => {
+  beforeEach(clearWhiteboardDb)
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  async function workspaceWithTrashAndVersion() {
+    const { index, workspaceId } = await newWorkspace()
+    await trashedCanvas(index, 'gone', 'only-in-the-trash')
+    const sketch = await index.createDocument({ workspaceId, path: 'sketch', kind: 'spatial' })
+    await seedTreeContent(sketch.documentId, canvasWith('live'))
+    await new BrowserVersionStore({ docs: new BrowserWorkspaceRecords(), index }).save(
+      workspaceId,
+      'sketch',
+    )
+  }
+
+  it('when the move lands', async () => {
+    await workspaceWithTrashAndVersion()
+    const daemon = daemonStub({ confirms: true })
+
+    const handles = await handlesOpenedAndClosed(() => promote(daemon.fetch))
+
+    expect(daemon.promotes).toHaveLength(1)
+    expect(handles.opened).toBeGreaterThanOrEqual(3)
+    expect(handles.unaccounted).toEqual([])
+  })
+
+  it('when the destination cannot be reached', async () => {
+    await workspaceWithTrashAndVersion()
+    const offline = (async () => {
+      throw new TypeError('Failed to fetch')
+    }) as typeof globalThis.fetch
+
+    const handles = await handlesOpenedAndClosed(() => promote(offline))
+
+    expect(handles.opened).toBeGreaterThanOrEqual(1)
+    expect(handles.unaccounted).toEqual([])
+  })
+
+  it('when the planes cannot be read', async () => {
+    await workspaceWithTrashAndVersion()
+    vi.mocked(readCarriedPlanes).mockRejectedValueOnce(new Error('the database closed'))
+
+    const handles = await handlesOpenedAndClosed(() =>
+      promote(daemonStub({ confirms: true }).fetch),
+    )
+
+    expect(handles.opened).toBeGreaterThanOrEqual(1)
+    expect(handles.unaccounted).toEqual([])
+    await expectLoggedFailure('carried planes could not be read')
   })
 })

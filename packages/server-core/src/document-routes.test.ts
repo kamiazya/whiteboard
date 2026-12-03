@@ -167,8 +167,26 @@ describe('canvas CRUD routes', () => {
     expect(apiErrorReason(refused)).toContain('weird: NaN is not yaml-safe')
   })
 
+  it('POST a markdown document whose frontmatter holds a tag refuses it as unparseable, naming the tag', async () => {
+    const app = makeApp()
+    const res = await app.request('/api/v1/workspaces/ws-1/documents', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        path: 'note',
+        kind: 'markdown',
+        markdown: '---\ntype: note\nx: !!set {a, b}\n---\n\nbody\n',
+        createWorkspace: true,
+      }),
+    })
+    expect(res.status).toBe(400)
+    const refused = await res.json()
+    expect(refused).toMatchObject({ error: 'okf_parse_failed' })
+    // The core names the class of a YAML refusal, not the parser's words (owner decision q25).
+    expect(apiErrorReason(refused)).toContain('malformed YAML frontmatter')
+  })
+
   it.each([
-    ['a !!set', 'x: !!set {a, b}', 'x: Set is not yaml-safe'],
     ['an integer past 2^53', 'x: 9007199254740993', 'x: bigint is not yaml-safe'],
   ])('POST a markdown document whose frontmatter holds %s refuses it with the key named', async (_label, line, reason) => {
     const app = makeApp()
@@ -380,17 +398,18 @@ describe('canvas OKF read route', () => {
     // alone. It is still worth guarding: a document whose bytes were deleted,
     // or one written by an older build that created placements lazily, lands
     // here.
+    const WORKSPACE_ID = '01ARZ3NDEKTSV4RRFFQ69G5FAW'
     const store = new InMemoryDocumentStore()
     const documentIndex = new InMemoryDocumentIndex()
     const { app } = createServer(makeTestDeps({ documentStore: store, documentIndex }))
-    await documentIndex.createWorkspace({ workspaceId: 'ws-1' })
+    await documentIndex.createWorkspace({ workspaceId: WORKSPACE_ID })
     const { documentId } = await documentIndex.createDocument({
-      workspaceId: 'ws-1',
+      workspaceId: WORKSPACE_ID,
       path: 'orphan',
       kind: 'spatial',
     })
 
-    const res = await app.request(`/api/v1/workspaces/ws-1/documents/${documentId}/okf`)
+    const res = await app.request(`/api/v1/workspaces/${WORKSPACE_ID}/documents/${documentId}/okf`)
     expect(res.status).toBe(404)
   })
 

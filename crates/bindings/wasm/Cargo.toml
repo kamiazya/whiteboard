@@ -12,7 +12,30 @@ publish.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+serde_json.workspace = true
 wasm-bindgen.workspace = true
+whiteboard-canvas-render = { path = "../../core/canvas-render" }
+whiteboard-codec = { path = "../../core/codec" }
+whiteboard-det = { path = "../../core/det" }
+whiteboard-facet-engine = { path = "../../core/facet-engine" }
+whiteboard-model = { path = "../../core/model" }
+whiteboard-edge-routing = { path = "../../core/edge-routing" }
+whiteboard-plugin-visual = { path = "../../core/plugin-visual", default-features = false }
+whiteboard-scene = { path = "../../core/scene" }
+whiteboard-search = { path = "../../core/search" }
+
+[features]
+# The per-module exports the layer-2 differentials call. Off in every shipped
+# artifact; `cargo xtask dist wasm --oracle` builds the test lanes' artifact.
+oracle-surface = []
 
 [lints]
 workspace = true
+
+# The whole-layout replay compares the core's doubles with the recorded ones,
+# which `serde_json`'s default number parser can read one ulp off.
+[dev-dependencies]
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+whiteboard-proptest = { path = "../../testing/proptest" }
+# An answered SVG is checked against the scene the same answer carries, read back.
+whiteboard-scene = { path = "../../core/scene", features = ["oracle"] }

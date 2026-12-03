@@ -4,6 +4,7 @@ import { apiErrorReason, type ServerDeps } from '@kamiazya/whiteboard-server-cor
 import { LoroDoc } from 'loro-crdt'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  documentIdAt,
   resolveTestServerDeps,
   testDocumentRouterOptions,
   withTempDataDir,
@@ -25,32 +26,38 @@ vi.mock('../../config.js', () => ({
   REPO_ROOT: '/tmp',
 }))
 
-const { clearDocCacheForTests } = await import('../../store/doc-cache.js')
 const { saveDocument, _clearWorkspaceDocCacheForTests } = await import(
   '../../store/document-store.js'
 )
 const { createDocumentRouter } = await import('../document.js')
 
 beforeEach(async () => {
-  await mkdir(join(tmp.dir, 'session1'), { recursive: true })
-  clearDocCacheForTests()
+  await mkdir(join(tmp.dir, '01M8BBN7JS60N0ZAR13NP8SXBF'), { recursive: true })
   _clearWorkspaceDocCacheForTests()
-  await saveDocument('session1', 'canvas-a', new LoroDoc(), { kind: 'spatial' })
+  await saveDocument('01M8BBN7JS60N0ZAR13NP8SXBF', 'canvas-a', new LoroDoc(), { kind: 'spatial' })
 })
-afterEach(() => {
-  clearDocCacheForTests()
-})
+afterEach(() => {})
 
 // Request bodies are strict so that a caller learns a field it sent did not
 // take effect. The refusal is only worth that if it names the field: a newer
 // page posting a field this daemon does not know must not be told that a field
 // it HAD sent was missing, which sends the person to the wrong place.
-const DOC = '/api/workspaces/session1/documents/canvas-a'
+// `{id}` is filled with the seeded document's id when the request is sent.
+const DOC = '/api/workspaces/01M8BBN7JS60N0ZAR13NP8SXBF/documents/{id}'
+let canvasId = ''
+beforeEach(async () => {
+  canvasId = await documentIdAt(serverDeps, '01M8BBN7JS60N0ZAR13NP8SXBF', 'canvas-a')
+})
 
 const routes: readonly [name: string, method: string, path: string, valid: object][] = [
   ['create a workspace', 'POST', '/api/workspaces', { displayName: 'Y' }],
-  ['rename a workspace', 'PATCH', '/api/workspaces/session1', { displayName: 'X' }],
-  ['set a workspace name', 'PUT', '/api/workspaces/session1/name', { name: 'N' }],
+  [
+    'rename a workspace',
+    'PATCH',
+    '/api/workspaces/01M8BBN7JS60N0ZAR13NP8SXBF',
+    { displayName: 'X' },
+  ],
+  ['set a workspace name', 'PUT', '/api/workspaces/01M8BBN7JS60N0ZAR13NP8SXBF/name', { name: 'N' }],
   ['set a document name', 'PUT', `${DOC}/name`, { name: 'N' }],
   ['pin a document', 'PUT', `${DOC}/pin`, { pinned: true }],
   ['save a version', 'POST', `${DOC}/versions`, { label: 'l' }],
@@ -71,7 +78,7 @@ describe('a strict request refuses with the key it did not recognise', () => {
       }),
     )
 
-    const res = await app.request(path, {
+    const res = await app.request(path.replace('{id}', canvasId), {
       method,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...valid, zzz: 1 }),
@@ -89,7 +96,7 @@ describe('a strict request refuses with the key it did not recognise', () => {
       }),
     )
 
-    const res = await app.request(`${DOC}/versions`, {
+    const res = await app.request(`${DOC.replace('{id}', canvasId)}/versions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ label: 'l', operator: { kind: 'human', zzz: 1 } }),

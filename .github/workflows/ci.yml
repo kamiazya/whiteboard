@@ -119,6 +119,15 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         run: pnpm install --frozen-lockfile
 
+      # Every project this job runs answers OKF and JSON Canvas through the Rust core, which
+      # have no TypeScript twin (ADR-0054 stage 4): the setup file installs it
+      # and fails the project when the artifact is missing. The daemon also
+      # lays every canvas and note out through it, with no TypeScript to
+      # answer in its place. The artifact comes from the cache keyed on its
+      # inputs, so a hit needs no Rust toolchain.
+      - uses: ./.github/actions/core-wasm
+        if: steps.scope.outputs.run == 'true'
+
       # Shard mcp-node (largest suite) across 2 parallel runners.
       # --shard splits the collected spec list so each runner handles a disjoint half.
       - name: Test mcp-node (shard ${{ matrix.shard }}/2)
@@ -201,6 +210,14 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         run: pnpm install --frozen-lockfile
 
+      # Every Node-hosted realm answers OKF through the Rust core (ADR-0054
+      # stage 4): codec's plain parseOkf/serializeOkf dispatch through a core
+      # the project's setup file installs, and a missing artifact fails the
+      # project. The artifact comes from the cache keyed on its inputs, so a
+      # hit needs no Rust toolchain.
+      - uses: ./.github/actions/core-wasm
+        if: steps.scope.outputs.run == 'true'
+
       # Only the projects the change reaches, out of this job's derived
       # universe; affected-cli.mjs refuses a name outside it and an empty
       # list, which cannot get here because `run` is then false.
@@ -265,6 +282,11 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         run: pnpm install --frozen-lockfile
 
+      # The jsdom pages answer OKF through the core too: the setup file loads
+      # the artifact in the Node process hosting the realm (no fetch involved).
+      - uses: ./.github/actions/core-wasm
+        if: steps.scope.outputs.run == 'true'
+
       - name: Test web (jsdom + node, shard ${{ matrix.shard }}/2)
         if: steps.scope.outputs.run == 'true'
         run: pnpm --filter @kamiazya/whiteboard-web test -- --shard=${{ matrix.shard }}/2
@@ -278,14 +300,17 @@ jobs:
     # shaped — parallel pages in one browser fighting over focus and origin
     # state — so halving the files per runner attacks both at once. Verified
     # locally that the shards partition exactly: 69+69 of 138 files,
-    # 410+342 of 752 tests, no overlap and no loss.
+    # 410+342 of 752 tests, no overlap and no loss. Three shards since a
+    # shard that died with VITEST_BROWSER_CONNECTION_CLOSED had 5.4 GB free
+    # and no OOM kill while Chrome's summed RSS climbed 8.3 -> 11.6 GB across
+    # it: growth that accumulates per shard, so a third fewer files each.
     strategy:
       # One shard failing must not cancel its siblings: a cancelled job is not
       # a failed one, so "Re-run failed jobs" never revives it and the run can
       # never reach green again. See ci-policy.test.ts for the measurement.
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3]
     env:
       WHITEBOARD_CHROME_PATH: /usr/bin/google-chrome-stable
     steps:
@@ -318,16 +343,40 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         run: pnpm install --frozen-lockfile
 
+      # The web app lays everything out through the Rust core (ADR-0054): its
+      # layout worker and its page fetch the wasm, and a browser run without
+      # it fails. Same cache as test-unit's, so a hit needs no Rust toolchain.
+      - uses: ./.github/actions/core-wasm
+        if: steps.scope.outputs.run == 'true'
+
       # The browser projects the change reaches, out of a universe DERIVED
       # from each config's browser mode — the set the root test:browser
       # script lists (ci-verify-coverage.test.ts holds the two equal), so a
       # new browser-mode project is covered the moment it is registered.
-      - name: Test browser projects (shard ${{ matrix.shard }}/2)
+      # A shard has died part-way with VITEST_BROWSER_CONNECTION_CLOSED, a
+      # different file each time and never locally, where the same shard
+      # holds Chrome flat at 2-3 GB. Memory is sampled for the length of the
+      # run so a death says whether the runner was out of it; the step after
+      # the tests prints the samples and the kernel's OOM lines on failure.
+      - name: Sample memory during the browser run
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          sample() {
+            while true; do
+              used=$(free -m | awk '/Mem:/ {print $3 "/" $2 " MB used, " $7 " MB available"}')
+              chrome=$(ps -eo rss=,comm= | awk '/chrom/ {s += $1; if ($1 > m) m = $1} END {print int(s / 1024) " MB in chrome, the largest process " int(m / 1024) " MB"}')
+              echo "$(date -u +%T) $used, $chrome"
+              sleep 10
+            done
+          }
+          sample > "$RUNNER_TEMP/memory.log" 2>&1 &
+
+      - name: Test browser projects (shard ${{ matrix.shard }}/3)
         if: steps.scope.outputs.run == 'true'
         timeout-minutes: 12
         env:
           AFFECTED_PROJECTS: ${{ steps.scope.outputs.projects }}
-        run: node tools/checks/src/affected-cli.mjs run test-browser --shard=${{ matrix.shard }}/2
+        run: node tools/checks/src/affected-cli.mjs run test-browser --shard=${{ matrix.shard }}/3
 
       # A failing browser test prints the path of its retained trace and the
       # runner is then discarded with it; the trace is the only place its
@@ -338,6 +387,14 @@ jobs:
       # off linux gets a linux pixel baseline (pixel-golden-scenes.ts); the
       # directory is hidden, so it needs `include-hidden-files`. Held by
       # ci-policy.test.ts for every job that runs a browser project.
+      - name: Memory and kernel log of a failed browser run
+        if: failure() && steps.scope.outputs.run == 'true'
+        run: |
+          echo "--- memory, every 10s ---"
+          cat "$RUNNER_TEMP/memory.log" || true
+          echo "--- kernel: out-of-memory and killed processes ---"
+          sudo dmesg -T | grep -iE 'out of memory|oom|killed process' | tail -20 || true
+
       - name: Upload browser traces of failed tests
         if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -446,7 +503,9 @@ jobs:
         id: changed
         # `.claude/**` is excluded: its test-NAMED files (biome-plugin lint
         # fixtures) belong to no vitest project, and vitest exits 1 on a file
-        # list that matches no project.
+        # list that matches no project. `*.rust.test.ts` is excluded too: it
+        # needs the wasm artifact only the rust job builds, and that job runs
+        # it on every change in its path scope.
         #
         # HEAD^1 rather than a merge base against a fetched `origin/$BASE_REF`.
         # On a pull_request event the checked-out ref is the merge commit, so
@@ -472,9 +531,16 @@ jobs:
         # retired sixteen test files.
         run: |
           set -o pipefail
-          files=$(git diff --name-only HEAD^1 HEAD -- '*.test.ts' '*.test.tsx' '*.browser.test.ts' '*.browser.test.tsx' ':(exclude).claude/**' | while read -r f; do if [ -f "$f" ]; then echo "$f"; fi; done | tr '\n' ' ')
+          files=$(git diff --name-only HEAD^1 HEAD -- '*.test.ts' '*.test.tsx' '*.browser.test.ts' '*.browser.test.tsx' ':(exclude).claude/**' ':(exclude)**/*.rust.test.ts' | while read -r f; do if [ -f "$f" ]; then echo "$f"; fi; done | tr '\n' ' ')
           echo "files=$files" >> "$GITHUB_OUTPUT"
           echo "changed test files: $files"
+
+      # A node-realm test of the daemon's layout core asserts the staged wasm
+      # is there wherever CI runs it, and the browser leg's web tests load it
+      # in the page and the layout worker; the artifact comes from the same
+      # cache test-unit restores, so a hit costs no Rust toolchain.
+      - uses: ./.github/actions/core-wasm
+        if: steps.changed.outputs.files != ''
 
       - name: Stress changed test files (5 runs, fresh process each)
         if: steps.changed.outputs.files != ''
@@ -548,6 +614,10 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      # The vitest run below is mcp-node, whose setup installs the Rust core
+      # OKF is answered through.
+      - uses: ./.github/actions/core-wasm
+
       - name: Generate npm SBOM
         run: pnpm --filter @kamiazya/whiteboard-mcp generate:sbom:npm
 
@@ -584,7 +654,11 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - uses: ./.github/actions/core-wasm
+
       - name: Build
+        env:
+          WHITEBOARD_SHIP_CORE_WASM: '1'
         run: pnpm build
 
       - name: Packaged distribution smoke
@@ -597,8 +671,14 @@ jobs:
   widget-smoke:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    env:
-      WHITEBOARD_CHROME_PATH: /usr/bin/google-chrome-stable
+    # No WHITEBOARD_CHROME_PATH here, unlike the other browser jobs: the
+    # runner's full Chrome 158 (image 20261122) aborts with
+    # "site_instance_impl.cc Check failed: has_site_" as soon as a page adds a
+    # sandbox="allow-scripts" srcdoc iframe — reproduced with a minimal page
+    # carrying nothing of ours — while Playwright's headless shell of the same
+    # build does not. Until a runner image ships a full Chrome without the
+    # crash, the smoke runs on the headless shell installed below; put the
+    # env back then, since the full browser is what a user's host runs.
     steps:
       # Two commits, so the merge commit's first parent (the base tip) is
       # there to diff against.
@@ -632,6 +712,10 @@ jobs:
       - name: Build canvas-viewer widget
         if: steps.scope.outputs.run == 'true'
         run: pnpm --filter @kamiazya/whiteboard-canvas-viewer build:widget
+
+      - name: Install Playwright headless shell
+        if: steps.scope.outputs.run == 'true'
+        run: pnpm --filter @kamiazya/whiteboard-canvas-viewer exec playwright install --only-shell chromium
 
       - name: Widget smoke
         if: steps.scope.outputs.run == 'true'
@@ -683,6 +767,13 @@ jobs:
           pnpm --filter @kamiazya/whiteboard-canvas-viewer build:widget
           node packages/mcp-server/scripts/copy-widget-into-dist.mjs
 
+      # The daemon installs the Rust core at boot and refuses to start without
+      # it (OKF has no TypeScript to fall back to), so the smokes that spawn it
+      # need the artifact, restored or built as the test jobs do: the package
+      # build later copies it into dist, `npm pack` refuses a tarball without
+      # it, and the web build fails rather than omit it.
+      - uses: ./.github/actions/core-wasm
+
       # mcp-smoke spawns the MCP stdio server, which serves in-process.
       # WHITEBOARD_DEV=1 makes it resolve its own tree against source rather
       # than dist, which does not exist before build; the Stdio E2E smoke
@@ -698,6 +789,8 @@ jobs:
         run: pnpm smoke:e2e
 
       - name: Build
+        env:
+          WHITEBOARD_SHIP_CORE_WASM: '1'
         run: pnpm build
 
       # Runs the packed-tarball / packaged-entry / codex-config distribution
@@ -758,6 +851,8 @@ jobs:
       - name: Cross-origin transfer real-browser smoke (ADR-0044)
         run: pnpm smoke:transfer
 
+      # The daemon refuses to start without the Rust core, so a dist without
+      # its wasm fails here.
       - name: Packaged stdio smoke
         run: pnpm smoke:packaged
 
@@ -802,6 +897,11 @@ jobs:
       - name: Install dependencies
         if: steps.scope.outputs.run == 'true'
         run: pnpm install --frozen-lockfile
+
+      # The bridge and read-plane smokes build the web app, which routes edges
+      # with the Rust core and refuses to build without its wasm.
+      - uses: ./.github/actions/core-wasm
+        if: steps.scope.outputs.run == 'true'
 
       # ADR-0050's bridge in a real browser: a real daemon on its socket, the
       # native host `whiteboard native-host` installs, the built extension,
@@ -877,6 +977,12 @@ jobs:
       - name: Install dependencies
         if: steps.detect.outputs.docker == 'true'
         run: pnpm install --frozen-lockfile
+
+      # The image's web build routes edges with the Rust core and fails without
+      # the wasm, which the image cannot build (no Rust toolchain). It enters
+      # through the build context, as in the release.
+      - uses: ./.github/actions/core-wasm
+        if: steps.detect.outputs.docker == 'true'
 
       - name: Docker build dry-run
         if: steps.detect.outputs.docker == 'true'
@@ -967,13 +1073,20 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         run: pnpm install --frozen-lockfile
 
+      # The daemon this smoke starts installs the Rust core at boot and
+      # refuses to start without it. The cache key carries the runner OS, so
+      # the first run on Windows builds the artifact and later ones restore it.
+      - uses: ./.github/actions/core-wasm
+        if: steps.scope.outputs.run == 'true'
+
       - name: Native host smoke (named pipe + registry)
         if: steps.scope.outputs.run == 'true'
         run: pnpm --filter @kamiazya/whiteboard-extension smoke:native-host
 
   # The Cargo workspace (crates/, ADR-0054): every merge gate `pnpm
   # rust:check` runs, the wasm release build, and the Linux leg of the release
-  # gates. Scoped by PATH (affected.mjs's PATH_JOBS): a change to no Cargo
+  # gates. The wasm32 cross-target tests are `rust-cross-target`, beside it.
+  # Scoped by PATH (affected.mjs's PATH_JOBS): a change to no Cargo
   # file or crate skips it, and a crates-only change runs it and not the
   # vitest matrix.
   #
@@ -1034,7 +1147,7 @@ jobs:
       - uses: taiki-e/install-action@c509219cf42fba86913069efd0ade2458c59337b # v2.90.1
         if: steps.scope.outputs.run == 'true'
         with:
-          tool: cargo-deny@0.20.2,wasm-bindgen@0.2.130,cargo-auditable@0.7.7,cargo-about@0.9.3
+          tool: cargo-deny@0.20.2,wasm-bindgen@0.2.130,cargo-auditable@0.7.7,cargo-about@0.9.3,cargo-llvm-cov@0.9.1
           fallback: none
 
       # Both workspaces' dependency builds, keyed on the toolchain and each
@@ -1056,9 +1169,112 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         run: pnpm rust:build:wasm
 
+      # The artifact just built, staged into core-wasm before anything loads
+      # it: canvas-render-rust reaches the SHIPPED core through
+      # test-utils/node-core (the staged file) beside the oracle, and the
+      # core-wasm steps below read it too.
+      - name: Stage the wasm artifact into core-wasm
+        if: steps.scope.outputs.run == 'true'
+        run: pnpm --filter @kamiazya/whiteboard-core-wasm stage:wasm
+
+      # QR-21 layer 2: TypeScript against the oracle wasm (the shipped build
+      # plus the `oracle-surface` test exports), exact equality.
+      - name: Oracle wasm build (cargo xtask dist wasm --oracle)
+        if: steps.scope.outputs.run == 'true'
+        run: pnpm rust:build:wasm:oracle
+
+      - name: TypeScript-against-wasm differential (canvas-render-rust)
+        if: steps.scope.outputs.run == 'true'
+        run: pnpm exec vitest run --project=canvas-render-rust
+
+      - name: Editor and reference tests against the core's markdown parse (web-rust)
+        if: steps.scope.outputs.run == 'true'
+        run: pnpm exec vitest run --project=web-rust
+
+      # The core-wasm shim over the staged artifact: its hand-written glue
+      # declaration held to the generated one, and its own tests run against
+      # the real instance.
+      - name: core-wasm glue declaration against the generated one
+        if: steps.scope.outputs.run == 'true'
+        run: pnpm --filter @kamiazya/whiteboard-core-wasm typecheck:abi
+
+      - name: core-wasm shim over the artifact (core-wasm-rust)
+        if: steps.scope.outputs.run == 'true'
+        run: pnpm exec vitest run --project=core-wasm-rust
+
       - name: Rust release gates (dist native, harden-check, repro-check, notices)
         if: steps.scope.outputs.run == 'true'
         run: pnpm rust:release:check
+
+  # QR-21 layer 3: every core, ports, ops and adapters crate's tests on
+  # wasm32 under Node beside native, the two counts compared (`cargo xtask
+  # cross-target`, `pnpm rust:cross-target` locally). Its own job because it
+  # is the slowest Rust gate and grows with every crate: inside `rust` it took
+  # 24m38s of a 37m40s `rust:check` and pushed that job past its timeout.
+  # Same scope as `rust`. RUSTFLAGS is left unset for the reason given there.
+  rust-cross-target:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: '0'
+    steps:
+      # Two commits, so the merge commit's first parent (the base tip) is
+      # there to diff against.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      # This job's share of the change scope, computed here rather than read
+      # from the `scope` job: see that job's comment for why there is no hop.
+      - name: Detect change scope
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+        run: node tools/checks/src/affected-cli.mjs job rust-cross-target --event "$EVENT"
+
+      - name: Not affected by this change
+        if: steps.scope.outputs.run != 'true'
+        env:
+          REASON: ${{ steps.scope.outputs.reason }}
+        # An annotation, so the skip and its reason show on the run summary.
+        run: echo "::notice title=Not affected by this change::$REASON"
+
+      # wasm-bindgen-test-runner runs the wasm32 tests under Node: the Node
+      # .node-version names, as in the `rust` job. No pnpm: the xtask is Cargo.
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        if: steps.scope.outputs.run == 'true'
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      # rust-toolchain.toml pins the channel, its components and the wasm32
+      # target; a bare `toolchain install` reads it.
+      - name: Rust toolchain (rust-toolchain.toml)
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          rustup toolchain install
+          rustup show
+
+      # wasm-bindgen-test-runner, the wasm32 runner .cargo/config.toml names,
+      # at the version Cargo.toml pins; `fallback: none` as in `rust`.
+      - uses: taiki-e/install-action@c509219cf42fba86913069efd0ade2458c59337b # v2.90.1
+        if: steps.scope.outputs.run == 'true'
+        with:
+          tool: wasm-bindgen@0.2.130
+          fallback: none
+
+      # Saved from main only, as in `rust`.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.scope.outputs.run == 'true'
+        with:
+          workspaces: . -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Cross-target tests (cargo xtask cross-target)
+        if: steps.scope.outputs.run == 'true'
+        run: cargo xtask cross-target
 
   # The fuzz targets a change can reach, about 30 s each without a sanitizer
   # (`pnpm rust:fuzz:pr`); rust-fuzz-nightly.yml runs every target for
@@ -1149,6 +1365,230 @@ jobs:
             crates/fuzz/regressions
           retention-days: 14
 
+  # The legs rust-mutants fans out to. A pull request or a push to main is
+  # planned from the mutants its diff lists (cargo-mutants parses, it builds
+  # nothing), grouped by the tests that can observe them (the mutated package
+  # and the workspace members that depend on it) and sharded by group: none, or
+  # a scope that does not reach the job, runs no leg; a merge queue runs eight
+  # over the whole workspace. A list or workspace graph that cannot be read
+  # plans those eight, so the steps below install cargo-mutants on exactly the
+  # events the planner narrows (IN_DIFF_EVENTS).
+  # The decision is `shardPlan` in tools/checks/src/rust-mutants-ledger.mjs.
+  rust-mutants-plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+      total: ${{ steps.plan.outputs.total }}
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Read whether the scope reaches the mutants job
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+        run: node tools/checks/src/affected-cli.mjs job rust-mutants --event "$EVENT"
+
+      - name: Rust toolchain (rust-toolchain.toml)
+        if: (github.event_name == 'pull_request' || github.event_name == 'push') && steps.scope.outputs.run != 'false'
+        run: rustup toolchain install
+
+      - name: Restore cargo-mutants
+        if: (github.event_name == 'pull_request' || github.event_name == 'push') && steps.scope.outputs.run != 'false'
+        id: mutants-bin
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-mutants
+          key: cargo-mutants-27.1.0
+
+      - name: cargo-mutants
+        if: (github.event_name == 'pull_request' || github.event_name == 'push') && steps.scope.outputs.run != 'false' && steps.mutants-bin.outputs.cache-hit != 'true'
+        run: cargo install --locked cargo-mutants --version 27.1.0
+
+      - name: Plan the legs
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          SCOPE_RUNS: ${{ steps.scope.outputs.run }}
+          RUST_MUTANTS_BASE: HEAD^1
+        run: node tools/checks/src/rust-mutants.mjs plan
+
+  # QR-17: every mutant in this change's Rust lines must be caught by every
+  # test that can observe it, or ledgered in .cargo/mutants.toml with its
+  # reason. `cargo mutants --in-diff` against the merge commit's first parent,
+  # after a separate green test step (the run skips its own baseline), sharded
+  # with identical arguments so one slow shard never hides another's result.
+  # A leg's tests are its mutated packages plus their transitive reverse
+  # dependents, so the edge crate is still judged by the wasm crate's replay of
+  # the TypeScript's recorded answers
+  # (crates/bindings/wasm/tests/recorded_oracle.rs), its oracle in native form. tools/checks/src/rust-mutants.mjs reads the exit
+  # codes as QR-17 does: missed, timed out and a failed baseline all fail.
+  rust-mutants:
+    needs: rust-mutants-plan
+    # No leg is owed when the diff lists no mutant, and a matrix with no
+    # values is an error, so the job is skipped instead; ci-gate accepts that
+    # skip only when the plan says zero legs.
+    if: needs.rust-mutants-plan.outputs.total != '0'
+    name: rust-mutants (${{ matrix.leg }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      # One shard failing must not cancel its siblings: a cancelled job is not
+      # a failed one, so "Re-run failed jobs" never revives it.
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.rust-mutants-plan.outputs.shards) }}
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: '0'
+      RUST_MUTANTS_PACKAGES: ${{ matrix.packages }}
+      RUST_MUTANTS_TESTS: ${{ matrix.tests }}
+    steps:
+      # Two commits, so the merge commit's first parent is there to diff against.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Detect change scope
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+        run: node tools/checks/src/affected-cli.mjs job rust-mutants --event "$EVENT"
+
+      - name: Not affected by this change
+        if: steps.scope.outputs.run != 'true'
+        env:
+          REASON: ${{ steps.scope.outputs.reason }}
+        run: echo "::notice title=Not affected by this change::$REASON"
+
+      - uses: ./.github/actions/setup-pnpm
+        if: steps.scope.outputs.run == 'true'
+
+      - name: Install dependencies
+        if: steps.scope.outputs.run == 'true'
+        run: pnpm install --frozen-lockfile
+
+      - name: Rust toolchain (rust-toolchain.toml)
+        if: steps.scope.outputs.run == 'true'
+        run: rustup toolchain install
+
+      # Built from source once per version and cached by it: the version is
+      # the cache key, so a bump installs fresh and an old binary never runs.
+      - name: Restore cargo-mutants
+        if: steps.scope.outputs.run == 'true'
+        id: mutants-bin
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-mutants
+          key: cargo-mutants-27.1.0
+
+      - name: cargo-mutants
+        if: steps.scope.outputs.run == 'true' && steps.mutants-bin.outputs.cache-hit != 'true'
+        run: cargo install --locked cargo-mutants --version 27.1.0
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.scope.outputs.run == 'true'
+
+      # The baseline, on its own: a red tree would otherwise read as every
+      # mutant caught. Only the tests this leg judges by.
+      - name: Tests the mutants are judged by (the baseline)
+        if: steps.scope.outputs.run == 'true'
+        run: node tools/checks/src/rust-mutants.mjs baseline
+
+      # A push to main judges the merged change the same way, against HEAD^1
+      # and by the same per-crate test sets: the whole workspace still holds
+      # survivors nobody has classified, so a full run here would fail every
+      # merge on mutants it did not add.
+      - name: Mutants in this change (${{ matrix.leg }})
+        if: steps.scope.outputs.run == 'true'
+        env:
+          RUST_MUTANTS_BASE: HEAD^1
+          RUST_MUTANTS_SHARD: ${{ matrix.shard }}
+        run: pnpm rust:mutants:pr
+
+      - name: Upload the mutants report
+        if: failure() && steps.scope.outputs.run == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: rust-mutants-${{ matrix.key }}
+          path: mutants.out
+          retention-days: 14
+
+  # zizmor (https://docs.zizmor.sh): static analysis of the workflows and
+  # composite actions themselves — template injection, credential persistence,
+  # dangerous triggers, excessive permissions, and impostor commits behind a
+  # pinned SHA (the online audits). A finding at the `regular` persona fails
+  # the job; a deliberate exception is an inline `# zizmor: ignore[<rule>]` or
+  # an entry in .github/zizmor.yml, each with its reason beside it.
+  #
+  # Run the same audit locally with `uvx zizmor@1.32.0 .github/` (or pipx).
+  zizmor:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Audit workflows
+        uses: zizmorcore/zizmor-action@45d7276c9ca790aabd705e31ca99c6185c3e76dd # v0.8.1
+        with:
+          # Fail the job on a finding. With advanced security on, the action
+          # uploads SARIF and exits 0, which gates nothing.
+          advanced-security: false
+          version: 1.32.0
+          persona: regular
+          config: .github/zizmor.yml
+
+  # Fails a pull request that ADDS a dependency with a known vulnerability,
+  # read from the dependency graph's diff between base and head
+  # (https://github.com/actions/dependency-review-action). It is the
+  # per-change half of the policy in docs/contributing/security-baseline.md
+  # (OSPS-VM-05.03): `pnpm audit:prod` in the check job and audit.yml judge
+  # the whole tree, this judges what the change introduces — including a
+  # manifest ecosystem pnpm does not audit, such as the GitHub Actions a
+  # workflow pins.
+  #
+  # The threshold matches `pnpm audit:prod`'s `--audit-level=high` over runtime
+  # scope, so one advisory is not a blocker in one gate and noise in the other.
+  #
+  # Pull requests only: the action diffs base against head, which a push to
+  # main or a merge_group commit does not give it. ci-gate declares the skip.
+  dependency-review:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Review added dependencies
+        uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294 # v5.0.0
+        with:
+          fail-on-severity: high
+          fail-on-scopes: runtime
+          # A summary comment needs pull-requests: write; the job summary
+          # carries the same table without it.
+          comment-summary-in-pr: never
+          # Advisories suppressed as not exploitable, with the reason for each
+          # in .github/security/whiteboard.openvex.json. Must equal
+          # pnpm-workspace.yaml's auditConfig.ignoreGhsas
+          # (vex-audit-ignores.test.ts).
+          allow-ghsas: GHSA-qwww-vcr4-c8h2, GHSA-hp3w-g68c-fv3c
+
   # The change scope of this run, for ci-gate and the run summary: which
   # vitest projects and jobs a pull request reaches (tools/checks/src/
   # affected.mjs). Any event but pull_request selects everything, and so does
@@ -1209,7 +1649,12 @@ jobs:
       - verify
       - dry-run-docker
       - rust
+      - rust-cross-target
       - rust-fuzz-pr
+      - rust-mutants-plan
+      - rust-mutants
+      - zizmor
+      - dependency-review
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     # A job-level block REPLACES the workflow's `contents: read` rather than

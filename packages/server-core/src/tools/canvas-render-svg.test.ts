@@ -1,7 +1,10 @@
 import {
   constantRatioMeasureText,
+  refusalCopy,
   SPATIAL_THEME_FONT_FAMILY,
 } from '@kamiazya/whiteboard-canvas-render'
+import { fakeLayoutCore } from '@kamiazya/whiteboard-canvas-render/test-utils'
+import { testLayoutCore } from '@kamiazya/whiteboard-canvas-render/test-utils/node-core'
 import {
   writeCommentThread,
   writeDocumentKind,
@@ -13,6 +16,7 @@ import { fileNode, groupNode, textNode } from '@kamiazya/whiteboard-model/test-u
 import { VISUAL_TAGS_KEY } from '@kamiazya/whiteboard-plugin-visual'
 import { describe, expect, test } from 'vitest'
 import { SnapshotNotFoundError } from '../document-io.js'
+import { REFUSAL_NOTE, refusalNote } from '../render/refusal-note.js'
 import type { ServerDeps } from '../server-deps.js'
 import {
   FakeDocumentStore,
@@ -608,5 +612,115 @@ describe('wb_scene_render comments', () => {
 
   test('draws the conversation when asked to', async () => {
     expect(await renderWith(true, true)).not.toBe(await renderWith(false))
+  })
+})
+
+describe('wb_scene_render and the core', () => {
+  test('lays the board out through the core ServerDeps hands it', async () => {
+    const store = new FakeDocumentStore()
+    await seedDoc(store, DOCUMENT_ID, (doc) => {
+      writeSpatialCanvas(doc, {
+        nodes: [textNode({ id: 'a', x: 0, y: 0, width: 100, height: 50, text: 'a' })],
+        edges: [],
+      })
+    })
+    // An SVG no layout of this board would draw: the output carries it only
+    // if the core answered it, in the one call that laid the board out.
+    const marked = {
+      kind: 'textRun',
+      text: 'marked',
+      bbox: { x: 0, y: 0, w: 100, h: 20 },
+      baseline: 16,
+      font: { family: 'Roboto', weight: 400, style: 'normal', sizePx: 16 },
+    } as const
+    let asked = 0
+    const svgAsks: unknown[] = []
+    const deps = {
+      ...(await makeDeps(store)),
+      layoutCore: async () => {
+        asked += 1
+        return fakeLayoutCore({
+          layout: {
+            layoutSpatialCanvas: (request) => {
+              svgAsks.push(request.svg)
+              return {
+                scene: { nodes: [marked] },
+                anchors: new Map(),
+                degradations: [],
+                svg: '<svg>from the core</svg>',
+              }
+            },
+          },
+        })
+      },
+    }
+    const result = await createCanvasRenderSvgTool(deps).execute({
+      workspaceId: WORKSPACE_ID,
+      documentId: DOCUMENT_ID,
+      embedReferences: false,
+      comments: false,
+      style: 'clean',
+    })
+    expect(asked).toBe(1)
+    expect(result.svg).toBe('<svg>from the core</svg>')
+    // Drawn in the scene's own envelope, which the output's size reports.
+    expect(svgAsks).toEqual([{ viewBox: 'document' }])
+    expect([result.width, result.height]).toEqual([100, 20])
+  })
+})
+
+describe('wb_scene_render of a board the core refuses', () => {
+  test('draws the notice in place of the board and says why beside the SVG', async () => {
+    const store = new FakeDocumentStore()
+    await seedDoc(store, DOCUMENT_ID, (doc) => {
+      writeSpatialCanvas(doc, {
+        nodes: [textNode({ id: 'a', x: 0, y: 0, width: 100, height: 50, text: 'kept out' })],
+        edges: [],
+      })
+    })
+    const refused = { code: 'input-too-large', reason: 'too-many-elements' } as const
+    const deps = {
+      ...(await makeDeps(store)),
+      layoutCore: async () =>
+        fakeLayoutCore({
+          layout: { layoutSpatialCanvas: () => ({ refused }) },
+          // The notice is drawn by the core that refused the board.
+          query: testLayoutCore().query,
+        }),
+    }
+    const input = {
+      workspaceId: WORKSPACE_ID,
+      documentId: DOCUMENT_ID,
+      embedReferences: false,
+      comments: false,
+      style: 'clean' as const,
+    }
+    const { [REFUSAL_NOTE]: note, ...output } = await createCanvasRenderSvgTool(deps).execute(input)
+    expect(output.svg).toContain(refusalCopy(refused).title)
+    expect(output.svg).not.toContain('kept out')
+    expect(note).toBe(refusalNote(refused))
+    expect(note).toContain('too-many-elements')
+    // The words ride a symbol key: the structured output keeps its one shape.
+    expect(Object.keys(output).sort()).toEqual(['height', 'svg', 'width'])
+  })
+
+  test('says nothing beside an SVG the core drew', async () => {
+    const store = new FakeDocumentStore()
+    await seedDoc(store, DOCUMENT_ID, (doc) => {
+      writeSpatialCanvas(doc, {
+        nodes: [textNode({ id: 'a', x: 0, y: 0, width: 100, height: 50, text: 'a' })],
+        edges: [],
+      })
+    })
+    const { [REFUSAL_NOTE]: note } = await createCanvasRenderSvgTool(await makeDeps(store)).execute(
+      {
+        workspaceId: WORKSPACE_ID,
+        documentId: DOCUMENT_ID,
+        embedReferences: false,
+        comments: false,
+        style: 'clean',
+      },
+    )
+    expect(note).toBeUndefined()
   })
 })

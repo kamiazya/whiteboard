@@ -128,7 +128,7 @@ right for `dom-global` in a package that is DOM code throughout (`canvas-viewer`
 and wrong for a use that lives in one file (`apps/extension`'s is `content.ts`'s
 alone). `canvas-viewer` carried `node-ambient-global` package-wide
 for a single `Buffer` in `widget/build-fonts-module.ts`, while the rule said
-one file: `process.env.X` or `__dirname` in `mount.ts` or `widget-entry.ts` —
+one file: `process.env.X` or `__dirname` in the since-deleted mount module or `widget-entry.ts` —
 which ship into the browser and the widget iframe — passed (measured, both).
 `exemptBoundaryFiles` keys the exemption by path under `src/`, and `per-file
 boundary exemptions` fails an entry whose file is gone or no longer contains
@@ -437,8 +437,9 @@ library the HTTP app composes (now `server/stdio-root.ts` beside
 `server/sync-streams.ts`, `sync-audience.ts` and `viewport-requests.ts`, the
 scheduler to `store/auto-version.ts`, the fetch-model contract to
 `shared/api-contracts/search-fetch-model.ts`, and the legacy trust-file purge
-to `server/purge-legacy-trust-file.ts`. The eight were cross-checked against
-an independent directory-level import matrix first. Type-only edges count, as
+to its own top-level module (since deleted: an old trust store is refused at
+boot now). The eight were cross-checked against an independent
+directory-level import matrix first. Type-only edges count, as
 in the web guard.
 
 ## `route-portability.test.ts`: which routes could leave Node
@@ -644,6 +645,12 @@ visible only as a timeout somewhere else. Directory WALKS are still repeated
 per word and deliberately so: deduping them saves 9ms of the 255, which does
 not buy a second thing to keep true.
 
+`intl-default-locale-ban.test.ts` is the determinism sibling: no Intl
+service or `toLocale*Case()` under the default locale in shared-layer
+production source; name `'en'`. `adr-index-status.test.ts` holds the ADR
+index's Status column and each record's **Status:** line to the same
+lifecycle word (and the same successor for Superseded).
+
 ## `store-interface-reach.test.ts`
 
 Every method an interface in `security/*-store.ts` or `store/*-store.ts`
@@ -728,7 +735,13 @@ a file binds like an import. `inline-comparator-ban.test.ts` keeps string
 orderings on `compareCodeUnit`; this tool and facet-engine restate it once,
 since neither may import model. `v1-refusals-cover-errors.test.ts` holds every
 error class in ports, model and server-core to a `REFUSALS` row or a reasoned
-`EXEMPT` entry. `script-entry-check` keeps a script's is-main test on `is-run-as-script.mjs` (a path needing URL-encoding made the hand form exit 0 having run nothing); `serve-dist-one-place` keeps static serving on `serve-dist.mjs`. `docs-tool-names.test.ts` holds every `wb_*` / `canvas_*` token
+`EXEMPT` entry. `refusal-codes-one-place.test.ts` keeps the shared layers (`model`, `ports`, `loro-adapter`,
+`reference-graph`, `server-core`) free of code spellings: no literal equal to a contract code, and no
+unlisted code in a code position (`errorBody`'s first argument under whatever name it is imported as,
+or a class's own `code` member, quoted or not). It reads `isShippedPath` files only (no `test`, `test-support`, `harness`, `bench`, `docs-snapshot` or `generated/` source). Two exact exemptions: `api-errors.ts` may spell `invalid_request`
+only, and `StoredWorkspaceKeyError` may declare its own `code`. The second direction,
+every contract code reachable from some TypeScript, also reads the daemon's adapter sources, whose own
+codes are not held to the first. `script-entry-check` keeps a script's is-main test on `is-run-as-script.mjs` (a path needing URL-encoding made the hand form exit 0 having run nothing); `serve-dist-one-place` keeps static serving on `serve-dist.mjs`. `docs-tool-names.test.ts` holds every `wb_*` / `canvas_*` token
 in `docs/**` (minus ADRs), `skills/` and `README.md` to `registeredTools()`.
 
 ## The guards read `crates/**/*.rs` too

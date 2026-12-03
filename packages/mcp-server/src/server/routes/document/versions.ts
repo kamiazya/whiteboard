@@ -6,17 +6,17 @@ import {
   saveVersionRequestSchema,
   type VersionDocumentResponse,
 } from '@kamiazya/whiteboard-daemon-client/api-contracts/document'
-import { readDocumentContent } from '@kamiazya/whiteboard-loro-adapter'
+import { openStandalone, RetiredStoredShapeError } from '@kamiazya/whiteboard-loro-adapter'
 import {
   errorBody,
   invalidRequestBody,
+  readRestoringRefusal,
   TooManyVersionsError,
 } from '@kamiazya/whiteboard-server-core'
 import { type Context, Hono } from 'hono'
-import type { LoroDoc } from 'loro-crdt'
 import type { z } from 'zod'
 import type { CallerName } from '../../security/membership-gate.js'
-import { getDoc, listDocuments } from '../../store/document-store.js'
+import { listDocuments } from '../../store/document-store.js'
 import type { StoreScope } from '../../store/store-scope.js'
 import type { OperatorInfo, VersionStore } from '../../store/version-store.js'
 import { type ReadJsonBodyOptions, readJsonBody } from '../read-json-body.js'
@@ -27,7 +27,7 @@ import {
   refusalReason,
   STORED_DOCUMENT_ANSWERS,
 } from './_shared.js'
-import { onDocumentsRoute } from './path-route.js'
+import { onDocumentRoute } from './path-route.js'
 
 export interface VersionsRouterOptions {
   versionStore: VersionStore
@@ -59,7 +59,6 @@ function saveVersionIssueMessage(error: z.ZodError): string {
 
 /** An empty body is valid — a version needs neither a label nor an operator. */
 const SAVE_VERSION_BODY: ReadJsonBodyOptions = {
-  voice: 'code',
   optional: true,
   refuseShape: (error) => errorBody('invalid_body', saveVersionIssueMessage(error)),
 }
@@ -70,6 +69,16 @@ const pastVersionCeiling: ErrorAnswer = (err) => {
   const body: SaveVersionRefusal = { error: err.code, message: err.message }
   return { status: err.status, body }
 }
+
+/**
+ * A past state stored in a shape this version no longer reads: refused as a
+ * restore of the same version is, since both open that past state and neither
+ * can do anything with it.
+ */
+const retiredPastShape: ErrorAnswer = (err) =>
+  err instanceof RetiredStoredShapeError
+    ? { status: 400, body: errorBody(err.code, err.message) }
+    : null
 
 const SAVE_VERSION_ANSWERS: readonly ErrorAnswer[] = [
   pastVersionCeiling,
@@ -83,7 +92,7 @@ const SAVE_VERSION_ANSWERS: readonly ErrorAnswer[] = [
  * empty canvas.
  */
 async function pastContent(
-  past: LoroDoc,
+  past: Uint8Array,
   workspaceId: string,
   path: string,
   scope: StoreScope,
@@ -91,7 +100,21 @@ async function pastContent(
   const entryKind = (await listDocuments(workspaceId, scope)).find(
     (entry) => entry.path === path,
   )?.kind
-  return readDocumentContent(past, entryKind)
+  const { session, release } = await openStandalone(past)
+  try {
+    // The engine reads the content as the document says it, or as the entry's
+    // kind where the document records none.
+    return await readRestoringRefusal(
+      session,
+      {
+        query: 'documentContent',
+        ...(entryKind === undefined ? {} : { args: { kind: entryKind } }),
+      },
+      { parse: (value) => value as VersionDocumentResponse },
+    )
+  } finally {
+    release()
+  }
 }
 
 /**
@@ -126,7 +149,7 @@ export function createVersionsRouter(options: VersionsRouterOptions) {
   const app = new Hono()
   const { versionStore, daemonActor, scope, callerName } = options
 
-  onDocumentsRoute(app, 'get', ['versions'], (c, workspaceId, path) =>
+  onDocumentRoute(app, 'get', '/versions', (c, workspaceId, path) =>
     versionPage(c, versionStore, workspaceId, path),
   )
 
@@ -141,51 +164,45 @@ export function createVersionsRouter(options: VersionsRouterOptions) {
    * something to draw, and the two shapes below are what every surface that
    * draws a document already speaks.
    */
-  onDocumentsRoute(
-    app,
-    'get',
-    ['versions', ':id', 'document'],
-    async (c, workspaceId, path, params) => {
-      const id = params.id as string
-      try {
-        // The version must belong to THIS document. Without the check an id
-        // alone would read another document's history through this path — the
-        // refusal `restoreVersion` makes for the same reason.
-        if (!(await versionStore.belongsTo(workspaceId, path, id)))
-          return c.json(
-            errorBody('version_not_found', 'no version with that id belongs to this document'),
-            404,
-          )
+  onDocumentRoute(app, 'get', '/versions/:id/document', async (c, workspaceId, path, params) => {
+    const id = params.id as string
+    try {
+      // The version must belong to THIS document. Without the check an id
+      // alone would read another document's history through this path — the
+      // refusal `restoreVersion` makes for the same reason.
+      if (!(await versionStore.belongsTo(workspaceId, path, id)))
+        return c.json(
+          errorBody('version_not_found', 'no version with that id belongs to this document'),
+          404,
+        )
 
-        // Already the past DOCUMENT: `load` checks the frontier out against
-        // the stored workspace and projects it, which is the shape restore
-        // reconciles from too.
-        const past = await versionStore.load(workspaceId, id)
-        if (past === null)
-          return c.json(
-            errorBody('version_not_found', 'no version with that id belongs to this document'),
-            404,
-          )
+      // Already the past DOCUMENT: `load` checks the frontier out against
+      // the stored workspace and projects it, which is the shape restore
+      // reconciles from too.
+      const past = await versionStore.load(workspaceId, id)
+      if (past === null)
+        return c.json(
+          errorBody('version_not_found', 'no version with that id belongs to this document'),
+          404,
+        )
 
-        const response = await pastContent(past, workspaceId, path, scope)
-        return c.json(response)
-      } catch (err) {
-        const owned = firstOwned(err, STORED_DOCUMENT_ANSWERS)
-        if (owned) return c.json(owned.body, owned.status)
-        throw err
-      }
-    },
-  )
+      const response = await pastContent(past, workspaceId, path, scope)
+      return c.json(response)
+    } catch (err) {
+      const owned = firstOwned(err, [retiredPastShape, ...STORED_DOCUMENT_ANSWERS])
+      if (owned) return c.json(owned.body, owned.status)
+      throw err
+    }
+  })
 
   // Save a manual version with body { label?: string; operator?: RequestOperator }.
   // auto is false.
-  onDocumentsRoute(app, 'post', ['versions'], async (c, workspaceId, path) => {
+  onDocumentRoute(app, 'post', '/versions', async (c, workspaceId, path) => {
     const parsed = await readJsonBody(c, saveVersionRequestSchema, SAVE_VERSION_BODY)
     if ('refusal' in parsed) return parsed.refusal
     const { label, operator } = parsed.data
 
     try {
-      const doc = await getDoc(workspaceId, path, scope)
       // The SCHEMA is what stops a caller naming the device; this spread
       // order is arrangement, not a second guard — measured, reversing it
       // fails no test, because nothing can get an `actor` past the schema to
@@ -194,7 +211,7 @@ export function createVersionsRouter(options: VersionsRouterOptions) {
         ...(await personOperator(c, callerName, operator)),
         ...(daemonActor === undefined ? {} : { actor: daemonActor }),
       }
-      const entry = await versionStore.save(workspaceId, path, doc, {
+      const entry = await versionStore.save(workspaceId, path, {
         auto: false,
         ...(label !== undefined ? { label } : {}),
         operator: nextOperator,

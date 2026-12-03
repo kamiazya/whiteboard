@@ -5,7 +5,7 @@ Whiteboard runs in one of three runtimes, each with its own trust model:
 **local daemon** (a per-user server on an owner-only local socket, for MCP/agent work, covered below),
 and **server mode** (a shared server behind your own Identity Provider and
 TLS, covered in its own section and in
-[Self-host with Docker](../how-to/self-host-with-docker.md)). Do not read
+[Self-host with Docker](../how-to-guides/self-host-with-docker.md)). Do not read
 one runtime's trust model as describing another — local-daemon tokens and
 server-mode JWTs are separate credential systems and must never be mixed.
 
@@ -205,7 +205,7 @@ A member sees which tier applies to a workspace they are viewing as a plain
 sentence in **Settings → Connections → This workspace** — no jargon, no
 mention of "tier", "replica", or "key". See
 [Connect to a local daemon → See what this device keeps of a daemon-kept
-workspace](../how-to/connect-to-local-daemon.md#see-what-this-device-keeps-of-a-daemon-kept-workspace).
+workspace](../how-to-guides/connect-to-local-daemon.md#see-what-this-device-keeps-of-a-daemon-kept-workspace).
 
 **The browser half: sealed at rest, held only in memory.** Every daemon
 workspace's replica is encrypted per chunk before it ever reaches IndexedDB —
@@ -238,11 +238,12 @@ A `bounded` lease
 lapses client-side on the same clock check the daemon's own copy uses, and a
 key withheld is felt at the next ask, not before: an already-read
 replica stays readable in memory until the tab closes, matching the
-plaintext-doesn't-mean-invalidated point above. A replica this browser
-stored **before** this sealing shipped is plaintext on disk with no key ever
-recorded to seal it retroactively — the next IndexedDB open (`DB_VERSION`
-20) discards that record outright, chunks included, and the next daemon
-resolve re-pulls it sealed.
+plaintext-doesn't-mean-invalidated point above. A browser database written
+**before** this sealing shipped is older than the one schema the app now
+creates, so the app refuses to open it at all rather than read a plaintext
+replica out of it: the page says the saved data comes from an older version
+and that clearing the site's data starts a new workspace. Workspaces a daemon
+keeps are unaffected, and the next daemon resolve pulls their replica sealed.
 
 **The offline read page shows one of six states**, decided from what the
 daemon answered, what the in-memory key holder knows, and whether this
@@ -324,7 +325,7 @@ resource on a tool call's behalf. Two things a person does reach out:
   repository), with a five-minute timeout and a 32 MiB cap.
 - **`whiteboard search fetch-model`** downloads the semantic-search model
   weights from Hugging Face, once, when an operator runs it. The daemon never
-  downloads them itself ([Find documents from chat](../how-to/find-documents-from-chat.md)).
+  downloads them itself ([Find documents from chat](../how-to-guides/find-documents-from-chat.md)).
 
 [ADR-0012](../contributing/adr/0012-user-installed-fonts.md) decides the first,
 and the constraints below are what keep it from becoming a general-purpose
@@ -429,7 +430,7 @@ still a CG Draft and its API shape (currently `document.modelContext`, not
 ## Server mode: trust boundary
 
 Server mode (`whiteboard server run`, packaged as `Dockerfile.server` — see
-[Self-host with Docker](../how-to/self-host-with-docker.md)) is a separate,
+[Self-host with Docker](../how-to-guides/self-host-with-docker.md)) is a separate,
 shipped deployment path for running whiteboard as a shared server beyond
 loopback. It uses its own credential system — **never mix local-daemon
 Bearer tokens with server-mode JWTs; they are not interchangeable.**
@@ -479,7 +480,7 @@ Bearer tokens with server-mode JWTs; they are not interchangeable.**
 - **Each MCP tool needs its `/api` counterpart's scope.** `/mcp` needs
   `mcp:call`, and a tool call also needs the scope the same operation needs
   over HTTP, or it is refused with `insufficient_scope` before it runs. The
-  table is [Scopes a bearer token needs on `/mcp`](../how-to/self-host-with-docker.md#scopes-a-bearer-token-needs-on-mcp).
+  table is [Scopes a bearer token needs on `/mcp`](../how-to-guides/self-host-with-docker.md#scopes-a-bearer-token-needs-on-mcp).
 - **Adding, removing or moving a document needs `workspace:write` on every
   surface, and so do the trash and the pins.** `canvas:write` edits what
   documents say. A live-sync update is read before it is applied: one that
@@ -515,7 +516,12 @@ Bearer tokens with server-mode JWTs; they are not interchangeable.**
   `wb_facet_set`, a `wb_canvas_edit` op or frontmatter `facets:` — is refused
   naming the facet, and a write that reaches storage holding one anyway is
   refused there, answered through `/api/v1` as
-  `400 {"error":"reserved_map_key"}`. A
+  `400 {"error":"reserved_map_key"}`. A live-sync update (or a workspace
+  promote) that newly writes a shape an older version stored and this one no
+  longer reads is likewise refused, with `400 {"error":"retired_stored_shape"}`
+  (or `400 {"error":"retired_comment_plane"}` for the flat `comments` plane),
+  rather than kept as bytes no reader serves; the shapes are listed in the
+  export-formats reference. A
   live-sync update is judged after it is taken into the keeper's working
   copy, so one the keeper cannot finish judging — a check that fails rather
   than answering, or a save that fails — is dropped with that copy unsaved,
@@ -725,7 +731,7 @@ Bearer tokens with server-mode JWTs; they are not interchangeable.**
   On a server running several instances these ceilings are checked by each
   instance on its own, so writes landing at once through different
   instances can together pass one; see
-  [Running several instances](../how-to/self-host-with-docker.md#running-several-instances).
+  [Running several instances](../how-to-guides/self-host-with-docker.md#running-several-instances).
 - **The data directory answers to the operator.** The stdio entry and the
   local daemon require a data directory owned by this user, refuse one that
   is a symlink rather than follow it, and make it owner-only. Server mode leaves its ownership and mode as the operator set

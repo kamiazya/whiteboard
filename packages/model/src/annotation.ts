@@ -274,7 +274,7 @@ export interface AnchorRect {
  * orphaned set is drawn from once every node is gone, the same role the
  * point plays for a deleted node's comment.
  */
-export function spatialAnchorRect(
+function spatialAnchorRect(
   anchor: SpatialAnchor,
   nodeById?: (id: string) => CommentTargetNode | undefined,
 ): AnchorRect | undefined {
@@ -458,7 +458,7 @@ function commentPlace(
  * threads plane alone) still projects every spatial thread; it then answers
  * `undefined` for a node passage, the same as for a node that is gone.
  */
-export function canvasCommentFromThread(
+function canvasCommentFromThread(
   thread: CommentThread,
   nodeById?: (id: string) => CommentTargetNode | undefined,
 ): CanvasComment | undefined {
@@ -478,5 +478,73 @@ export function canvasCommentFromThread(
     // are the same state under `canvasCommentSchema`, and emitting one of
     // them keeps a reader from treating the other as unknown.
     ...(thread.status === 'resolved' ? { resolved: true } : {}),
+  }
+}
+
+/**
+ * Every thread that has a place on this canvas, as the comment its pin is
+ * drawn from — the render-time view of the annotation layer, in the order the
+ * threads arrive (that order decides which bubble yields to which). A thread
+ * with no place on the board (the document, a note's passage, a node that is
+ * gone) has no pin and is the panel's to show.
+ *
+ * The FIRST node with an id answers for it, as a scan from the front would:
+ * two nodes can hold one id only in a record a broken writer left.
+ */
+export function canvasCommentsOf(
+  threads: readonly CommentThread[],
+  nodes: readonly CommentTargetNode[],
+): CanvasComment[] {
+  if (threads.length === 0) return []
+  const byId = new Map<string, CommentTargetNode>()
+  for (const node of nodes) if (!byId.has(node.id)) byId.set(node.id, node)
+  const nodeById = (id: string) => byId.get(id)
+  const comments: CanvasComment[] = []
+  for (const thread of threads) {
+    const projected = canvasCommentFromThread(thread, nodeById)
+    if (projected !== undefined) comments.push(projected)
+  }
+  return comments
+}
+
+/**
+ * Where a pin was dropped: the point, and the node or the edge it landed on,
+ * if any. Naming both is not a drop — the editor's pick answers one object.
+ */
+export type PinDrop = { readonly x: number; readonly y: number } & (
+  | { readonly nodeId?: string; readonly edgeId?: undefined }
+  | { readonly nodeId?: undefined; readonly edgeId?: string }
+)
+
+/**
+ * Where a thread's anchor goes when its pin is dropped: onto a node, it is
+ * about that node; onto an edge, about that edge; onto nothing, about the
+ * point. So the anchor is whatever the drop landed on, the way the drag reads
+ * — a pin carried off its node and let go in empty space is no longer about
+ * the node. The point is kept on every arm, as the fallback a node or edge
+ * pin draws at once its subject is gone.
+ *
+ * A node set, a region and a passage have no point a pin drag could honestly
+ * move — the pin stands at the corner of a box or a node — so they keep the
+ * anchor they have, and so does a document thread, which has no pin at all.
+ * The same reference comes back when the drop changes nothing.
+ */
+export function movedAnchor(anchor: AnnotationAnchor, drop: PinDrop): AnnotationAnchor {
+  if (anchor.kind !== 'spatial') return anchor
+  if (anchor.nodeIds !== undefined || anchor.width !== undefined) return anchor
+  if (
+    anchor.x === drop.x &&
+    anchor.y === drop.y &&
+    anchor.nodeId === drop.nodeId &&
+    anchor.edgeId === drop.edgeId
+  ) {
+    return anchor
+  }
+  return {
+    kind: 'spatial',
+    x: drop.x,
+    y: drop.y,
+    ...(drop.nodeId === undefined ? {} : { nodeId: drop.nodeId }),
+    ...(drop.edgeId === undefined ? {} : { edgeId: drop.edgeId }),
   }
 }

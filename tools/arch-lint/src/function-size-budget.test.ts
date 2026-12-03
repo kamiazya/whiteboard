@@ -67,6 +67,10 @@ const BY_KEY = new Map(MEASURED.map((row) => [row.key, row.lines]))
  * ceiling it had then. Shrink-only: see the header.
  */
 const FUNCTION_SIZE_GRANDFATHER: Record<string, number> = {
+  // Replay and property suites of the CRDT engine conformance: one describe each, whose cases share a fixture.
+  'packages/loro-adapter/src/test-utils/crdt-engine-conformance.ts#describeJournal': 68,
+  'packages/loro-adapter/src/test-utils/crdt-engine-conformance.ts#describeRefusal': 63,
+  'packages/loro-adapter/src/test-utils/crdt-engine-conformance.ts#describeConvergence': 106,
   'apps/web/src/App.tsx#App': 179,
   // The chrome row `AppShell`, the MODE choice, picks. Still over budget
   // because it is a row of controls and their rationale; the four that could
@@ -77,7 +81,7 @@ const FUNCTION_SIZE_GRANDFATHER: Record<string, number> = {
   'apps/web/src/components/FontsCard.tsx#FontsCard': 129,
   'apps/web/src/components/StorageReportCard.tsx#StorageReportCard': 275,
   'apps/web/src/components/VersionTimeline.tsx#VersionTimeline': 284,
-  'apps/web/src/components/workspace-top-bar/WorkspaceTopBar.tsx#WorkspaceTopBar': 106,
+  'apps/web/src/components/workspace-top-bar/WorkspaceTopBar.tsx#WorkspaceTopBar': 108, // +2: the document id reaches the rename, which the daemon addresses by id
   'apps/web/src/components/annotations/CommentBody.tsx#CommentBody': 64,
   // +1: the comment message bound joins its extensions; CommentComposeOverlay's +1 is the same bound.
   'apps/web/src/components/annotations/CommentComposer.tsx#CommentComposer': 70,
@@ -91,7 +95,7 @@ const FUNCTION_SIZE_GRANDFATHER: Record<string, number> = {
   // complexity threshold, which is what the split was for. Splitting
   // further would cut a single visual unit in half without a reader gaining
   // anything.
-  'apps/web/src/components/annotations/thread-row.tsx#ThreadRow': 137, // +5: the conversation's subject reaches its Resolve verbs
+  'apps/web/src/components/annotations/thread-row.tsx#ThreadRow': 138, // +6: the conversation's subject, parsed once, reaches its Resolve verbs
   'apps/web/src/components/annotations/thread-row.tsx#ThreadConversation': 61,
   'apps/web/src/components/annotations/thread-row.tsx#ThreadMessages': 93,
   'apps/web/src/components/annotations/ReplyComposer.tsx#ReplyComposer': 54,
@@ -201,7 +205,7 @@ const FUNCTION_SIZE_GRANDFATHER: Record<string, number> = {
   // function in the repo. The entries below are functions inside it, so their
   // keys carry its name.
   // +13: the comment reveal hook, its handle entry and the pulse ring; +1: the shortcut help hook.
-  'apps/web/src/components/spatial-editor/SpatialEditor.tsx#SpatialEditor': 1753, // +1: the Tab hand-off state and the Draw tool's pen both thread through; +6: N with a frame selected asks for the note inside it, net of the dock's Group inputs it no longer passes; +14: the canvas's accessibility projection, its active descendant and the controls' subject; +5: the empty cue's description id and the tool announcement; +2: the viewportKey prop reaches the viewport controls; +2: the viewport's panel insets reach the comment reveal; +10: the locked-press notice mount and its hook call; +3: the dock's Group inputs; +4: the resolved-view source and setter on the handle; +1: the orphaned-conversation flag on the comment card; +3: the Connect tool hint mount; +2: the Draw tool's pen and the eraser's announcement verb
+  'apps/web/src/components/spatial-editor/SpatialEditor.tsx#SpatialEditor': 1756, // +1: the Tab hand-off state and the Draw tool's pen both thread through; +6: N with a frame selected asks for the note inside it, net of the dock's Group inputs it no longer passes; +14: the canvas's accessibility projection, its active descendant and the controls' subject; +5: the empty cue's description id and the tool announcement; +2: the viewportKey prop reaches the viewport controls; +2: the viewport's panel insets reach the comment reveal; +10: the locked-press notice mount and its hook call; +3: the dock's Group inputs; +4: the resolved-view source and setter on the handle; +1: the orphaned-conversation flag on the comment card; +3: the Connect tool hint mount; +2: the Draw tool's pen and the eraser's announcement verb; +3: pins are drawn from the threads the editor is handed, which reach the comment state and the drag layers
   // Its gesture and reach overlays live in `gesture-overlays.tsx`.
   'apps/web/src/components/spatial-editor/SpatialEditor.tsx#SpatialEditor.canvasSpaceLayers': 92,
   'apps/web/src/components/spatial-editor/SpatialEditor.tsx#SpatialEditor.screenSpaceOverlays': 54,
@@ -214,7 +218,7 @@ const FUNCTION_SIZE_GRANDFATHER: Record<string, number> = {
   'apps/web/src/components/spatial-editor/TextNodeEditor.tsx#TextNodeEditor': 117, // +1: the exit strip told the field is one line; +4: the singleLine prop; +12: an explicit exit returns the keyboard to the canvas; +2: the placeholder prop; +6: the editor's accessible name, its exit description and its discard announcement
   'apps/web/src/components/spatial-editor/ToolPalette.tsx#ToolPalette': 224, // the tools are a table now
   // +9: the exit hint follows the bubble as it grows.
-  'apps/web/src/components/spatial-editor/comment-compose-overlay.tsx#CommentComposeOverlay': 108, // +1: a posted comment is announced; +1: the editor's accessible name
+  'apps/web/src/components/spatial-editor/comment-compose-overlay.tsx#CommentComposeOverlay': 114, // +1: a posted comment is announced; +1: the editor's accessible name; +6: a new pin opens a thread with a spatial anchor rather than writing a flat comment
   'apps/web/src/components/spatial-editor/context-menu-items/canvas-menu-items.tsx#canvasMenuItems': 91,
   'apps/web/src/components/spatial-editor/context-menu-items/color-row.tsx#colorRow': 55,
   'apps/web/src/components/spatial-editor/context-menu-items/edge-menu-items.tsx#edgeMenuItems': 93,
@@ -231,7 +235,7 @@ const FUNCTION_SIZE_GRANDFATHER: Record<string, number> = {
   'apps/web/src/components/spatial-editor/pointer-release.ts#releaseMarquee': 78,
   'apps/web/src/components/spatial-editor/use-canvas-replacement.ts#useCanvasReplacement': 86,
   'apps/web/src/components/spatial-editor/use-clipboard-actions.ts#useClipboardActions': 197,
-  'apps/web/src/components/spatial-editor/use-comment-state.ts#useCommentState': 124,
+  'apps/web/src/components/spatial-editor/use-comment-state.ts#useCommentState': 138, // +14: the pins are derived from the threads plane against the canvas nodes, and held in a ref for the gesture handlers
   'apps/web/src/components/spatial-editor/use-drag-layers.ts#useDragLayers': 357,
   'apps/web/src/components/spatial-editor/use-edit-session-state.ts#useEditSessionState': 132, // +2: the resolved-view source
   // `handleKeyDown` is a claimant chain, and each claimant carries the reason
@@ -246,7 +250,7 @@ const FUNCTION_SIZE_GRANDFATHER: Record<string, number> = {
   // precedent, and a press-side module beside it is the cut that brings this
   // down rather than a ceiling that keeps rising.
   'apps/web/src/components/spatial-editor/use-editor-pointer.ts#useEditorPointer': 585, // +37: the hand tool's double click, armed at the press and resolved at the release; a frame-interior drag becoming a band
-  'apps/web/src/components/spatial-editor/use-file-seam-scene.ts#useFileSeamScene': 93,
+  'apps/web/src/components/spatial-editor/use-file-seam-scene.ts#useFileSeamScene': 61,
   'apps/web/src/components/spatial-editor/use-interaction-state.ts#useInteractionState': 139,
   'apps/web/src/components/spatial-editor/use-keyboard-avoidance.ts#useKeyboardAvoidance': 98, // +3: the lift is recorded, and taken back once nothing is being typed into
   'apps/web/src/components/spatial-editor/use-lock-policy.ts#useLockPolicy': 72,
@@ -313,9 +317,9 @@ const FUNCTION_SIZE_GRANDFATHER: Record<string, number> = {
   'apps/web/src/hooks/useDocumentOutline.ts#useDocumentOutline': 68,
   // Raised by two: the session's refused-write report and its teardown.
   'apps/web/src/hooks/useDocumentSync.ts#useDocumentSync': 349,
-  'apps/web/src/lib/browser-idb.ts#openWhiteboardDb': 54,
   'apps/web/src/lib/browser-version-store.ts#save': 58,
-  'apps/web/src/lib/browser-versions-backend.ts#createBrowserVersionsBackend': 59,
+  // Raised by nine: every seam method resolves the document id to the path the store keys by.
+  'apps/web/src/lib/browser-versions-backend.ts#createBrowserVersionsBackend': 68,
   'apps/web/src/lib/spatial/clipboard-fragment.ts#remintClipboardFragment': 55,
   'apps/web/src/lib/daemon-files-source.ts#createDaemonFilesSource': 122,
   'apps/web/src/lib/command-writes.ts#commandTargetKey': 56,
@@ -331,24 +335,25 @@ const FUNCTION_SIZE_GRANDFATHER: Record<string, number> = {
   // Raised by twenty-six for `documentRemoved`: the open document deleted
   // elsewhere is seen by the session alone, which stops writing and says so.
   // Raised by two more for a trash restore bringing it back, which resumes it.
-  'apps/web/src/lib/document-sync-session.ts#createDocumentSyncSession': 904,
+  // Raised by ten for an undo over typed note text: it commits the text as
+  // its own step before taking it back, where dropping its timer left it
+  // shown and never written. Raised by six more so a push queued by an undo or
+  // a redo is counted by dispose() before it lets the keeper go.
+  'apps/web/src/lib/document-sync-session.ts#createDocumentSyncSession': 910, // the session closure: one connection's debounce, publish, undo and removal state
   // Both raised for the refused write: one more backend message in the
   // handler table, and the snapshot that answers it ending the wait. Both
   // raised by one more for a reconnect whose snapshot no longer holds the
   // document, which is the same delete rather than unreadable bytes.
-  'apps/web/src/lib/document-sync-session.ts#createDocumentSyncSession.connect': 195,
-  'apps/web/src/lib/document-sync-session.ts#createDocumentSyncSession.connect.onSnapshot': 90,
-  'apps/web/src/lib/command-writes.ts#writeCommandTarget': 119,
+  'apps/web/src/lib/document-sync-session.ts#createDocumentSyncSession.connect': 133, // the backend handler table: one entry per keeper event
   'apps/web/src/lib/idb-document-store.ts#loadSnapshot': 60,
   'apps/web/src/lib/keyed-svg-patcher.ts#mountKeyedSvg': 76,
-  'apps/web/src/lib/layout-worker-pool.ts#createLayoutWorkerPool': 153,
+  'apps/web/src/lib/layout-worker-pool.ts#createLayoutWorkerPool': 171, // +18: a fatal reply retires its worker before it settles, and re-queues a newer request the closed worker was holding
   'apps/web/src/lib/layout-worker.ts#handleLayout': 69, // +1: commentLayer, for a thumbnail drawn without comments
   'apps/web/src/lib/browser-files-source.ts#createBrowserFilesSource': 277,
   // The credential negotiates the `prf` extension at CREATE (ADR-0042 d6),
   // which several authenticators decide there rather than at assertion time.
   // One property on the options object; its reasoning is a named constant
   // beside the function rather than a comment inside it.
-  'apps/web/src/lib/promote-workspace.ts#promoteWorkspaceUnsafe': 79,
   'apps/web/src/lib/spatial/commands.ts#applyCommand': 132,
   'apps/web/src/lib/spatial/fragment-insert.ts#buildFragmentInsertCommand': 84,
   'apps/web/src/lib/spatial/freehand.ts#freehandLine': 58,
@@ -362,7 +367,7 @@ const FUNCTION_SIZE_GRANDFATHER: Record<string, number> = {
   // The Duplicate and Delete verbs' screen state and dialogs each live in
   // their own module beside the page, so what is here is wiring; the backend
   // seam left for `use-daemon-document-backend.ts`.
-  'apps/web/src/pages/DaemonDocumentPage.tsx#useDaemonDocument': 454,
+  'apps/web/src/pages/DaemonDocumentPage.tsx#useDaemonDocument': 459,
   'apps/web/src/pages/DaemonIndexPage.tsx#DaemonIndexPage': 526, // +3: a refused duplicate is judged after the re-read, with the in-flight flag still released in a finally
   // The inspector column, the merged header row and the markdown pane's props
   // are each a named piece, which is what keeps the page's cognitive complexity
@@ -376,7 +381,7 @@ const FUNCTION_SIZE_GRANDFATHER: Record<string, number> = {
   // slot carries. Long because every optional prop is spread-or-nothing
   // (given a value or left out entirely), and splitting it further would cut the
   // row a reader sees as one thing.
-  'apps/web/src/pages/DocumentPage.tsx#DocumentHeader': 68, // +1: the title box's placeholder is the list's name for an unnamed document; +2: the page heading is where Enter in the title hands focus
+  'apps/web/src/pages/DocumentPage.tsx#DocumentHeader': 69, // +1: the bar is handed the document id its rename is addressed by; +1: the title box's placeholder is the list's name for an unnamed document; +2: the page heading is where Enter in the title hands focus
   'apps/web/src/pages/document-page-inspector.tsx#DocumentInspectorSegment': 54,
   // The row's controls in one JSX run; the notice prop is one more spread.
   'apps/web/src/pages/document-page-inspector.tsx#DocumentRowActions': 58, // +4: the export's selection scope passes through to the menu; +1: a note's print row
@@ -392,11 +397,11 @@ const FUNCTION_SIZE_GRANDFATHER: Record<string, number> = {
   // keeps the page's cognitive complexity under the threshold; the entries
   // below are the pieces still over the line budget, and each is one concern
   // rather than several.
-  'apps/web/src/pages/ReplicaReadPage.tsx#ReplicaReadPage': 138,
+  'apps/web/src/pages/ReplicaReadPage.tsx#ReplicaReadPage': 139,
   // One load: attempt, unlock, the remembered blob, and what each outcome
   // leaves on screen. The states are ADR-0042 decision 6's and they share
   // the same `setState`, so splitting them would split one transition.
-  'apps/web/src/pages/ReplicaReadPage.tsx#useReplicaRecord': 70,
+  'apps/web/src/hooks/use-replica-record.ts#useReplicaRecord': 70,
   // The read surface: the banner, the tree and the editor. JSX, and the
   // three are what a replica IS to a reader. +3: the replica's tag library,
   // handed to both editors. +2: the picture seams a copy and paste carry.
@@ -430,7 +435,9 @@ const FUNCTION_SIZE_GRANDFATHER: Record<string, number> = {
   // syncs through, the transport rule in front of it, and the auth refusal that
   // belongs to a connection rather than to a page.
   'apps/web/src/pages/use-daemon-document-backend.ts#useDaemonDocumentBackend': 91,
-  'apps/web/src/pages/use-daemon-document-controller.ts#useDaemonDocumentController': 179,
+  // Raised by five: followMove re-paths the listed row with the page's path so the id lookup
+  // survives the gap before the relist.
+  'apps/web/src/pages/use-daemon-document-controller.ts#useDaemonDocumentController': 184,
   // The document-menu bundle: two hooks, the rows, the dialog and the alert row.
   // It is over the budget because it RETURNS JSX — the rows and the dialog are
   // most of its lines and splitting them out would be a component per row, which
@@ -439,77 +446,17 @@ const FUNCTION_SIZE_GRANDFATHER: Record<string, number> = {
   'apps/web/src/pages/use-document-actions.tsx#useDocumentActions': 85, // +5: the Move to folder… row and its picker
   'apps/web/src/pwa/UpdateToast.tsx#UpdateToast': 57,
   'apps/web/src/test-utils/document-page.contract.tsx#describeDocumentPageContract': 86,
-  'packages/canvas-render/src/layout/comments.ts#composeComments': 106,
-  'packages/canvas-render/src/layout/compose-node.ts#composeTextNode': 63,
-  'packages/canvas-render/src/layout/edges/edge-crossing-sweep.ts#scoreQuantizedSegmentPair': 53,
-  // Raised for the layout's routing budget, which the repair pass's routes
-  // spend from.
-  'packages/canvas-render/src/layout/edges/spatial-edges.ts#anchorsWithoutCoincidentEnds': 71,
-  'packages/canvas-render/src/layout/edges/edge-anchors.ts#computeAnchorsFor': 56,
-  // The trial evaluator's three steps are named closures (applySelfCosts /
-  // applyPairCosts / rescorePairsOf / rescorePairInto), each carrying the
-  // invariant that would otherwise be a comment inside the loop it came from.
-  // The closure is longer by those doc comments and shorter by nothing; the next
-  // real shrink is lifting the score object into a module of its own, which
-  // needs its eight captured caches passed as a bundle. Raised by 9 for the
-  // routing budget: a build or a trial pair it cannot cover leaves the
-  // configuration unpriced, and that has to be carried to the adoption test.
-  'packages/canvas-render/src/layout/edges/spatial-edges.ts#createConfigScore': 317,
-  // +3, threading the routing budget to both runs of a region.
-  'packages/canvas-render/src/layout/edges/spatial-edges.ts#optimizeAcrossRegions': 97,
-  // `improveEdge` replaces the candidate loop's body and brings its
-  // incumbent-wins-ties rationale with it. +3 for the routing budget.
-  'packages/canvas-render/src/layout/edges/spatial-edges.ts#optimizeSideChoices': 105,
-  'packages/canvas-render/src/layout/edges/edge-anchors.ts#patchAnchorGroups': 54,
-  'packages/canvas-render/src/layout/edges/edge-router.ts#routeEdge': 75,
-  'packages/canvas-render/src/layout/edges/edge-router.ts#routeOrthogonal': 139,
-  // +1: the table rows take the inline typesetter by argument, since the
-  // table module may not import the typesetter back.
-  'packages/canvas-render/src/layout/nodes/mdast-blocks.ts#layoutBlock': 192, // +2: a paragraph that is one picture is a figure
-  'packages/canvas-render/src/layout/nodes/mdast-blocks.ts#layoutCanvasEmbedBlock': 53,
-  'packages/canvas-render/src/layout/nodes/mdast-blocks.ts#layoutListItem': 65,
-  // The inline-run walker's inner steps are NAMED (emitAtomic / placeCollapsed /
-  // clusterCameDown / placeSegment / emitImage / emitWikiLink / emitEmbed /
-  // layoutTableCells), and each carries the rationale that would otherwise be a
-  // comment mid-body. The next real shrink is moving the code-block trio and the
-  // table half into sibling modules, which needs `ResolvedMdastOptions` /
-  // `Cursor` extracted first or it closes a package-internal cycle.
-  'packages/canvas-render/src/layout/nodes/mdast-blocks.ts#layoutPhrasing': 460,
-  'packages/canvas-render/src/layout/nodes/mdast-blocks.ts#layoutPhrasing.walk': 73,
-  // `clusterCameDown` and `placeSegment` replace two inline blocks and bring
-  // their doc comments with them.
-  'packages/canvas-render/src/layout/nodes/mdast-blocks.ts#layoutPhrasing.wrapAndPush': 87,
-  'packages/canvas-render/src/layout/scale-scene.ts#scaleNode': 88,
-  // +3: one routing budget for the side pass and the final routes together.
-  'packages/canvas-render/src/layout/spatial-canvas.ts#layoutSpatialCanvasInternal': 51, // one line over the budget
-  'packages/canvas-render/src/layout/spatial-canvas.ts#composeEdgesAndLabels': 71,
-  'packages/canvas-render/src/layout/translate-scene.ts#translateNode': 65,
   'packages/canvas-render/src/quality/drawing-score.ts#scoreDrawing': 63,
   'packages/canvas-render/src/quality/facet-score.ts#scoreFacets': 67,
-  'packages/canvas-render/src/references/seams.ts#referenceSeams': 76,
-  'packages/canvas-render/src/svg/backend.ts#buildSvgDocumentParts': 61,
-  'packages/canvas-render/src/svg/backend.ts#renderNode': 97,
-  'packages/canvas-render/src/svg/legend.ts#renderLegend': 75,
-  'packages/canvas-render/src/svg/render-edge.ts#renderEdge': 69,
-  'packages/canvas-render/src/svg/shapes.ts#renderCrispShape': 69,
-  'packages/canvas-render/src/svg/shapes.ts#renderSketchShape': 58,
   'packages/canvas-render/src/test-utils/annotation-density-metrics.ts#scoreCommentDensity': 51,
   'packages/canvas-render/src/test-utils/annotation-density-metrics.ts#scoreProposalDensity': 51,
-  'packages/canvas-render/src/test-utils/golden-scene.ts#buildDeterminismGoldenScene': 71,
   'packages/canvas-render/src/test-utils/routing-corpus.ts#clusteredLayout': 53,
-  // A frozen verbatim copy of `buildUnits` before frame nesting was resolved
-  // once per settle pass: the oracle
-  // `packages/canvas-render/src/tidy-nesting.property.test.ts` holds the
-  // production tidy to, so it cannot be split without ceasing to be the copy.
   'packages/canvas-render/src/theme/spatial-theme.ts#buildTheme': 119,
   'packages/canvas-viewer/src/CanvasViewer.tsx#CanvasViewer': 136,
   'packages/canvas-viewer/src/font-loading.ts#loadViewerFont': 61,
-  'packages/canvas-viewer/src/widget-entry.ts#applyToolResult': 58,
   'packages/canvas-viewer/src/widget-entry.ts#mountFromHost': 172,
   'packages/canvas-viewer/src/widget/comment-control.ts#createCommentControl': 76,
-  'packages/codec/src/markdown/from-remark.ts#toFlow': 57,
-  'packages/codec/src/markdown/from-remark.ts#toPhrasing': 59,
-  'packages/codec/src/spatial/loss-table.ts#jsonCanvasLossTable': 52,
+  'packages/codec/src/spatial/loss-table.ts#jsonCanvasLossTable': 57, // +5: the table says no export carries a conversation, and that a file carrying the retired comments key is refused
   'packages/codec/src/spatial/projection.ts#liftNode': 55,
   'packages/codec/src/test-utils/fully-populated-canvas.ts#fullyPopulatedCanvas': 92,
   'packages/daemon-client/src/replica-session-key.ts#sessionKey': 52,
@@ -596,7 +543,6 @@ const FUNCTION_SIZE_GRANDFATHER: Record<string, number> = {
   'packages/mcp-server/src/server/store/db/index.ts#buildDb': 62,
   // Renamed from compactDocument: the per-document address went.
   'packages/mcp-server/src/server/store/document-store.ts#compactWorkspace': 87,
-  'packages/mcp-server/src/server/store/document-store.ts#saveDocument': 54,
   'packages/mcp-server/src/server/store/file-gc-sweeper.ts#createFileGcSweeper': 113,
   'packages/mcp-server/src/server/store/file-gc.ts#purgeDanglingFiles': 80,
   'packages/mcp-server/src/server/store/libsql/libsql-document-store.ts#saveCompactedSnapshot': 75,
@@ -613,7 +559,6 @@ const FUNCTION_SIZE_GRANDFATHER: Record<string, number> = {
   'packages/ports/src/test-utils/document-index-conformance.ts#describeDocumentIndexConformance': 362,
   'packages/ports/src/test-utils/document-index-conformance.ts#describeListWorkspaces': 117,
   'packages/ports/src/test-utils/document-index-conformance.ts#describeRenameWorkspace': 96,
-  'packages/ports/src/test-utils/document-index-conformance.ts#describeResolveWorkspace': 57,
   'packages/ports/src/test-utils/document-index-conformance.ts#describeSetDocumentName': 60,
   // +16: `appendDeltas` takes a required `requireSnapshot`, so each append
   // case names whether it may create a log-only record — one line per call —
@@ -623,19 +568,16 @@ const FUNCTION_SIZE_GRANDFATHER: Record<string, number> = {
   // workspace or document before parsing — two lines each, the refusal
   // itself being a helper above the function.
   'packages/server-core/src/create-server.ts#createServer': 238,
-  'packages/server-core/src/test-utils/seeded-workspace.ts#seededServer': 73,
+  'packages/server-core/src/test-utils/seeded-workspace.ts#seededServer': 78, // +5: the board comment is seeded as a thread in the annotation layer, not on the canvas
   // The tool bodies left `execute` for module functions when the write
   // lock became the operation's own: `execute` takes the lock and calls
   // them. Moved, not grown — recorded at the measurement.
-  'packages/server-core/src/tools/body-edit.ts#editBody': 61,
-  'packages/server-core/src/tools/canvas-edit.ts#editCanvas': 72,
   // Arrow-valued class properties: bound to the session so they can be passed as callbacks.
   'packages/server-core/src/tools/canvas-edit-session.ts#growToHold': 59,
   'packages/server-core/src/tools/canvas-edit-session.ts#placeAround': 56,
   'packages/server-core/src/tools/document-crud.ts#wbDocumentCreate': 130,
   'packages/server-core/src/tools/document-search.ts#createDocumentSearchTool': 147,
   'packages/server-core/src/tools/document-search.ts#createDocumentSearchTool.execute': 135,
-  'packages/server-core/src/tools/document-set.ts#createDocumentSetOperation': 70,
   'packages/server-core/src/tools/facet-list.ts#createFacetListTool': 87,
   // The one exported chunk-size constant is 18 characters longer than the local
   // `MAX_CHUNK_BYTES` it replaced, so the call sites that used to fit on one line
@@ -656,14 +598,9 @@ const TEST_FUNCTION_SIZE_GRANDFATHER: Record<string, number> = {
   'apps/web/src/components/spatial-editor/editor-state.property.test.ts#checkInvariants': 80,
   'apps/web/src/components/spatial-editor/editor-state.property.test.ts#run~23': 127,
   'apps/web/src/components/spatial-editor/navigation.property.test.ts#drive': 137,
-  'apps/web/src/lib/browser-idb-migration.browser.test.tsx#seedV13Fixture': 79,
-  'apps/web/src/lib/browser-idb-migration.browser.test.tsx#seedV18Fixture': 61,
-  'apps/web/src/lib/browser-idb-migration.browser.test.tsx#seedV19Fixture': 93,
   'apps/web/src/lib/versions-backend.contract.browser.test.tsx#browserHarness': 72,
   'apps/web/src/lib/versions-backend.contract.browser.test.tsx#daemonHarness': 83,
-  'packages/canvas-render/src/layout/edges/edge-crossing-sweep-narrow-phase.test.ts#referenceScore': 53,
-  'packages/canvas-render/src/layout/edges/grid-route.optimality.properties.test.ts#referenceCost': 106,
-  'packages/codec/src/markdown/round-trip.property.test.ts#hasNoExcludedDescendant': 88,
+  'packages/canvas-render/src/routing/grid-route.optimality.properties.rust.test.ts#referenceCost': 106,
   // The fake daemon can refuse a credential, and the harness hands that on.
   'packages/daemon-client/src/sse-stream-hub.contract.test.ts#createHarness': 90,
   // A fake daemon whose stream, update and refusal routes are one closure over one call log.
@@ -671,11 +608,11 @@ const TEST_FUNCTION_SIZE_GRANDFATHER: Record<string, number> = {
   'packages/mcp-server/src/cli/argv.differential.test.ts#oldParseDaemonRunArgs': 57,
   'packages/mcp-server/src/cli/argv.differential.test.ts#oldParseDaemonSupportBundleArgs': 54,
   'packages/mcp-server/src/cli/server-args.differential.test.ts#oldBackup': 64,
-  'packages/mcp-server/src/server/app.routes.fuzz.property.test.ts#fillPattern': 65,
   // The hand-built deps carry the daemon's lock seam, which every mutating tool
   // takes itself, and the harness hands the tools the bundled registry, since
   // the seam is required and the tools fall back to nothing.
-  'packages/mcp-server/src/server/mcp/tool-call-count-quality.test.ts#harness': 80,
+  // +1: the workspace the errands address, seeded under its canonical id.
+  'packages/mcp-server/src/server/mcp/tool-call-count-quality.test.ts#harness': 81,
   'packages/mcp-server/src/server/security/server-mode-env-config.differential.test.ts#parseOld': 157,
   'packages/server-core/src/tools/tool-inputs.fuzz.property.test.ts#fitCanvasOp': 89,
 }
@@ -736,6 +673,9 @@ describe('functions stay under the line budget, or are recorded shrinking', () =
  * in the file it tests.
  */
 const RUST_FUNCTION_SIZE_GRANDFATHER: Record<string, number> = {
+  // The refusals generator's longest step: one check per rule an entry can
+  // break, a sequence a reader follows top to bottom.
+  'crates/xtask/src/codegen/refusals.rs#check_entry': 77,
   // The map checked against itself and the workspace against the map: one
   // pass per rule, each a few lines, run in sequence. The next shrink is one
   // function per rule, the way the TypeScript checks are one module each.
@@ -747,10 +687,6 @@ const RUST_FUNCTION_SIZE_GRANDFATHER: Record<string, number> = {
   // Builds every core crate for wasm32 and judges each artifact's imports in
   // one loop; the per-artifact judgement is the half to lift out.
   'crates/xtask/src/wasm_imports.rs#run': 76,
-  // The release environment, then one arm per artifact (native through
-  // cargo-auditable, wasm through wasm-bindgen); each arm is the function to
-  // lift out.
-  'crates/xtask/src/dist.rs#build': 70,
   // One ELF reading per mitigation (PIE, RELRO, NX, RPATH, strip, audit
   // data), in sequence; a function per mitigation is the next shrink.
   'crates/xtask/src/harden.rs#inspect_elf64': 51,
@@ -764,6 +700,44 @@ const RUST_FUNCTION_SIZE_GRANDFATHER: Record<string, number> = {
   // nested comments, strings, raw and byte strings, chars against
   // lifetimes). A function per literal form is the next shrink.
   'crates/xtask/src/unsafe_ledger.rs#count_unsafe': 80,
+  // Generated: a match arm per value of the contract's WriterName enum, which
+  // grows with the writers of the CRDT write oracle. The emitter writes one arm
+  // per value, so the next shrink is a table the emitter emits instead.
+  'crates/core/model/src/generated/crdt.rs#WriterName.as_str': 54,
+  'crates/core/model/src/generated/crdt.rs#WriterName.from_wire': 55,
+  // The vendored markdown-rs (crates/core/markdown/src/vendored): the upstream
+  // tokenizer's states, resolvers and tree builder, each one long because it
+  // walks a stream of events by position in one pass, and `state::call` one
+  // match arm per state. They are kept as upstream wrote them so a later
+  // upstream fix compares against them; the next shrink for each is the loop
+  // body lifted out as a function. The functions this crate wrote itself
+  // (`lib.rs`, `limits.rs`, `vendored/budget.rs`) are under the budget.
+  'crates/core/markdown/src/vendored/construct/attention.rs#resolve': 84,
+  'crates/core/markdown/src/vendored/construct/attention.rs#get_sequences': 69,
+  'crates/core/markdown/src/vendored/construct/attention.rs#match_sequences': 129,
+  'crates/core/markdown/src/vendored/construct/content.rs#resolve': 70,
+  'crates/core/markdown/src/vendored/construct/document.rs#flow_end': 103,
+  'crates/core/markdown/src/vendored/construct/document.rs#resolve': 92,
+  'crates/core/markdown/src/vendored/construct/gfm_autolink_literal.rs#resolve': 129,
+  'crates/core/markdown/src/vendored/construct/gfm_table.rs#head_row_break': 55,
+  'crates/core/markdown/src/vendored/construct/gfm_table.rs#resolve': 118,
+  'crates/core/markdown/src/vendored/construct/gfm_table.rs#flush_cell': 115,
+  'crates/core/markdown/src/vendored/construct/heading_atx.rs#resolve': 60,
+  'crates/core/markdown/src/vendored/construct/html_flow.rs#tag_name': 60,
+  // Raised from 55: `after` reads a label's whole text, and charges it.
+  'crates/core/markdown/src/vendored/construct/label_end.rs#after': 61,
+  'crates/core/markdown/src/vendored/construct/label_end.rs#inject_labels': 119,
+  'crates/core/markdown/src/vendored/construct/list_item.rs#resolve': 111,
+  'crates/core/markdown/src/vendored/construct/partial_whitespace.rs#trim_data': 126,
+  'crates/core/markdown/src/vendored/construct/text.rs#before': 83,
+  'crates/core/markdown/src/vendored/state.rs#call': 411,
+  'crates/core/markdown/src/vendored/subtokenize.rs#subtokenize': 103,
+  'crates/core/markdown/src/vendored/subtokenize.rs#divide_events': 85,
+  'crates/core/markdown/src/vendored/to_mdast.rs#enter': 59,
+  'crates/core/markdown/src/vendored/to_mdast.rs#exit': 77,
+  'crates/core/markdown/src/vendored/tokenizer.rs#Tokenizer.new': 62,
+  'crates/core/markdown/src/vendored/tokenizer.rs#push_impl': 69,
+  'crates/core/markdown/src/vendored/util/infer.rs#list_loose': 73,
 }
 
 const RUST_MEASURED = rustSourceFiles().flatMap((path) =>

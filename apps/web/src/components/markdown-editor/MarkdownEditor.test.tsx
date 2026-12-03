@@ -1,17 +1,28 @@
-import { layoutMdastBlocks, referenceSeams } from '@kamiazya/whiteboard-canvas-render'
+import {
+  layoutMarkdownDocumentKeyedPicture,
+  referenceSeamsFromWire,
+  referenceWire,
+} from '@kamiazya/whiteboard-canvas-render'
 import { textNode } from '@kamiazya/whiteboard-model/test-utils'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { FragmentLoaders } from '../../lib/fragment-requests.js'
 import { MarkdownEditor } from './MarkdownEditor.js'
 
+/** A reference bundle rebuilt from a wire, as every root builds one: the core carries a wire. */
+const wired = (...args: Parameters<typeof referenceWire>) =>
+  referenceSeamsFromWire(referenceWire(...args))
+
 // Wrapped, not replaced: the real layout still runs, and the call count is
-// how many times the editor laid a body out on the main thread.
+// how many times the editor laid a note out on the main thread.
 vi.mock('@kamiazya/whiteboard-canvas-render', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@kamiazya/whiteboard-canvas-render')>()
-  return { ...actual, layoutMdastBlocks: vi.fn(actual.layoutMdastBlocks) }
+  return {
+    ...actual,
+    layoutMarkdownDocumentKeyedPicture: vi.fn(actual.layoutMarkdownDocumentKeyedPicture),
+  }
 })
-const layouts = vi.mocked(layoutMdastBlocks)
+const layouts = vi.mocked(layoutMarkdownDocumentKeyedPicture)
 
 /** Math loaders whose renders land only when the test says so. */
 function heldMathLoaders() {
@@ -363,7 +374,7 @@ describe('MarkdownEditor', () => {
         theme="light"
         value={`![[${BOARD}]]`}
         onChange={() => {}}
-        references={referenceSeams(new Map([[BOARD, { name: 'Board', canvas: board }]]))}
+        references={wired(new Map([[BOARD, { name: 'Board', canvas: board }]]))}
         tagLibrary={{ health: { exclusive: true, values: { failing: { color: '1' } } } }}
         previewDebounceMs={150}
       />,

@@ -23,18 +23,21 @@
  * note), so an offloaded commit costs this thread nothing but the postMessage.
  */
 
-import type { MeasureText, ReferenceWire } from '@kamiazya/whiteboard-canvas-render'
+import type {
+  FragmentAsk,
+  FragmentEntry,
+  MeasureText,
+  ReferenceWire,
+} from '@kamiazya/whiteboard-canvas-render'
 import type { CommentThread, Proposal, SpatialCanvas } from '@kamiazya/whiteboard-model'
 import type { TagLibrary } from '@kamiazya/whiteboard-plugin-visual'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { FragmentAsk, FragmentEntry } from '../../lib/fragment-requests.js'
+import { FONT_DEGRADED, type LayoutRequest } from '../../lib/layout-worker-protocol.js'
 import {
-  type FileRefLabel,
-  FONT_DEGRADED,
-  type LayoutRequest,
-} from '../../lib/layout-worker-protocol.js'
-import { type RenderCanvasOptions, renderCanvasToSvg } from '../../lib/spatial/scene-render.js'
-import type { RenderedCanvas } from '../../lib/spatial/scene-render-core.js'
+  type KeyedRenderedCanvas,
+  type RenderCanvasOptions,
+  renderCanvasKeyed,
+} from '../../lib/spatial/scene-render.js'
 import type { ResolvedTheme } from '../../lib/theme.js'
 import { attachThemeFaces } from '../../lib/theme-fonts.js'
 import { createLayoutChannel } from './layout-channel.js'
@@ -92,15 +95,13 @@ function createLayoutWorker(): Worker | null {
 }
 
 /**
- * The plain-data twins of the seams in `fileSeamOptions`: the label table,
- * the refs the host resolved as dangling in THIS canvas, the reference graph
- * with its tables, the ids the LOD gate expanded, and the fragments rendered
+ * The plain-data twins of the seams in `fileSeamOptions`: the reference graph
+ * with its tables (labels and dangling marks among its extras), the ids the
+ * LOD gate expanded, and the fragments rendered
  * so far. The composed seams serve the synchronous path; only this can cross
  * to the worker, which rebuilds the same seams from it.
  */
 interface WorkerSceneWire {
-  readonly fileRefLabels?: readonly FileRefLabel[]
-  readonly missingFileRefs?: readonly string[]
   readonly references?: ReferenceWire
   /** Changes exactly when `references` does (`useCanvasReferences`). */
   readonly referencesRevision?: number
@@ -114,8 +115,6 @@ interface WorkerSceneWire {
 type SceneInputs = Pick<
   LayoutRequest,
   | 'theme'
-  | 'fileRefLabels'
-  | 'missingFileRefs'
   | 'references'
   | 'referencesRevision'
   | 'expandedFileIds'
@@ -126,7 +125,6 @@ type SceneInputs = Pick<
   | 'threads'
   | 'proposals'
   | 'tagLibrary'
-  | 'style'
 > & {
   readonly canvas: SpatialCanvas
   /**
@@ -135,11 +133,15 @@ type SceneInputs = Pick<
    * lands; the synchronous path re-runs off `options`.
    */
   readonly fontsGeneration: number | undefined
+  /** Not sent either: the worker reads its own core. A change re-asks it once the page's core loads. */
+  readonly coreGeneration: number | undefined
 }
 
 function layoutRequestFor(id: number, sent: SceneInputs): LayoutRequest {
-  const { fontsGeneration: _notSent, ...request } = sent
-  return { type: 'layout', id, ...request }
+  const { fontsGeneration: _notSent, coreGeneration: _neither, ...request } = sent
+  // Keyed: the editor patches its surface in by key, so the worker answers the
+  // projection the core drew rather than a plain picture this side never reads.
+  return { type: 'layout', id, ...request, form: 'keyed' }
 }
 
 /**
@@ -174,15 +176,19 @@ export function useWorkerScene(
      * names becomes measurable.
      */
     readonly fontsGeneration?: number
+    /**
+     * How many times the page's Rust core became available
+     * (`useLayoutCoreGeneration`): a scene drawn as the missing-core notice
+     * lays out again when a retry loads it.
+     */
+    readonly coreGeneration?: number
   },
   // `commentObstacles` is left out because the worker request cannot carry
   // it: past the offload threshold it would be dropped, and a large canvas
   // would draw differently from a small one.
   fileSeamOptions: Omit<RenderCanvasOptions, 'measure' | 'theme' | 'commentObstacles'>,
   wire?: WorkerSceneWire,
-): RenderedCanvas & { readonly sceneCurrent: boolean } {
-  const fileRefLabels = wire?.fileRefLabels
-  const missingFileRefs = wire?.missingFileRefs
+): KeyedRenderedCanvas & { readonly sceneCurrent: boolean } {
   const references = wire?.references
   const referencesRevision = wire?.referencesRevision
   const expandedFileIds = wire?.expandedFileIds
@@ -199,20 +205,21 @@ export function useWorkerScene(
       base.proposals,
       base.tagLibrary,
       base.fontsGeneration,
+      base.coreGeneration,
       fileSeamOptions,
     ],
   )
   const offloadable = worthOffloading(canvas)
   // Synchronous layout of the CURRENT inputs, computed only when it is needed:
   // the first render, and any render the worker cannot serve.
-  const renderNow = () => renderCanvasToSvg(canvas, options)
+  const renderNow = () => renderCanvasKeyed(canvas, options)
 
   // A canvas the worker cannot serve keeps TODAY'S behaviour exactly — laid
   // out during render, not in an effect. Routing it through the async path
   // would hand every caller a frame of staleness in exchange for nothing,
   // since nothing was moved off the thread.
   const synchronous = useMemo(
-    () => (offloadable ? undefined : renderCanvasToSvg(canvas, options)),
+    () => (offloadable ? undefined : renderCanvasKeyed(canvas, options)),
     [offloadable, canvas, options],
   )
 
@@ -222,7 +229,7 @@ export function useWorkerScene(
   /** Latched on a worker `error` event: module evaluation that failed once
    * fails identically on every reconstruction, so the session stays sync. */
   const workerDead = useRef(false)
-  const [rendered, setRendered] = useState<RenderedCanvas>(renderNow)
+  const [rendered, setRendered] = useState<KeyedRenderedCanvas>(renderNow)
   // The inputs the currently-displayed scene was built from, so a scene that
   // is merely stale is distinguishable from one that is current.
   const shownFor = useRef<unknown>(offloadable ? null : NOT_LAID_OUT)
@@ -230,8 +237,6 @@ export function useWorkerScene(
     (): SceneInputs => ({
       canvas,
       theme: options.theme,
-      fileRefLabels,
-      missingFileRefs,
       references,
       referencesRevision,
       expandedFileIds,
@@ -242,14 +247,12 @@ export function useWorkerScene(
       threads: options.threads,
       proposals: options.proposals,
       tagLibrary: options.tagLibrary,
-      style: options.style,
       fontsGeneration: options.fontsGeneration,
+      coreGeneration: options.coreGeneration,
     }),
     [
       canvas,
       options.theme,
-      fileRefLabels,
-      missingFileRefs,
       references,
       referencesRevision,
       expandedFileIds,
@@ -260,8 +263,8 @@ export function useWorkerScene(
       options.threads,
       options.proposals,
       options.tagLibrary,
-      options.style,
       options.fontsGeneration,
+      options.coreGeneration,
     ],
   )
 
@@ -275,11 +278,10 @@ export function useWorkerScene(
         requestFor: layoutRequestFor,
         onReply: (response, sent, worker) => {
           if (response.type === 'failed') {
-            if (response.reason === FONT_DEGRADED) {
-              fontDegraded.current = true
-              // Not a transient failure: this realm cannot measure text the
-              // way the main thread does, so every later request would be
-              // wrong the same way. Retire the worker and stay synchronous.
+            if (response.fatal === true || response.reason === FONT_DEGRADED) {
+              // A missing face is permanent, so stay synchronous; a worker that
+              // closed itself (its core could not be reset) is replaced next time.
+              fontDegraded.current ||= response.fatal !== true
               worker.terminate()
               workerRef.current = null
             }
@@ -291,7 +293,7 @@ export function useWorkerScene(
           // and under a steady stream of edits no reply would ever be the
           // newest. `sceneCurrent` says which it is.
           shownFor.current = sent
-          if (response.type === 'laid-out') {
+          if (response.type === 'laid-out-keyed') {
             latest.current.onFragmentsAsked?.(response.fragmentsAsked ?? [])
             setRendered(response)
           }

@@ -1,8 +1,6 @@
 import { tidyBoxes, tidyNodes } from '@kamiazya/whiteboard-canvas-render'
-import type { FacetRegistry } from '@kamiazya/whiteboard-facet-engine'
 import {
   anchoredOnAny,
-  canvasCommentSchema,
   canvasEdgeSchema,
   canvasLineSchema,
   endIn,
@@ -13,7 +11,6 @@ import {
   spatialNodeSchema,
   withNodeText,
 } from '@kamiazya/whiteboard-model'
-import { commentAnchor } from './canvas-edit-comment.js'
 import { fail } from './canvas-edit-error.js'
 import { patchWithCheckedFacets, withCheckedFacets } from './canvas-edit-facets.js'
 import { type CanvasEditInput, draftContent, type NodeDraft } from './canvas-edit-ops.js'
@@ -26,6 +23,7 @@ import {
 } from './canvas-edit-session.js'
 import { dressWithStencil } from './canvas-edit-stencil.js'
 import { lockedDetail, lockedEdgeLossDetail } from './element-lock.js'
+import type { FacetWriter } from './facet-write.js'
 import { publishedKind } from './published-node-kind.js'
 
 /**
@@ -43,7 +41,7 @@ export interface CanvasEditContext {
    * the workspace library costs a listing plus a read, and the overwhelming
    * majority of batches move boxes and draw lines.
    */
-  readonly facetRegistry: FacetRegistry
+  readonly facetWriter: FacetWriter
 }
 
 type CanvasOp = CanvasEditInput['ops'][number]
@@ -67,13 +65,17 @@ function draftSize(
   const width =
     draft.width ?? (draft.type === 'group' ? size.width : (ctx.s.boardWidth ?? size.width))
   if (draft.height !== undefined) return { width, height: draft.height }
-  if (draft.type !== 'text' || ctx.s.measure === undefined) return { width, height: size.height }
+  // The root resolves the core with the measurer, so either answers whether a node is sized.
+  if (draft.type !== 'text' || ctx.s.measure === undefined || ctx.s.core === undefined) {
+    return { width, height: size.height }
+  }
   return {
     width,
     height: fittedHeight(
       { ...draftContent(draft), id, x: 0, y: 0, width, height: size.height },
       ctx.s.measure,
       size.height,
+      ctx.s.core,
     ),
   }
 }
@@ -415,7 +417,7 @@ const CANVAS_EDIT_HANDLERS: {
   [K in CanvasOp['op']]: (ctx: CanvasEditContext, op: OpNamed<K>, index: number) => void
 } = {
   'node.add': (ctx, op, index) => {
-    const draft = withCheckedFacets(ctx.facetRegistry, index, op.op, op.node, 'node')
+    const draft = withCheckedFacets(ctx.facetWriter, index, op.op, op.node, 'node')
     const id = draft.id ?? mintId(new Set(ctx.s.nodes.map((node) => node.id)), 'n')
     if (ctx.s.nodeAt(id) !== undefined) {
       fail(index, op.op, `node id "${id}" is already on the canvas; patch it or choose another id`)
@@ -435,15 +437,22 @@ const CANVAS_EDIT_HANDLERS: {
     // through `rest` — see WRITE_EXTENSION.
     const parsed = spatialNodeSchema.safeParse(nodeFromDraft(draft, id, at, width, height))
     if (!parsed.success) fail(index, op.op, ctx.s.issues(parsed.error))
-    if (draft.height !== undefined && ctx.s.measure !== undefined) {
-      assertTextFits(index, op.op, parsed.data, ctx.s.measure)
+    if (draft.height !== undefined && ctx.s.measure !== undefined && ctx.s.core !== undefined) {
+      assertTextFits(index, op.op, parsed.data, ctx.s.measure, ctx.s.core)
     }
     if (positioned && group !== undefined) {
       holdChosenPosition(ctx, index, op.op, group, parsed.data)
     }
     ctx.s.nodes = [
       ...ctx.s.nodes,
-      dressWithStencil(index, op.op, parsed.data, op.stencil, draft.color, ctx.facetRegistry),
+      dressWithStencil(
+        index,
+        op.op,
+        parsed.data,
+        op.stencil,
+        draft.color,
+        ctx.facetWriter.registry,
+      ),
     ]
     ctx.s.touchedNodes.add(id)
     if (!positioned) ctx.s.geometry.set(id, { id, ...at, width, height })
@@ -469,7 +478,7 @@ const CANVAS_EDIT_HANDLERS: {
       const selected = new Set(ids)
       ctx.s.nodes = ctx.s.nodes.map((node) =>
         selected.has(node.id)
-          ? dressWithStencil(index, op.op, node, stencil, op.patch.color, ctx.facetRegistry)
+          ? dressWithStencil(index, op.op, node, stencil, op.patch.color, ctx.facetWriter.registry)
           : node,
       )
     }
@@ -557,7 +566,7 @@ const CANVAS_EDIT_HANDLERS: {
     return
   },
   'edge.add': (ctx, op, index) => {
-    const draft = withCheckedFacets(ctx.facetRegistry, index, op.op, op.edge, 'edge')
+    const draft = withCheckedFacets(ctx.facetWriter, index, op.op, op.edge, 'edge')
     const id = draft.id ?? mintId(elementIds(ctx), 'e')
     if (ctx.s.edgeAt(id) !== undefined) {
       fail(index, op.op, `edge id "${id}" is already on the canvas; patch it or choose another id`)
@@ -587,7 +596,7 @@ const CANVAS_EDIT_HANDLERS: {
     }
     const merged = {
       ...edge,
-      ...patchWithCheckedFacets(ctx.facetRegistry, index, op.op, op.patch, 'edge'),
+      ...patchWithCheckedFacets(ctx.facetWriter, index, op.op, op.patch, 'edge'),
     }
     for (const endpoint of endNodes(merged)) {
       if (ctx.s.nodeAt(endpoint) === undefined) {
@@ -616,7 +625,7 @@ const CANVAS_EDIT_HANDLERS: {
     return
   },
   'line.add': (ctx, op, index) => {
-    const draft = withCheckedFacets(ctx.facetRegistry, index, op.op, op.line, 'edge')
+    const draft = withCheckedFacets(ctx.facetWriter, index, op.op, op.line, 'edge')
     const id = draft.id ?? mintId(elementIds(ctx), 'l')
     if (ctx.s.lineAt(id) !== undefined) {
       fail(index, op.op, `line id "${id}" is already on the canvas; patch it or choose another id`)
@@ -640,7 +649,7 @@ const CANVAS_EDIT_HANDLERS: {
     if (line === undefined) fail(index, op.op, `line "${op.id}" is not on the canvas`)
     const merged = {
       ...line,
-      ...patchWithCheckedFacets(ctx.facetRegistry, index, op.op, op.patch, 'edge'),
+      ...patchWithCheckedFacets(ctx.facetWriter, index, op.op, op.patch, 'edge'),
     }
     for (const endpoint of endNodes(merged)) {
       if (ctx.s.nodeAt(endpoint) === undefined) {
@@ -711,35 +720,6 @@ const CANVAS_EDIT_HANDLERS: {
     settleRegionEdges(ctx, index, op.op, members, op.edges, droppedIds)
     return
   },
-  'comment.add': (ctx, op, index) => {
-    const draft = op.comment
-    const id = draft.id ?? mintId(new Set(ctx.s.comments.map((comment) => comment.id)), 'c')
-    if (ctx.s.comments.some((comment) => comment.id === id)) {
-      fail(index, op.op, `comment id "${id}" is already on the canvas`)
-    }
-    const at = commentAnchor(ctx.s, index, op.op, draft)
-    const parsed = canvasCommentSchema.safeParse({
-      ...draft,
-      id,
-      ...at,
-      createdAt: draft.createdAt ?? new Date().toISOString(),
-    })
-    if (!parsed.success) fail(index, op.op, ctx.s.issues(parsed.error))
-    ctx.s.comments = [...ctx.s.comments, parsed.data]
-    ctx.s.touchedComments.add(id)
-    return
-  },
-  'comment.resolve': (ctx, op, index) => {
-    if (!ctx.s.comments.some((comment) => comment.id === op.id)) {
-      fail(index, op.op, `comment "${op.id}" is not on the canvas`)
-    }
-    const resolved = op.resolved ?? true
-    ctx.s.comments = ctx.s.comments.map((comment) =>
-      comment.id === op.id ? { ...comment, resolved } : comment,
-    )
-    ctx.s.touchedComments.add(op.id)
-    return
-  },
   tidy: (ctx, op, index) => {
     if (ctx.s.tidied) {
       fail(
@@ -758,7 +738,11 @@ const CANVAS_EDIT_HANDLERS: {
       op.within !== undefined
         ? ctx.s.nodeTargets(index, op.op, { within: op.within })
         : op.scope?.flatMap((id) => ctx.s.nodeTargets(index, op.op, { id }))
+    if (ctx.s.core === undefined) {
+      throw new Error('a tidy op reached the batch without the core that answers it')
+    }
     const moved = tidyNodes(tidyBoxes(ctx.s.nodes), {
+      core: ctx.s.core,
       scope: scope === undefined ? undefined : new Set(scope),
       locked: (id) => ctx.s.nodeLocks.has(id),
       edges: ctx.s.edges,

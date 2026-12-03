@@ -19,18 +19,22 @@ import {
 } from '@kamiazya/whiteboard-server-core'
 import type { Context } from 'hono'
 import { Hono } from 'hono'
-import type { LoroDoc } from 'loro-crdt'
 import type { ZodError } from 'zod'
 import { getLogger } from '../../log.js'
 import type { CallerName } from '../../security/membership-gate.js'
-import { validateWorkspaceId, validationErrorBody } from '../../validators.js'
+import { validateWorkspaceHandle, validationErrorBody } from '../../validators.js'
 import { workspaceIdFromHandle } from '../../workspace-handle.js'
 import { CONTENT_BODY_LIMIT_BYTES, limitContentBody } from '../body-limit.js'
 import { type ReadJsonBodyOptions, readJsonBody } from '../read-json-body.js'
 import { personOperator } from './_shared.js'
 
 export interface WorkspaceDocumentRouterOptions {
-  triggerAutoVersion: (workspaceId: string, path: string, doc: LoroDoc) => void
+  /** `frontier` reads what state the checkpoint would record, when it is about to be taken. */
+  triggerAutoVersion: (
+    workspaceId: string,
+    path: string,
+    frontier: () => Promise<Uint8Array>,
+  ) => void
   // The workspace-document seam the routes read and write through, handed
   // down from document.ts.
   serverDeps: ServerDeps
@@ -73,14 +77,11 @@ async function admittedWorkspace(
   // and an empty handle refuses through the same validator as any other
   // unusable one rather than through a second path.
   const handle = c.req.param('workspaceId') ?? ''
-  // Validated here, not through `parseWorkspaceHandle`: this surface is read
-  // by the page, which speaks Problem Details (`{ title }`), where the helper
-  // answers the `{ error, message }` family.
   try {
-    validateWorkspaceId(handle)
+    validateWorkspaceHandle(handle)
   } catch (err) {
     const body = validationErrorBody(err)
-    if (body) return { refusal: c.json({ title: body.message }, 400) }
+    if (body) return { refusal: c.json(body, 400) }
     throw err
   }
   const workspaceId = await workspaceIdFromHandle(c, handle)
@@ -141,7 +142,6 @@ function judgedBudgetBody(limit: number): PromoteJudgedBudgetRefusal {
 // The contract's ceiling, which the sender fits its body to — derived there
 // from the same file ceiling CONTENT_BODY_LIMIT_BYTES is.
 const PROMOTE_BODY: ReadJsonBodyOptions = {
-  voice: 'code',
   maxBytes: PROMOTE_REQUEST_LIMIT_BYTES,
   refuseShape: (error) => {
     const overfull = overfullPlane(error)
@@ -275,6 +275,18 @@ function answerPromoted(
 }
 
 /**
+ * The frontier the keeper last stored for the workspace record: what a
+ * checkpoint of any of its documents stands at. Asked when the checkpoint is
+ * about to be taken, so a burst of edits pays for one read.
+ */
+async function storedFrontier(deps: ServerDeps, workspaceId: string): Promise<Uint8Array> {
+  const stored = await deps.documentStore.readFrontier({
+    docRef: { kind: 'workspace-tree', workspaceId },
+  })
+  return stored === null ? new Uint8Array() : stored.frontier
+}
+
+/**
  * Signals every document an update edited, as the per-document route signals
  * the one it wrote; the checkpoint lands once each goes quiet. One document at
  * a time, after the response: an update may edit as many documents as a
@@ -290,8 +302,7 @@ async function signalEdited(
 ): Promise<void> {
   for (const { path } of edited) {
     try {
-      const doc = await deps.liveDocuments.get(workspaceId, path)
-      options.triggerAutoVersion(workspaceId, path, doc)
+      options.triggerAutoVersion(workspaceId, path, () => storedFrontier(deps, workspaceId))
     } catch (err: unknown) {
       getLogger('document').error(
         { workspaceId, path, err: err as Error },
@@ -324,7 +335,7 @@ function updateHandler(options: WorkspaceDocumentRouterOptions) {
     }
     if (result.kind === 'placement-refused') {
       return c.json(
-        errorBody('auth.forbidden', 'Adding, removing or moving a document needs workspace:write'),
+        errorBody('auth_forbidden', 'Adding, removing or moving a document needs workspace:write'),
         403,
       )
     }
@@ -343,9 +354,12 @@ export function createWorkspaceDocumentRouter(options: WorkspaceDocumentRouterOp
     const admitted = await admittedWorkspace(c, options.serverDeps)
     if ('refusal' in admitted) return admitted.refusal
     const { workspaceId, deps } = admitted
-    const doc = await deps.workspaceDocuments.get(workspaceId)
-    const snapshot = doc.export({ mode: 'snapshot' }) as Uint8Array<ArrayBuffer>
-    return c.body(snapshot, 200, { 'Content-Type': 'application/octet-stream' })
+    const snapshot = await deps.workspaceDocuments.withRecord(workspaceId, async (record) =>
+      record.exportSnapshot(),
+    )
+    return c.body(snapshot as Uint8Array<ArrayBuffer>, 200, {
+      'Content-Type': 'application/octet-stream',
+    })
   })
 
   app.post(

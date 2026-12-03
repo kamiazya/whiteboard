@@ -59,11 +59,21 @@ implementations live in the composition roots.
   `FileReferenceReads` — each read through `collectImageRefIds`, which counts
   what an OPEN proposed change would draw (a decided one protects nothing) —
   and reports what it could not read as `unjudged` so
-  a deleting caller fails closed. The daemon's `file-gc.ts` and the browser's
-  `browser-file-sweep.ts` both judge by it;
+  a deleting caller fails closed. The daemon's `file-gc.ts` judges by it over a
+  `LoroDoc`, the browser's `browser-file-sweep.ts` over an engine lease
+  (`scanFileReferencesOfLease`, `engine/lease-file-references.ts`); both are
+  one walk (`walkFileReferences`) over a `FileReferenceSource`;
   `test-utils/file-collection-conformance` is the scenario both run; a
   verdict one keeper is known to reach differently is a `knownDivergences`
   entry with its reason, never an omitted step (today there are none).
+- **The CRDT document engine** (`src/engine/`): `createCrdtEngine` is the
+  TypeScript implementation of `contracts/crdt/document-engine.schema.json`
+  (ADR-0054's engine seam), dispatching through the writer and reader tables
+  the recorded oracles replay; `journaledEngine` keeps base bytes plus
+  unacknowledged updates host-side to rebuild a lost handle.
+  `test-utils/crdt-engine-conformance` is the suite any engine passes. A
+  refused write or update leaves the document as it was; undo history of the
+  handle restarts then.
 - **A duplicate is one record change** (`workspace-duplicate.ts`), written
   through the projection rather than `copyNodeData`, so the source's id,
   segment, name, timestamps and plane keys stay behind.
@@ -141,38 +151,37 @@ implementations live in the composition roots.
   `proposals.durability.test.ts` cross that reopen; a new plane whose
   entries are containers gets a test of the same shape.
 - **`containers.ts` holds the `DocumentContainers` seam and every container
-  key.** The content bridge is five modules by what they read: the spatial
-  canvas and its locks (`loro-bridge.ts`), the flat canvas comment it writes
-  into the thread plane (`canvas-comment-write.ts`), the document envelope —
+  key.** The content bridge is four modules by what they read: the spatial
+  canvas and its locks (`loro-bridge.ts`), the document envelope —
   kind, core, trust and extension facets (`document-envelope.ts`) — the
-  markdown body (`markdown-body.ts`), and the read-only lifts of the two
-  shapes older writers left (`legacy-lifts.ts`). Each reaches for a key here and never
-  for a sibling's, which is what keeps them, `comment-threads` and
-  `proposals` from forming a value cycle `cycle-check.ts` would fail on;
-  `markdown-body` is the one that imports `loro-bridge`, since a body
-  written as a node is read through the canvas and writing one empties it.
-- **A comment lives in the `threads` plane (ADR-0026), and `readSpatialCanvas`
-  PROJECTS one back.** Every writer — `writeCanvasComment`, the resync inside
-  `writeSpatialCanvas`, `withSpatialBatch` — goes through the thread plane, so
-  the canvas API every consumer speaks is unchanged while the storage under it
-  moved once rather than twice. The projection is lossy by construction (a
-  thread's replies have nowhere to go in a `CanvasComment`, and a text anchor
-  has no canvas position), which is why the panel that shows a conversation
-  reads threads directly instead.
-
-  The legacy `comments` map is read as a FALLBACK, for a document no writer has
-  touched since. `migrateCanvasCommentsToThreads` empties it at every write
-  seam, and it does not commit — the seam that calls it owns the commit
-  boundary, because an extra commit inside `withSpatialBatch` splits one user
-  action into two undo steps. Retire the fallback (and `COMMENTS_KEY`) once
-  nothing needs it; the condition is a keeper whose documents have all been
-  written since.
+  markdown body (`markdown-body.ts`), and the recognition of shapes older
+  writers left, which are refused rather than read (`retired-stored-shape.ts`).
+  Each reaches for a key here and never for a sibling's, which is what keeps
+  them, `comment-threads` and `proposals` from forming a value cycle
+  `cycle-check.ts` would fail on.
+- **A markdown body lives in the `body` container and nowhere else.** A note
+  an older writer stored as the `okf-body` canvas text node (or, before that
+  id was stable, as its first text node) is refused by `readMarkdownBody` /
+  `readDocumentContent` with `RetiredStoredShapeError`; a body write no
+  longer touches the canvas.
+- **A comment lives in the `threads` plane (ADR-0026), and nowhere else.**
+  The canvas carries no comments: `readSpatialCanvas` projects none, and no
+  canvas write touches the plane. The pin a board draws is model's
+  `canvasCommentsOf(threads, nodes)`, a render-time view. The plane before
+  threads, a root `comments` map (`RETIRED_COMMENTS_KEY`), has no reader:
+  `readAnnotations` throws `RetiredCommentPlaneError` for a document still
+  holding rows there, rather than reading it as having no conversation, and
+  each keeper surfaces that (409 on `/api/v1`; a read-failure screen in the
+  web app). The probe (`retiredCommentRows`, the row count the engine's query of the same name answers) goes through the optional
+  `DocumentContainers.peekMap`, because opening a container on a tree node
+  is a WRITE and would clear the undo manager's redo stack.
+  `annotations.test.ts` holds all three.
 - **A nested container is the right shape only when the thing inside it must
   merge per ENTRY**, and it buys that at a price worth naming. The annotation
   layer's `threads` map (`comment-threads.ts`, ADR-0026) is the one that
   qualifies: a thread's messages are a set two peers append to concurrently,
   and stored as one value the second reply would erase the first, silently.
-  Nodes, edges and comments are each ONE value with one meaning, so a plain
+  Nodes and edges are each ONE value with one meaning, so a plain
   object is right for them and a container would only add the hazard below.
 
   The price, measured on loro-crdt 1.13.6: when two replicas create a
@@ -182,9 +191,8 @@ implementations live in the composition roots.
 
   A thread's key does NOT protect against that, and the claim here that it
   did ("its id is minted, and cannot collide") was wrong: the key is the
-  CALLER's comment id, which `writeCommentInto` passes straight through and
-  `deleteCommentInto` looks the thread up by. Two keepers migrating the same
-  legacy comment, or each applying one `comment.add`, reach the same key
+  CALLER's thread id, which `writeCommentThread` passes straight through. Two
+  keepers each applying one `thread.add` with the same id reach the same key
   having never seen the other's. `openMergeableMap`
   (`mergeable-containers.ts`) is what closes it — a deterministic child id,
   so the two were editing one container all along — and
@@ -250,36 +258,57 @@ implementations live in the composition roots.
 - **A record written before [ADR-0038](../../docs/contributing/adr/0038-ocif-projection.md)
   decision 3 stored what a node SHOWS as a kind plus that kind's own field**
   — `{ type: 'text', text }`, `{ type: 'file', file, subpath? }`,
-  `{ type: 'link', url }`, `{ type: 'group', label? }`. `nodeToFields` writes
-  one `resource` now, and `liftLegacyNodeKind` converts a stored node on the
-  way out; `liftStoredNode` composes it with the ADR-0037 lift below, in the
-  order the record acquired the two shapes.
+  `{ type: 'link', url }`, `{ type: 'group', label? }`. No reader serves it:
+  `readSpatialCanvas` throws `RetiredStoredShapeError` naming the node,
+  because the `.strict()` model would otherwise drop it unseen. Only those
+  four `type` values are old; any other is a newer writer's record and is
+  skipped and counted. `retired-stored-shape.test.ts` holds both. The byte
+  cost of the resource shape stays recorded: 156960 -> 184960 over 1000
+  edits (+18%, ~28B).
 
-  Load-bearing for the same reason and by the same mechanism: the model is
-  `.strict()` and names neither `type` nor any kind's content field, so such
-  a node FAILS its schema and the read drops what fails —
-  `legacy-node-kind.test.ts` measures it, and no other test in the package
-  can, because every one of them asserts on a document this version wrote.
-
-  It costs bytes, and the scoreboard says how many: 156960 -> 184960 over
-  1000 edits (+18%, ~28B), because a text edit used to write one flat key and
-  now writes a nested `{ mimeType, content }`. Recorded rather than absorbed
-  — it is what a discriminant on the resource would have to beat if that
-  question is ever reopened.
-
-- **The retired Excalidraw `elements` list is carried, never read.** `content-sync`
-  copies it through as a value so a save loses nothing, but no reader consumes
-  it: counts, file GC and export treat a document holding only it as empty. Do
-  not add one, and do not probe for it with `getMovableList('elements')`, which
-  creates the root container as a side effect.
+- **The retired Excalidraw `elements` list root has no reader, and a record
+  still holding entries there is REFUSED by name** (`retiredElementsShape` in
+  `retired-stored-shape.ts`, chained last in `retiredStoredShapeIn` and asked at
+  the top of `readSpatialCanvasWithSkipped`, so every reader, the daemon's 409,
+  the MCP tool failure and the web read-failure screen get it with no plumbing
+  of their own). An EMPTY root is not refused: an old client left one by merely
+  opening it, and it carries nothing. `content-sync` still carries a sequence
+  root of any name BY KIND as a value copy — deleting that branch would drop the
+  root from the standalone projection the daemon's readers run on, and the
+  refusal would never fire, which is the silent loss the refusal exists to
+  prevent. The probe OPENS NOTHING, and that is measured rather than assumed:
+  on loro-crdt 1.17.1 `getMovableList('elements')` and even `getContainerById`
+  of an unseen root cid register the root in `getShallowValue()`, so a LoroDoc
+  host reads `getShallowValue()` first and fetches only a cid listed there, and
+  a tree-node host answers through the optional `peekList` beside `peekMap`;
+  `retired-stored-shape.test.ts` pins the shallow value, the frontiers and the
+  update-export byte length identical before and after the probe, and the
+  `workspace-record-growth` pins did not move. `RETIRED_ELEMENTS_KEY` lives in
+  `containers.ts` beside `RETIRED_COMMENTS_KEY`.
 
 - **A record written before [ADR-0037](../../docs/contributing/adr/0037-model-and-format.md)
-  stored all of this under the FORMAT's extension key**, because the model
-  was the format. `liftLegacyExtension` converts a stored node or edge on
-  the way out and `readCanvasFacets` falls back to the old envelope, both
-  spelling the literal as it stood — the way a migration's own text always
-  does. Every write uses the model's names, so a record converges the first
-  time anything saves it.
+  stored all of this under the FORMAT's extension key** (`x-whiteboard` on a
+  node, an edge or the canvas map). No reader serves it: `readSpatialCanvas`
+  and `readCanvasFacets` throw `RetiredStoredShapeError`, and the daemon
+  answers it 409 `retired_stored_shape`.
+
+- **A sync update that NEWLY writes a retired shape is refused by the judge before it
+  lands** (`sync-retired-shape-limits.ts`, called last in `judgeImported`'s `??` chain so
+  every other refusal code is answered first). Suspects come from the decoded ops — Map and
+  List inserts only, a delete being the repair — deduplicated per `(container, key)`; the
+  readers above are asked of each suspect's host twice, while detached and after attach, and
+  the update is refused only for a pair retired after and not before: a replayed snapshot of
+  a record already holding one passes, and a promote into an empty workspace counts every
+  held shape as new. The hosts peek (`peekMap`/`peekList`/`peekText`) and never `getMap`/
+  `getText` an absent key — a byte-identity test holds it, and `retiredMarkdownBodyShape`
+  prefers `peekText` for the same reason. Restore and promote inherit it through
+  `judgeStateWithinTextLimits`; the codes are `retired_stored_shape` and
+  `retired_comment_plane`, both 400 in server-core. The browser keeper's fast path
+  (`mayNameJudgedKey`, one byte-needle scan for the reserved and the retired keys alike) scans the key needles `x-whiteboard`, `comments`, `elements`,
+  `okf-body` and NOT `type`: a short pre-ADR-0038 kind write skips the browser's own judge by
+  decision, since the daemon's judge has no fast path and the on-arrival read refusal is the
+  second line. A property over generated op sequences holds accept ⇒ no newly retired pair,
+  mutation-checked both ways with reachability counters.
 
 - **A document's content by kind is `readDocumentContent(doc, entryKind?)`,
   nowhere else.** The document's own recorded kind wins, then the entry's,
@@ -296,15 +325,8 @@ implementations live in the composition roots.
   `document.set` is the only wholesale replacer, and
   `spatial-canvas-write-one-place.test.ts` enforces it for the canvas.
 
-  This is load-bearing, not tidy. The model is `.strict()` now, so a stored
-  node still carrying the old key FAILS its schema and the read drops what
-  fails: measured in `legacy-extension.test.ts`, removing the lift makes
-  both nodes VANISH (`[]` where `['n1','n2']` is expected) rather than lose
-  a field. Nothing else in the suite can see that — every other test
-  asserts on a document this version wrote.
-
-- **A delete is an oplog op even when the key was never there.** Both the
-  facets write and the legacy cleanup check before deleting, and that is
+- **A delete is an oplog op even when the key was never there.** The
+  facets write checks before deleting, and that is
   not micro-optimisation: the write path used to delete the canvas envelope
   on EVERY save, including the overwhelming majority of saves on boards
   that never had one. Removing it cut delta-log growth 178660 -> 156960

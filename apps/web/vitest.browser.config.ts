@@ -7,7 +7,6 @@ import wasm from 'vite-plugin-wasm'
 import { defineConfig } from 'vitest/config'
 import { browserTracesSetup, sharedBrowserTestConfig } from '../../vitest.browser.shared.js'
 import { rendererBuildDefine } from './renderer-build-id.js'
-import { workerSafeDepsAlias } from './worker-safe-deps-alias.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 
@@ -15,12 +14,8 @@ export default defineConfig({
   define: { ...rendererBuildDefine },
   resolve: {
     alias: {
-      // Subpath alias must precede the root alias: rollup-alias prefix-matches,
-      // so the root entry alone would rewrite '/scene' to 'index.ts/scene'.
-      '@kamiazya/whiteboard-canvas-viewer/scene': resolve(
-        __dirname,
-        '../../packages/canvas-viewer/src/scene.ts',
-      ),
+      // Subpath aliases must precede the root alias: rollup-alias prefix-matches,
+      // so the root entry alone would rewrite '/font' to 'index.ts/font'.
       // The family name, without the loader or the barrel.
       '@kamiazya/whiteboard-canvas-viewer/font': resolve(
         __dirname,
@@ -41,7 +36,6 @@ export default defineConfig({
         __dirname,
         '../../packages/canvas-viewer/src/index.ts',
       ),
-      ...workerSafeDepsAlias,
     },
   },
   // tailwindcss: layout browser tests import src/index.css to assert real
@@ -67,6 +61,9 @@ export default defineConfig({
   },
   test: {
     name: 'web-browser',
+    // The browser realm has no `process.env`: a test whose premise can skip
+    // asks this, so the skip is impossible on CI (test-authoring rule 9).
+    provide: { onCi: process.env.CI === 'true' },
     // BOTH extensions: a `.browser.test.ts` (no x) matched by neither this
     // include nor web-jsdom (which excludes it) would silently never run.
     include: ['src/**/*.browser.test.tsx', 'src/**/*.browser.test.ts'],

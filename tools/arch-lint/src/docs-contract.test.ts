@@ -69,6 +69,7 @@ describe('docs/ contract', () => {
       'packages/canvas-render': 'canvas-render',
       'packages/loro-adapter': 'loro-adapter',
       'packages/search': 'search node',
+      'packages/core-wasm': 'core-wasm',
       'packages/reference-graph': 'reference-graph node',
       'packages/server-core': 'server-core',
       'packages/workspace-index': 'workspace-index',
@@ -296,7 +297,7 @@ describe('docs/ contract', () => {
   // an operator scaling out has to set before a user reports stale documents:
   // the workspace tail and a sticky load balancer.
   it('tells self-hosting operators what the browser UI does, and how to run several instances', () => {
-    const guide = readFileSync(join(DOCS_ROOT, 'how-to/self-host-with-docker.md'), 'utf8')
+    const guide = readFileSync(join(DOCS_ROOT, 'how-to-guides/self-host-with-docker.md'), 'utf8')
     expect(guide).toContain('open one to read and')
     expect(guide).toContain('## Running several instances')
     expect(guide).toContain('WHITEBOARD_WORKSPACE_TAIL_MS')
@@ -337,6 +338,10 @@ describe('docs/ contract', () => {
       'twenty-six',
       'twenty-seven',
       'twenty-eight',
+      'twenty-nine',
+      'thirty',
+      'thirty-one',
+      'thirty-two',
     ]
     const projectCount = readVitestProjects(REPO_ROOT).length
     const correct = spelled[projectCount - 10]

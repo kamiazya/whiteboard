@@ -137,6 +137,11 @@ function scanFiles(): string[] {
  * it is not.
  */
 const FILE_SIZE_GRANDFATHER: Record<string, number> = {
+  // The sync write's refusal classes: each builds its client-facing sentence from
+  // the generated message functions, so it carries the argument plumbing the
+  // inline templates used to hide. The placement refusals at its end are the
+  // next module to leave.
+  'packages/server-core/src/operations/sync-write-refusals.ts': 831,
   // The editor's command union — one arm per thing a person can change, with
   // the write each arm makes — and the canonical-emptiness rules those writes
   // share (`withCanvasFacet`). It is wide because the matrix in
@@ -160,14 +165,6 @@ const FILE_SIZE_GRANDFATHER: Record<string, number> = {
   // lines were for, so it is not met that way.
   // +2: `tagLibrary`, so a board the preview embeds is coloured by intent.
   'apps/web/src/components/markdown-editor/MarkdownEditor.tsx': 905, // +1: the formatting bar's roving-tab wiring
-  // The ink TERMS left for `edge-ink.ts` — how a path's ink is
-  // measured, separately from what the named rules charge for it. The next
-  // shrink is the PREFERENCE half (candidate generation, from
-  // `facingLaneWindow` through `shouldAdoptCandidate`) as a sibling the same
-  // way: it reads only `fullyContains` from the penalty half, which moves to
-  // `edge-geometry.ts` first, and the penalty half (`PENALTY_RULES` and the
-  // cost tuple) reads `bendCount` and `fullyContains` and none of the rest.
-  'packages/canvas-render/src/layout/edges/edge-rules.ts': 845,
   // The file browser's host: the column area's four views as a discriminated
   // union built once and drawn by one switch, and `refreshAndSelect`, the one
   // rule five flows used to repeat. Its pieces — the toolbar, the last-write
@@ -193,8 +190,10 @@ const FILE_SIZE_GRANDFATHER: Record<string, number> = {
   // and so cannot leave this file without a value cycle back into it. Raised
   // by 15 for a folder's display name: its schema, its read, and the promotion
   // that drops it — the two folder-name writers live in
-  // packages/loro-adapter/src/workspace-folder-name.ts.
-  'packages/loro-adapter/src/workspace-tree.ts': 1091,
+  // packages/loro-adapter/src/workspace-folder-name.ts. Raised by four for
+  // `peekMap`, the non-opening probe a tree node owes the retired comments
+  // plane's refusal: only this file holds a node's live data map.
+  'packages/loro-adapter/src/workspace-tree.ts': 1095,
   // The document session: one object serving both document pages over either
   // keeper, with the publish channels (content, annotations, proposals,
   // history, locks, body) and the ordering rules between them — the edit flush
@@ -215,30 +214,12 @@ const FILE_SIZE_GRANDFATHER: Record<string, number> = {
   // node go, stop writing, and say so. Raised by three more for a trash
   // restore bringing the node back, which resumes it. Lowered by two when the
   // per-reader guards became one content lookup that answers null meanwhile.
-  'apps/web/src/lib/document-sync-session.ts': 1257,
-  // The markdown typesetter: one block per mdast kind, the inline run walker
-  // (`layoutPhrasing`) with its emoji, icon and image projections, embeds, and
-  // the fit that decides what is cut when a body does not fit. Each inner step
-  // is a named function carrying its reason, which is where the lines go. The
-  // code block (`mdast-code-block.ts`), the table (`mdast-table.ts`) and the
-  // vocabulary they share with the typesetter (`mdast-layout-options.ts`) are
-  // sibling modules; the vocabulary went first, so neither imports the
-  // typesetter back. The next shrink is the inline writer out of
-  // `layoutPhrasing`, benched before and after. Raised by 9 for the nested-
-  // layout budget, which has to be spent where an embed is resolved.
-  'packages/canvas-render/src/layout/nodes/mdast-blocks.ts': 1394, // +44: a stand-alone picture laid out at its natural size (layoutFigure)
-  // The side-choice SEARCH: the cost model's application to a whole canvas,
-  // the trial machinery of `createConfigScore`, the repair pass and the
-  // regions. The side vocabulary (`edge-sides.ts`), the anchor pass
-  // (`edge-anchors.ts`) and the router (`edge-router.ts`) are sibling modules
-  // — measured before cutting, the search reads all three and none reads the
-  // search, so the vocabulary went first and no module imports the file it
-  // left. What remains over budget is the search's own, and the next shrink
-  // is the trial scorer as a module of its own. The anchor contract's doc sits
-  // here too, on `assignEdgeAnchors`, the export a reader hovers. Raised by 34
-  // for the layout's routing budget, which every search and route here spends
-  // from and so is threaded through each of them.
-  'packages/canvas-render/src/layout/edges/spatial-edges.ts': 1097,
+  // Raised by twenty for the annotation layer leaving the canvas (ADR-0026):
+  // the conversations a thread command leaves are published from `onChange`
+  // beside the canvas (the effect itself is `thread-commands.ts`), and a
+  // snapshot still holding the retired comments plane is refused there, next
+  // to the corrupt-record refusal it mirrors.
+  'apps/web/src/lib/document-sync-session.ts': 1236, // the session's own pipeline: debounce, publish, undo, removal and unreadable-record handling around one engine document
   // The gesture REDUCER: every pointer phase's decision for every tool and
   // every kind of element, each arm carrying the reason it is where it is.
   // What has already left: the per-kind hit-tests (`element-pick.ts`,
@@ -339,7 +320,7 @@ const TEST_FILE_SIZE_GRANDFATHER: Record<string, number> = {
   // case about App's OWN derivation, pinned here rather than only in the
   // hook's test because the gate is App's.
   'apps/web/src/App.test.tsx': 1373,
-  'apps/web/src/components/VersionTimeline.test.tsx': 1061,
+  'apps/web/src/components/VersionTimeline.test.tsx': 1078,
   'apps/web/src/components/annotations/CommentsPanel.browser.test.tsx': 821,
   // Every move/demote test arranges the `/replica-key` route, the
   // `connectReplicaKeeper` wiring (the pull those flows drive is sealed) and a
@@ -365,11 +346,10 @@ const TEST_FILE_SIZE_GRANDFATHER: Record<string, number> = {
   // fixture, the chunk-range no-op case, the drop-and-leaves-others-byte-identical
   // test, and the idempotency case that seeds a post-v20 sealed replica row so
   // the version guard has something it would delete.
-  'apps/web/src/lib/browser-idb-migration.browser.test.tsx': 1892,
   // The three cases pinning undo: the document agreeing with the screen after an
   // undo and after a redo, and a taken-back write settling as saved rather than
   // reading as pending forever.
-  'apps/web/src/lib/document-sync-session.test.ts': 2655,
+  'apps/web/src/lib/document-sync-session.test.ts': 2699, // +44: an unreadable document (by a live update or a reconnect snapshot) takes no write from an edit, undo, redo or a lock, and a readable reconnect takes writes again
   // One example per rule of every command arm, ink included: a table of ink
   // verbs where every row is one example is what stops the next one being
   // added without one. It grows one row per verb the parity matrix reports,
@@ -380,8 +360,8 @@ const TEST_FILE_SIZE_GRANDFATHER: Record<string, number> = {
   // a wait here reports more than "it expired"; both the page embed and its
   // sibling, the note-body embed, have failed on CI from branches that cannot
   // reach them, so the note covers the two as one subject.
-  'apps/web/src/pages/BrowserDocumentPage.markdown.browser.test.tsx': 1093,
-  'apps/web/src/pages/BrowserDocumentPage.test.tsx': 1018,
+  'apps/web/src/pages/BrowserDocumentPage.markdown.browser.test.tsx': 997, // main's seeding through the tree plus the okf-body refusal case, in place of the two pre-unification ones
+  'apps/web/src/pages/BrowserDocumentPage.test.tsx': 822,
   // The cancel case: the page's effect cleanup has to stop the replica refresh
   // and the push it armed, and both schedulers' mocks have to answer a spy
   // cancel rather than undefined.
@@ -394,17 +374,10 @@ const TEST_FILE_SIZE_GRANDFATHER: Record<string, number> = {
   // splits it, which replaced three hand-written invalid catch-all bodies.
   'apps/web/src/pages/DaemonIndexPage.test.tsx': 2077,
   'apps/web/src/pages/SettingsPage.test.tsx': 839,
-  'apps/web/src/pages/use-browser-document-controller.test.ts': 1448,
-  'packages/canvas-render/src/layout/comments.test.ts': 823,
-  'packages/canvas-render/src/layout/edges/edge-rules.properties.test.ts': 843,
-  'packages/canvas-render/src/layout/edges/edge-rules.test.ts': 1061,
-  'packages/canvas-render/src/layout/nodes/mdast-blocks.test.ts': 1331,
-  'packages/canvas-render/src/layout/spatial-canvas.properties.test.ts': 965,
+  'apps/web/src/pages/use-browser-document-controller.test.ts': 1253,
   // The curved-line layout case: the seam the
   // freehand pen rides, from facet through style to a rounded scene node.
-  'packages/canvas-render/src/layout/spatial-canvas.test.ts': 1259, // +19: the empty-frame tint case
-  'packages/canvas-render/src/quality/drawing-score.test.ts': 843,
-  'packages/canvas-render/src/svg/backend.test.ts': 1185,
+  'packages/canvas-render/src/quality/drawing-score.test.ts': 844, // +1: the layout core it lays out through (S18h2)
   // +1: the import of `afterAllFloor`, which keeps the reach floor from failing
   // a run that filtered the property feeding it away.
   'packages/canvas-render/src/tidy.test.ts': 1177,
@@ -413,12 +386,13 @@ const TEST_FILE_SIZE_GRANDFATHER: Record<string, number> = {
   // The refresh asking for the style the last result drew, which needs the
   // file's embedded-host and fake-App setup, and a click's anchor naming the
   // member drawn over a frame the document stores first, which needs the same.
-  'packages/canvas-viewer/src/widget-entry.test.tsx': 1375,
+  // +1: the widget's comment box opens a thread (`wb_thread_edit`).
+  'packages/canvas-viewer/src/widget-entry.test.tsx': 1376,
   // An unchanged canvas reconciling to no ops, which the "writes only what
   // changed" test above it could not see; the delete cascade pinned over ink
   // (anchored ink goes, free ink stays, the line's lock goes with it); and the
   // import block naming the envelope and body modules the bridge is split into.
-  'packages/loro-adapter/src/loro-bridge.test.ts': 1356,
+  'packages/loro-adapter/src/loro-bridge.test.ts': 1118,
   // A scoreboard whose rows are pinned exactly is one whose history is prose, so
   // each row says why it moved rather than a changelog: the harness handing the
   // tools the bundled registry (the seam is required and the tools fall back to
@@ -433,14 +407,27 @@ const TEST_FILE_SIZE_GRANDFATHER: Record<string, number> = {
   // Then two more reasons: restore's written id and the totals.
   // Then the markdown size limit and the explicit-propose sentence: two rows and the totals.
   // Then the document path bound beside four rows and both totals.
-  'packages/mcp-server/src/server/mcp/tool-surface-quality.test.ts': 1050,
+  // +15: the rows the retired comment ops and the snapshot's `comments` moved, each with its reason.
+  'packages/mcp-server/src/server/mcp/tool-surface-quality.test.ts': 1065,
   // The not-JSON refusal's assertion carries the reason it is strict: a mutation
   // showed the loose form (`typeof title === 'string'`) stays green with the
   // refusal DELETED, so without the note the next reader loosens it again. Every
   // router it builds is handed the test wiring, since routers compose nothing of
   // their own. Raised by 10 for the move route's folder-ceiling answer, which
   // needs this file's failing-index router.
-  'packages/mcp-server/src/server/routes/document/workspaces.test.ts': 1034,
+  // +12: its workspaces keyed by canonical ULIDs, which every keeper now
+  // requires of a stored id, each named once at the top.
+  'packages/mcp-server/src/server/routes/document/workspaces.test.ts': 1046,
+  // Its workspaces are keyed by canonical ULIDs, as every keeper now refuses
+  // any other id; the 26-character literals, named once at the top, cost the
+  // lines below over the budget.
+  // Its workspaces are keyed by canonical ULIDs, as every keeper now refuses
+  // any other id; the 26-character literals, named once at the top, cost the
+  // lines below over the budget.
+  'packages/mcp-server/src/server/store/file-gc.test.ts': 804,
+  // A workspace directory named by no canonical id is skipped and reported,
+  // and its case sets up the directory, the file and the captured warning.
+  'packages/mcp-server/src/server/store/file-gc-sweeper.test.ts': 847, // +37: the sweep skips a legacy-keyed registry row per row instead of aborting every workspace (SD-IDS fallout found by PR-A's review)
   // One test pins that saves to two documents of one workspace collapse into one
   // compaction, since compaction is workspace-keyed.
   'packages/mcp-server/src/server/store/document-store.compact.test.ts': 901,
@@ -451,7 +438,7 @@ const TEST_FILE_SIZE_GRANDFATHER: Record<string, number> = {
   // The describes that stand alone (`region.set`, `node.add within a group`,
   // line ops) live in `canvas-edit.<topic>.test.ts` siblings over
   // `_test-canvas-edit.ts`; what remains is the tool's core and sizing cases.
-  'packages/server-core/src/tools/canvas-edit.test.ts': 1948,
+  'packages/server-core/src/tools/canvas-edit.test.ts': 1950, // +2: the layout core it sizes through (S18h2)
   'packages/server-core/src/tools/facet-set.test.ts': 1320,
 }
 
@@ -512,7 +499,8 @@ const SCRIPT_FILE_SIZE_GRANDFATHER: Record<string, number> = {
   // The errands the LLM-driven tool-surface eval asks a model to run, each
   // with its prompt and the outcome it is graded by. It is a table, so it
   // grows by the number of tasks the eval holds.
-  'packages/mcp-server/scripts/eval/tasks.mjs': 1047,
+  // +1: the core-backed reader's import (`lib/spatial-reader.mjs`), replacing codec's deleted TypeScript one.
+  'packages/mcp-server/scripts/eval/tasks.mjs': 1048,
   // The stdio round-trip smoke: every registered tool exercised through one
   // spawned server, whose state each step builds on. The next shrink is the
   // steps leaving as modules that take the shared client, the way the
@@ -527,7 +515,11 @@ const SCRIPT_FILE_SIZE_GRANDFATHER: Record<string, number> = {
   // proposal-author and facet-write refusal checks (`smoke/lib/*.mjs`).
   // Raised by 2 for the folder.rename step's import and call; the step is
   // packages/mcp-server/scripts/smoke/lib/folder-rename.mjs.
-  'packages/mcp-server/scripts/smoke/mcp-e2e-smoke.mjs': 2723,
+  // +8: the retired comment.add refused, and canvas_view's threads checked whole now that its scene carries none.
+  // +3: wb_workspace_edit and canvas_view checked to answer the canonical id; the check is smoke/lib/canonical-workspace-id.mjs.
+  // +2: canvas_view's widget picture in `_meta`; the check is smoke/lib/canvas-view-picture.mjs.
+  // +2: wb_scene_render of a note, whole, by section, and a missing heading; the check is smoke/lib/note-render.mjs.
+  'packages/mcp-server/scripts/smoke/mcp-e2e-smoke.mjs': 2738,
   // The server backup/restore/support-bundle CLI scenarios, which share one
   // seeded data dir, two spawned servers and one leak pass over everything
   // they printed. What has left: the JWT, TLS, CLI-runner and readiness
@@ -582,10 +574,46 @@ describe('file-size budget: scripts, same 800-line budget, same shrink-only cont
  * ledger that read only `.ts` would let a ported module land at any size
  * while this file reported a clean tree. Tests share the ledger: a Rust test
  * module sits in the file it tests (`#[cfg(test)] mod tests`), so file and
- * test are one subject here. Empty when it landed — the largest crate file
- * was 515 lines.
+ * test are one subject here. The crates this repository wrote itself fit; what
+ * is listed is the vendored markdown-rs, whose modules are upstream's and are
+ * kept whole so a later upstream fix compares against them. Its next shrink is
+ * the documentation that dominates the largest of them (the event names' docs,
+ * the construct constants) leaving as it is read less.
  */
-const RUST_FILE_SIZE_GRANDFATHER: Record<string, number> = {}
+const RUST_FILE_SIZE_GRANDFATHER: Record<string, number> = {
+  // The GFM literal autolink tokenizer and its resolver: the protocol, www and
+  // email forms are three state machines in one module, as upstream.
+  'crates/core/markdown/src/vendored/construct/gfm_autolink_literal.rs': 830,
+  // The GFM table: head row, delimiter row and body rows as one set of states
+  // and one resolver that has to see all three.
+  'crates/core/markdown/src/vendored/construct/gfm_table.rs': 1022,
+  // The HTML flow tokenizer: seven kinds of block, one set of states each.
+  'crates/core/markdown/src/vendored/construct/html_flow.rs': 873,
+  // The label end: resource, full, collapsed and shortcut references and the
+  // injection of what was found into the events. Raised from 828 for the fuel
+  // charge on reading a label's text whole, which nested labels made quadratic.
+  'crates/core/markdown/src/vendored/construct/label_end.rs': 833,
+  // Every event name with the example it is documented by; the names are 58
+  // and the documentation is most of the file.
+  'crates/core/markdown/src/vendored/event.rs': 2786,
+  // The mdast node types, one documented struct each.
+  'crates/core/markdown/src/vendored/mdast.rs': 899,
+  // The tree builder: one handler per event name.
+  'crates/core/markdown/src/vendored/to_mdast.rs': 1147,
+  // The named character references (a table of 2,125 entries) and the other
+  // constants the constructs share.
+  'crates/core/markdown/src/vendored/util/constant.rs': 2711,
+  // The Unicode punctuation table, generated upstream from the Unicode data:
+  // one character a line, 9,369 of them.
+  'crates/core/markdown/src/vendored/util/unicode.rs': 9388,
+  // The CRDT document-engine contract's Rust types, generated from the schema:
+  // a struct and its derives per message and a match arm per enum value, so it
+  // grows with the contract.
+  'crates/core/model/src/generated/crdt.rs': 1093,
+  // What search asks of Unicode, generated by tests/unicode_tables.rs: eight
+  // numbers a line, 3,813 folds and the two property tables' edges.
+  'crates/core/search/src/tables.rs': 1271,
+}
 
 /** The over-budget Rust files a ledger does not name, under `repoRoot`'s `crates/`. */
 function unlistedRustFiles(repoRoot: string, ledger: Readonly<Record<string, number>>): string[] {

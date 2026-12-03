@@ -5,6 +5,7 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import '../../index.css'
 import type { ImportedDocument } from '../../lib/document-import.js'
+import { layoutCoreReady } from '../../lib/spatial/layout-core.js'
 import { fakeFilesSource } from '../../test-utils/fake-files-source.js'
 import { WorkspaceFilesPanel } from './WorkspaceFilesPanel.js'
 
@@ -28,14 +29,17 @@ function renderPanel(importDocument: (path: string, d: ImportedDocument) => Prom
 }
 
 describe('dropping a file on the document list', () => {
-  it('imports a canvas file and stops the browser navigating to it', async () => {
+  it('imports a canvas file, through the JSON Canvas core, and stops the browser navigating to it', async () => {
+    // As for the note below: the page has its core by the time anyone drops a
+    // file, and the import awaits it if not.
+    await layoutCoreReady()
     const importDocument = vi.fn(async () => {})
     renderPanel(importDocument)
     const panel = await screen.findByTestId('workspace-files-panel')
 
-    const file = new File(['{"nodes":[],"edges":[]}'], 'My Board.canvas', {
-      type: 'application/json',
-    })
+    const board =
+      '{"nodes":[{"id":"a","type":"text","text":"hi","x":0,"y":0,"width":10,"height":10}],"edges":[]}'
+    const file = new File([board], 'My Board.canvas', { type: 'application/json' })
     const event = dropOn(panel, [file])
 
     expect(event.defaultPrevented).toBe(true)
@@ -43,6 +47,26 @@ describe('dropping a file on the document list', () => {
     expect(importDocument.mock.calls[0]).toMatchObject([
       'my-board',
       { kind: 'spatial', name: 'My Board' },
+    ])
+  })
+
+  it('imports a markdown note with its frontmatter, through the OKF core', async () => {
+    const importDocument = vi.fn(async () => {})
+    renderPanel(importDocument)
+    const panel = await screen.findByTestId('workspace-files-panel')
+
+    const text = '---\ntype: issue\ntitle: Ship it\ntags: [web]\n---\n# Ship it\n\nbody\n'
+    dropOn(panel, [new File([text], 'ship.md', { type: 'text/markdown' })])
+
+    await waitFor(() => expect(importDocument).toHaveBeenCalledOnce())
+    expect(importDocument.mock.calls[0]).toMatchObject([
+      'ship',
+      {
+        kind: 'markdown',
+        name: 'Ship it',
+        coreFacets: { type: 'issue', tags: ['web'] },
+        body: '# Ship it\n\nbody\n',
+      },
     ])
   })
 

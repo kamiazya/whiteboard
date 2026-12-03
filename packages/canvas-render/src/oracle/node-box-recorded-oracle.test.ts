@@ -1,0 +1,74 @@
+import { readFileSync } from 'node:fs'
+import { describe, expect, it } from 'vitest'
+import type { NodeBoxRecord } from '../test-utils/node-box-oracle/oracle.js'
+
+/**
+ * The committed recording of what the node-box primitives answered, taken
+ * from the TypeScript before it was deleted (ADR-0054 step 7, S18h) and
+ * frozen. The Rust port replays it exactly (`tests/node_box_oracle.rs` in
+ * `crates/core/canvas-render`). This test holds the recording to the inputs
+ * it must reach.
+ */
+const FILE = new URL('./node-box.jsonl', import.meta.url)
+
+const records = readFileSync(FILE, 'utf8')
+  .trimEnd()
+  .split('\n')
+  .map((line) => JSON.parse(line) as NodeBoxRecord)
+
+const cases = records.flatMap((r) => (r.kind === 'case' ? [r] : []))
+
+describe('the recorded node-box oracle', () => {
+  it('reaches every kind of node, silhouette, theme and outcome', () => {
+    expect(records[0]?.kind, 'the meta line first').toBe('meta')
+    expect(cases.length, 'cases').toBeGreaterThan(300)
+    expect(records.filter((r) => r.kind === 'translate').length, 'translations').toBeGreaterThan(50)
+    const answers = cases.map((c) => c.answer)
+    expect(
+      answers.some((a) => a.fit === null),
+      'a box too small to fit anything',
+    ).toBe(true)
+    expect(
+      answers.some((a) => a.fit?.truncated === true),
+      'a cut',
+    ).toBe(true)
+    expect(
+      answers.some((a) => a.fit?.truncated === false),
+      'an uncut fit',
+    ).toBe(true)
+    expect(
+      answers.some((a) => a.probe.includes('"truncated":true')),
+      'a cut label',
+    ).toBe(true)
+    expect(
+      answers.some((a) => a.probe.includes('"overflows":true')),
+      'an overflowing label',
+    ).toBe(true)
+    expect(
+      answers.some((a) => a.chrome.includes('"hatch"')),
+      'a hatched chrome',
+    ).toBe(true)
+    expect(
+      answers.some((a) => a.label === 'Missing reference'),
+      'a missing file',
+    ).toBe(true)
+    expect(
+      answers.some((a) => a.label === 'Image'),
+      'an unnamed image',
+    ).toBe(true)
+    expect(
+      answers.some((a) => a.label?.endsWith('#Part two') === true),
+      'a subpath',
+    ).toBe(true)
+    for (const shape of ['visual.ellipse', 'visual.cylinder', 'visual.star', null])
+      expect(
+        cases.some((c) => c.shape === shape && c.fitToBox),
+        `${shape} fitted`,
+      ).toBe(true)
+    for (const align of ['start', 'center', null])
+      expect(
+        cases.some((c) => c.align === align && c.shape !== null),
+        `${align} shaped`,
+      ).toBe(true)
+  })
+})

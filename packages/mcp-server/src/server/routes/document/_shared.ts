@@ -3,17 +3,11 @@ import type {
   CreateWorkspaceRefusal,
   saveVersionRequestSchema,
 } from '@kamiazya/whiteboard-daemon-client/api-contracts/document'
-import {
-  documentPathForAction,
-  documentPathForFile,
-  parseDocumentApiPath,
-} from '@kamiazya/whiteboard-daemon-client/api-contracts/document-url'
 import { workspaceNotFoundRefusal } from '@kamiazya/whiteboard-daemon-client/api-contracts/membership'
 import {
   DocumentHasDescendantsError,
   DocumentMoveIntoSelfError,
   DocumentPathTakenError,
-  hasDocumentTrash,
   isDisplayNameTakenError,
   isDocumentNotFoundError,
   isWorkspaceNotFoundError,
@@ -33,12 +27,8 @@ import type { Context, MiddlewareHandler } from 'hono'
 import type { z } from 'zod'
 import type { CallerName } from '../../security/membership-gate.js'
 import { corruptStoredDataBody } from '../../store/corrupt-stored-data.js'
-import { validateDocumentPath, validationErrorBody } from '../../validators.js'
-import {
-  callerNamespaceOf,
-  refuseMalformedHandle,
-  workspaceIdFromHandle,
-} from '../../workspace-handle.js'
+import { validationErrorBody } from '../../validators.js'
+import { callerNamespaceOf, refuseMalformedHandle } from '../../workspace-handle.js'
 
 function defaultHumanDisplayName(): string {
   try {
@@ -166,17 +156,21 @@ export const pastNamespaceCeiling: ErrorAnswer = (err) => {
 
 /** A conflicting workspace segment: another workspace already holds it. */
 export const segmentTaken: ErrorAnswer = (err) =>
-  err instanceof WorkspaceSegmentTakenError ? { status: 409, body: { title: err.message } } : null
+  err instanceof WorkspaceSegmentTakenError
+    ? { status: 409, body: errorBody('workspace_segment_taken', err.message) }
+    : null
 
 /**
  * A move into the document's own subtree is an unusable TARGET, not a race
  * with another document — 400, not 409.
  */
 export const moveIntoSelf: ErrorAnswer = (err) =>
-  err instanceof DocumentMoveIntoSelfError ? { status: 400, body: { title: err.message } } : null
+  err instanceof DocumentMoveIntoSelfError
+    ? { status: 400, body: errorBody('document_move_into_self', err.message) }
+    : null
 
 /**
- * A path collision. The TITLE is the caller's, because the two routes that
+ * A path collision. The MESSAGE is the caller's, because the two routes that
  * answer this mean different things by it: creating at a path the caller
  * named can say so, while a subtree MOVE collides on a path the mover
  * PRODUCED — naming the one the caller asked for sends them to retry the
@@ -184,15 +178,17 @@ export const moveIntoSelf: ErrorAnswer = (err) =>
  * message instead.
  */
 export const pathTakenAs =
-  (title?: string): ErrorAnswer =>
+  (message?: string): ErrorAnswer =>
   (err) =>
     err instanceof DocumentPathTakenError
-      ? { status: 409, body: { title: title ?? err.message } }
+      ? { status: 409, body: errorBody('document_path_taken', message ?? err.message) }
       : null
 
 /** A refusal, not a failure: the caller has to name what it destroys. */
 export const hasDescendants: ErrorAnswer = (err) =>
-  err instanceof DocumentHasDescendantsError ? { status: 409, body: { title: err.message } } : null
+  err instanceof DocumentHasDescendantsError
+    ? { status: 409, body: errorBody('document_has_descendants', err.message) }
+    : null
 
 /**
  * An absent workspace has two spellings that reach a route: the index's own
@@ -215,14 +211,16 @@ export const workspaceNotFound: ErrorAnswer = (err) =>
     : null
 
 /**
- * Nothing at that address: an absent DOCUMENT answers the title the caller
+ * Nothing at that address: an absent DOCUMENT answers the message the caller
  * supplies (only the route knows which path it was asked for), an absent
  * WORKSPACE answers as every other route does.
  */
 export const notFoundAs =
-  (title: string): ErrorAnswer =>
+  (message: string): ErrorAnswer =>
   (err) =>
-    isDocumentNotFoundError(err) ? { status: 404, body: { title } } : workspaceNotFound(err)
+    isDocumentNotFoundError(err)
+      ? { status: 404, body: errorBody('not_found', message) }
+      : workspaceNotFound(err)
 
 /**
  * Refuses an unknown workspace before any `/api/workspaces/:workspaceId/*`
@@ -237,8 +235,7 @@ export const notFoundAs =
  * not without threading deps into it.
  *
  * A malformed handle passes through: an address no workspace can have is the
- * caller's mistake, and each route family words that 400 in its own voice (the
- * document routes speak Problem Details, the rest `{ error, message }`). In
+ * caller's mistake, and each route words that 400 itself. In
  * server mode the membership gate sits in front and answers a stranger the same
  * refusal for an unknown workspace as for a real one, so this cannot be used to
  * learn which workspaces exist.
@@ -256,57 +253,19 @@ export function refuseUnknownWorkspace(deps: Pick<ServerDeps, 'documentIndex'>):
   }
 }
 
-/** The document path a write names: an update's (POST) or an upload's (PUT). */
-function writtenPathOf(method: string, tail: string[]): string | null {
-  if (method === 'POST') return documentPathForAction(tail, 'update')
-  if (method === 'PUT') return documentPathForFile(tail)?.path ?? null
-  return null
-}
-
-/**
- * Refuses a write to a document that is in the trash and has no live
- * successor, on the two page-facing write routes (an update, a file upload).
- *
- * A tab that still holds a document someone deleted keeps pushing to it, and
- * those routes take a path nothing holds as the first write of a new document
- * (an open page's first edit is how one begins), so the push recreated the
- * path as an unrelated document while the original sat in the trash. A path
- * that was never created is NOT refused, and neither is one whose trash entry
- * has a live document at the same path again.
- *
- * The trash is read only when the path holds no live document, so the usual
- * write costs one existence check. A malformed address or path passes through to
- * each route's own 400.
- */
-export function refuseTrashedDocument(
-  deps: Pick<ServerDeps, 'documentIndex' | 'liveDocuments'>,
-): MiddlewareHandler {
-  return async (c, next) => {
-    const parsed = parseDocumentApiPath(c.req.path)
-    if (parsed === null) return next()
-    const path = writtenPathOf(c.req.method, parsed.tail)
-    const index = deps.documentIndex
-    if (
-      path === null ||
-      !hasDocumentTrash(index) ||
-      refuseMalformedHandle(c, parsed.workspaceId) !== null ||
-      refusedBy(() => validateDocumentPath(path)) !== null
-    ) {
-      return next()
-    }
-    const workspaceId = await workspaceIdFromHandle(c, parsed.workspaceId)
-    if (await deps.liveDocuments.exists(workspaceId, path)) return next()
-    const trash = await index.listTrash({ workspaceId })
-    if (trash.some((entry) => entry.path === path)) {
-      const body = { error: 'not_found', message: `Document "${path}" not found` }
-      return c.json(body satisfies ApiErrorBody, 404)
-    }
-    return next()
-  }
-}
-
 /** Stored data this server cannot read — a 500 that says which. */
 export const corruptStored: ErrorAnswer = (err) => handleCorruptStoredData(err)
+
+/**
+ * `resolveDocumentAddress`'s answer for a workspace record it cannot read:
+ * the id is resolved ahead of the handler, so the record is met there, and
+ * the composition words the refusal as every route does. A failure that is
+ * not corrupt stored data is rethrown by the resolver.
+ */
+export const refuseCorruptStored = (err: unknown, c: Context): Response | null => {
+  const corrupt = handleCorruptStoredData(err)
+  return corrupt === null ? null : c.json(corrupt.body, corrupt.status)
+}
 
 /**
  * A validator's refusal, or null when it passed.
@@ -317,12 +276,7 @@ export const corruptStored: ErrorAnswer = (err) => handleCorruptStoredData(err)
  * reads as one now. The RETHROW is the part worth keeping explicit: a
  * validator that fails for some other reason is a fault, not a 400.
  *
- * It answers the RAW refusal rather than a body, because the routes here do
- * not agree on what a refusal looks like on the wire: three answer Problem
- * Details (`{ title }`) and two answer the legacy `{ error, message }`. That
- * drift is real and is not this helper's to decide — a route that wants
- * Problem Details writes `{ title: refusal.message }` itself, and pinning
- * which is which is `workspaces.test.ts`'s job.
+ * The refusal it answers is already a body in the error contract.
  */
 export function refusedBy(validate: () => void): { error: string; message: string } | null {
   try {
@@ -352,12 +306,7 @@ export function refusalReason(error: z.ZodError, fallback: string): string {
   return unknown.length === 0 ? fallback : unknown.map(issueText).join('; ')
 }
 
-/** `refusalReason` as the Problem Details body the `{ title }` routes answer with. */
-export const titleRefusal = (error: z.ZodError, fallback: string): ApiErrorBody => ({
-  title: refusalReason(error, fallback),
-})
-
-/** `refusalReason` as the `{ error, message }` body the metadata routes answer with. */
+/** `refusalReason` as the `invalid_body` refusal a strict request body answers. */
 export const invalidBodyRefusal = (
   error: z.ZodError,
   fallback: string,

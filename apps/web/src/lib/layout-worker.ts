@@ -1,5 +1,6 @@
-import { overlayReferences, referenceSeamsFromWire } from '@kamiazya/whiteboard-canvas-render'
+import { referenceSeamsFromWire } from '@kamiazya/whiteboard-canvas-render'
 import { describeThrown } from '@kamiazya/whiteboard-model'
+
 /**
  * Lays a spatial canvas out off the main thread.
  *
@@ -9,11 +10,8 @@ import { describeThrown } from '@kamiazya/whiteboard-model'
  * committed change (add a node, drop a drag, edit text). Moving it here does
  * not make it faster; it stops it freezing the UI.
  *
- * Markdown is parsed HERE, with the same `parseMarkdownBody` the main thread
- * uses, so the whole per-commit block — parse plus layout — leaves the main
- * thread. This is only possible because vite.config.ts pins
- * decode-named-character-reference to its DOM-free entry; without the alias
- * this chunk throws `document is not defined` before handling a message.
+ * Markdown is parsed HERE too, by the layout core the worker runs, so the
+ * whole per-commit block — parse plus layout — leaves the main thread.
  *
  * The one thing that would make this WRONG is a scene that differs from what
  * the main thread would have produced. Text measurement is where that would
@@ -40,7 +38,7 @@ import { decodeSpatialSnapshot } from './decode-spatial-snapshot.js'
 import { outlineFromSpatial } from './document-outline.js'
 import { unhandledKind } from './exhaustive.js'
 import { resolveRectColor } from './favicon.js'
-import { type FragmentAsk, recordingFragmentSeams } from './fragment-requests.js'
+import { recordingFragmentTable } from './fragment-requests.js'
 import { createContentCacheStore } from './layout-content-caches.js'
 import {
   FONT_DEGRADED,
@@ -58,9 +56,16 @@ import {
 } from './layout-worker-protocol.js'
 import { decodeStoredReply, encodeStoredReply } from './layout-worker-stored-reply.js'
 import { namesAReference } from './names-a-reference.js'
+import { startLayoutCore } from './page-layout-core.js'
 import { layoutMarkdownOutline, renderMarkdownPreview } from './render-preview.js'
 import { readRenderEntry, worthStoring, writeRenderEntry } from './render-store.js'
-import { renderCanvasToSvgWith } from './spatial/scene-render-core.js'
+import { isCoreUnrecoverable } from './spatial/core-trap.js'
+import { layoutCoreReady } from './spatial/layout-core.js'
+import {
+  type RenderCanvasCoreOptions,
+  renderCanvasKeyedWith,
+  renderCanvasToSvgWith,
+} from './spatial/scene-render-core.js'
 
 const measure = createBrowserMeasureText()
 
@@ -73,6 +78,15 @@ const contentCacheFor = createContentCacheStore()
 // fallback metrics, which is exactly the divergence this worker must not
 // introduce. Later requests await an already-settled promise.
 const fontReady = ensureViewerFontLoaded()
+// The Rust core, loaded in this realm like the measurer's face: a layout
+// waits for it (`measurable`), since there is no TypeScript to answer in its
+// place. A load that fails is logged once; each request after it asks for the
+// core again (`measurable`) and draws the missing-core notice while it cannot
+// load, so a page whose own retry loaded re-asks a worker that loads too.
+// A trap is the request's failure here, not a notice drawn into a picture the
+// store could keep: the asking thread redraws it, and an instance that cannot
+// be reset must reach `fail` to retire this worker.
+const coreReady = startLayoutCore({ traps: 'throw' })
 /** Every theme face posted so far, settled — what a layout waits on before it measures. */
 let facesReady: Promise<unknown> = Promise.resolve()
 
@@ -122,17 +136,24 @@ function remember(
  * call rather than a font gate and a catch block written out per arm.
  */
 function fail(id: number, cause: unknown): void {
+  const fatal = isCoreUnrecoverable(cause)
   const failed: WorkerFailure = {
     type: 'failed',
     id,
     reason: describeThrown(cause),
+    ...(fatal ? { fatal: true } : {}),
   }
   self.postMessage(failed)
+  // An instance that could not be reset refuses every later call, so this
+  // worker could only answer failures. Closing it after the reply is posted
+  // leaves the pool's and the editor's replacement of it to the reply's flag.
+  if (fatal) self.close()
 }
 
 /**
  * Whether this realm can measure with the face the answer must be measured
- * with — refusing on the caller's behalf when it cannot.
+ * with — refusing on the caller's behalf when it cannot. Also the gate that
+ * waits for the routing core, which every layout handler passes first.
  *
  * Verified present in Chromium, WebKit and Firefox, but Playwright's WebKit
  * is not Safari, and a browser that lacks a worker `FontFaceSet` would
@@ -141,6 +162,10 @@ function fail(id: number, cause: unknown): void {
  * does the work on the main thread, where the face is known to be loaded.
  */
 async function measurable(id: number): Promise<boolean> {
+  await coreReady
+  // Settles at once with the core loaded; after a failure, one bounded load
+  // that every request in flight shares.
+  await layoutCoreReady().catch(() => undefined)
   if ((await fontReady) === 'loaded') return true
   fail(id, FONT_DEGRADED)
   return false
@@ -248,22 +273,6 @@ async function handleMarkdownRail(request: MarkdownRailRequest): Promise<void> {
   }
 }
 
-/**
- * The fragment seams for one layout: answered from what the asking thread
- * rendered, every other source collected to report back. The content
- * cache's key names the rendered set, because a body memoised while its
- * fragment was missing would otherwise keep drawing the fallback.
- */
-function fragmentSeamsFor(entries: LayoutRequest['fragments']) {
-  const rendered = new Map(entries)
-  const asked = new Map<string, FragmentAsk>()
-  const seams = recordingFragmentSeams(
-    (key) => rendered.get(key),
-    (ask, key) => asked.set(key, ask),
-  )
-  return { seams, asked, keys: [...rendered.keys()] }
-}
-
 /** Which file nodes draw their content — a lookup, since the gate that decides read a viewport. */
 function fileNodeExpansion(request: LayoutRequest): (node: { readonly id: string }) => boolean {
   if (request.expandAllFileNodes === true) return () => true
@@ -295,8 +304,6 @@ function referencesIdentity(request: LayoutRequest): unknown {
 async function handleLayout(request: LayoutRequest): Promise<void> {
   try {
     if (!(await measurable(request.id))) return
-    const labels = new Map((request.fileRefLabels ?? []).map((o) => [o.file, o.label]))
-    const missingRefs = new Set(request.missingFileRefs ?? [])
     // A corrupt snapshot lands in the catch below as a `failed` reply (the row's kind icon),
     // never taking the worker down: every request queued behind it is another document's.
     const canvas = request.canvas ?? (await decodeSpatialSnapshot(request.snapshot))
@@ -308,24 +315,16 @@ async function handleLayout(request: LayoutRequest): Promise<void> {
     // not acted on: only the asking thread can fetch a face (registering it in every realm at
     // once) or load an engine, and a list surface's thread never decodes the canvas.
     const fontsMissing = new Set<string>()
-    const fragments = fragmentSeamsFor(request.fragments)
-    const { svg, bounds, scene, anchors } = renderCanvasToSvgWith(canvas, {
+    const table = recordingFragmentTable(request.fragments)
+    const options: RenderCanvasCoreOptions = {
       measure,
       theme: request.theme,
-      style: request.style,
       references,
-      resolveReference: overlayReferences({
-        content: references?.resolveReference,
-        labels,
-        missing: missingRefs,
-      }),
       expandFileNode: references === undefined ? undefined : fileNodeExpansion(request),
       contentCache: contentCacheFor({
         theme: request.theme,
-        // The look the request asks for is part of what its bodies ARE: a
-        // theme changes their ink even where it changes no metric.
-        ...(request.style === undefined ? {} : { style: request.style }),
-        wireKey: JSON.stringify([referencesIdentity(request), fragments.keys]),
+        // Names the rendered set, so a body memoised beside one table is never served beside another.
+        wireKey: JSON.stringify([referencesIdentity(request), table.fragments.map(([key]) => key)]),
       }),
       suppressedBodyNodeIds: request.suppressedBodyNodeIds,
       lockedNodeIds: request.lockedNodeIds,
@@ -334,20 +333,23 @@ async function handleLayout(request: LayoutRequest): Promise<void> {
       threads: request.threads,
       proposals: request.proposals,
       tagLibrary: request.tagLibrary,
-      ...fragments.seams,
+      fragments: table.fragments,
+      onFragmentsAsked: table.onFragmentsAsked,
       onDegrade: (event) => {
         if (event.kind === 'font-missing') fontsMissing.add(event.family)
       },
-    })
+    }
+    // The editor asks for the keyed projection it patches in; a list row, the plain picture.
+    // Both drawn by the core in the layout's own call, so neither thread serializes the scene.
+    const picture =
+      request.form === 'keyed'
+        ? ({ type: 'laid-out-keyed', ...renderCanvasKeyedWith(canvas, options) } as const)
+        : ({ type: 'laid-out', ...renderCanvasToSvgWith(canvas, options) } as const)
     const response: LayoutResponse = {
-      type: 'laid-out',
+      ...picture,
       id: request.id,
-      svg,
-      bounds,
-      scene,
-      anchors,
       ...(fontsMissing.size === 0 ? {} : { fontsMissing: [...fontsMissing] }),
-      ...(fragments.asked.size === 0 ? {} : { fragmentsAsked: [...fragments.asked.values()] }),
+      ...(table.asked.size === 0 ? {} : { fragmentsAsked: [...table.asked.values()] }),
       ...omittedReferences(request, canvas),
     }
     self.postMessage(response)

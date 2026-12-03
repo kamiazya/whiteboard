@@ -27,7 +27,14 @@ import {
   documentKindSchema,
   isSelfOrDescendant,
 } from '@kamiazya/whiteboard-model'
-import { LoroDoc, type LoroMap, LoroMovableList, type LoroTreeNode, type TreeID } from 'loro-crdt'
+import {
+  LoroDoc,
+  type LoroMap,
+  LoroMovableList,
+  type LoroText,
+  type LoroTreeNode,
+  type TreeID,
+} from 'loro-crdt'
 import { z } from 'zod'
 import type { DocumentContainers } from './containers.js'
 import { contentDigestOf } from './content-digest.js'
@@ -39,12 +46,14 @@ import {
   freshNodeRoots,
   holdsDeclaredContent,
   nodeRoots,
+  peekNodeContainer,
   projectedKind,
   rootFitsNode,
   syncRootContainer,
 } from './content-sync.js'
 import { CONTENT_CONTAINER_KEYS } from './loro-bridge.js'
 import { openMergeableMovableList } from './mergeable-containers.js'
+import { peekRootMap } from './root-peek.js'
 
 /** The one root container a workspace document has. */
 export const WORKSPACE_TREE_KEY = 'tree'
@@ -375,7 +384,7 @@ function workspaceMetaMap(doc: LoroDoc): LoroMap {
 }
 
 export function readWorkspaceMeta(doc: LoroDoc): WorkspaceMeta {
-  const raw = workspaceMetaMap(doc).get('lastCompactedAt')
+  const raw = peekRootMap(doc, WORKSPACE_META_KEY)?.get('lastCompactedAt')
   const parsed = workspaceMetaSchema.safeParse(raw === undefined ? {} : { lastCompactedAt: raw })
   return parsed.success ? parsed.data : {}
 }
@@ -392,7 +401,7 @@ export function setWorkspaceLastCompactedAt(doc: LoroDoc, at: number): void {
  * writing anything.
  */
 export function readPinnedDocumentIds(doc: LoroDoc): string[] {
-  const existing = workspaceMetaMap(doc).get(PINNED_KEY)
+  const existing = peekRootMap(doc, WORKSPACE_META_KEY)?.get(PINNED_KEY)
   if (!(existing instanceof LoroMovableList)) return []
   return existing.toArray().filter((v): v is string => typeof v === 'string')
 }
@@ -510,6 +519,22 @@ export function resolveWorkspaceDocument(
     }
   }
   return null
+}
+
+/**
+ * The entry of a document node, its path read off the nodes above it; `null`
+ * when the node, or one above it, is not one a listing would show.
+ */
+export function entryOfDocumentNode(node: LoroTreeNode): WorkspaceDocumentEntry | null {
+  const read = readMeta(node)
+  if (read === null || read.type !== 'document') return null
+  const segments = [read.meta.segment]
+  for (let up = node.parent(); up !== undefined; up = up.parent()) {
+    const above = readMeta(up)
+    if (above === null) return null
+    segments.unshift(above.type === 'document' ? above.meta.segment : above.segment)
+  }
+  return entryOf(node, read, segments.join('/'))
 }
 
 export function resolveWorkspaceDocumentById(
@@ -778,53 +803,6 @@ export function moveWorkspaceNodeToPath(doc: LoroDoc, from: string, to: string):
   return true
 }
 
-/**
- * Folds a STANDALONE document into the workspace tree as a node at `path`.
- *
- * The migration step: every pre-workspace document is its own LoroDoc with
- * root containers (`nodes`, `body`, ...), and a workspace-tree document holds
- * the same containers on a node's meta. This copies the one into the other,
- * keeping the `documentId` the caller supplies — which is the id the old
- * world already published, so nothing that names the document notices the
- * move.
- *
- * A VALUE copy, deliberately. The source's edit history stays in the old
- * store until it is retired; carrying it into the workspace document would
- * multiply the workspace's oplog by every document's past for no reader that
- * exists.
- *
- * Answers null without writing when the id is already in the tree, which is
- * what makes a crashed fold safe to run again: the work list is derived from
- * "index rows not yet in the tree", so a document folded before the crash is
- * simply not on the work list.
- */
-export function adoptWorkspaceDocument(
-  doc: LoroDoc,
-  input: {
-    path: string
-    documentId: string
-    kind: DocumentKind
-    name?: string
-    createdAt?: number
-    updatedAt?: number
-  },
-  source: LoroDoc,
-): WorkspaceDocumentEntry | null {
-  if (resolveWorkspaceDocumentById(doc, input.documentId) !== null) return null
-  const created = createWorkspaceDocumentAtPath(doc, input)
-  if (created === null) return null
-  // The content write re-stamps updatedAt on a diff; carry the caller's
-  // value so a fold records the document's own history, not fold time.
-  if (
-    !writeWorkspaceDocumentContent(doc, input.documentId, source, {
-      ...(input.updatedAt === undefined ? {} : { updatedAt: input.updatedAt }),
-    })
-  ) {
-    return null
-  }
-  return resolveWorkspaceDocumentById(doc, input.documentId)
-}
-
 /** What a document node keeps for itself, so never a content root (`rootFitsNode`). */
 export const NODE_META_KEYS: ReadonlySet<string> = new Set(
   Object.keys(workspaceNodeMetaSchema.shape),
@@ -832,9 +810,9 @@ export const NODE_META_KEYS: ReadonlySet<string> = new Set(
 
 /**
  * Makes an EXISTING tree document's content equal a standalone document's —
- * the write half of `adoptWorkspaceDocument`, exposed for callers whose node
- * already exists: a duplicate's copy, and `writeDocumentContentAndName`, which
- * every keeper's whole-content write outside this package goes through.
+ * for callers whose node already exists: a duplicate's copy, and
+ * `writeDocumentContentAndName`, which every keeper's whole-content write
+ * outside this package goes through.
  *
  * A DIFF, not a rewrite, and that is load-bearing twice over: the daemon
  * calls this on every save, so a wholesale rewrite would append a
@@ -1009,8 +987,8 @@ export function deleteWorkspaceNodeAtPath(doc: LoroDoc, path: string): boolean {
 }
 
 /**
- * The inverse of `adoptWorkspaceDocument`: one document's containers, copied
- * out of its tree node into a standalone Loro document with root containers —
+ * The inverse of `writeWorkspaceDocumentContent`: one document's containers,
+ * copied out of its tree node into a standalone Loro document with root containers —
  * the shape every pre-workspace consumer (the daemon import, a duplicate
  * seed) still speaks. Roots named in `omit` stay behind with the tree.
  *
@@ -1019,8 +997,13 @@ export function deleteWorkspaceNodeAtPath(doc: LoroDoc, path: string): boolean {
  * (segment, kind, name, documentId) are tree bookkeeping and stay behind —
  * only containers are content.
  */
-export function projectWorkspaceDocument(doc: LoroDoc, id: string, omit = new Set<string>()) {
-  const node = nodeById(doc, id)
+export function projectWorkspaceDocument(
+  doc: LoroDoc,
+  id: string,
+  omit = new Set<string>(),
+  locate: (doc: LoroDoc, documentId: string) => LoroTreeNode | null = nodeById,
+) {
+  const node = locate(doc, id)
   if (node === null) return null
   const out = new LoroDoc()
   for (const key of node.data.keys()) {
@@ -1071,8 +1054,12 @@ export function reconcileDocContent(target: LoroDoc, past: LoroDoc): void {
  * everything the first one put there. Measured — `setContainer` on an
  * occupied key leaves `{}`.
  */
-export function documentContainers(doc: LoroDoc, documentId: string): DocumentContainers {
-  const node = nodeById(doc, documentId)
+export function documentContainers(
+  doc: LoroDoc,
+  documentId: string,
+  locate: (doc: LoroDoc, documentId: string) => LoroTreeNode | null = nodeById,
+): DocumentContainers {
+  const node = locate(doc, documentId)
   if (node === null) throw new Error(`No document "${documentId}" in this workspace`)
   const id: TreeID = node.id
   // Resolved per call rather than captured, so a handle stays valid across a
@@ -1086,6 +1073,14 @@ export function documentContainers(doc: LoroDoc, documentId: string): DocumentCo
   return {
     getMap: (key) => nodeRoots(live().data).map(key),
     getText: (key) => nodeRoots(live().data).text(key),
+    peekMap: (key) => peekNodeContainer<LoroMap>(live().data, key, 'map'),
+    peekList: (key) => peekNodeContainer<LoroMovableList>(live().data, key, 'list'),
+    // A text root is pre-attached on creation, so this answers `undefined`
+    // only for a node an older writer left without one — exactly the note
+    // whose body still sits in a canvas text node, which the retired-shape
+    // probe reads. `getText` there would open the container: a write, which
+    // clears redo (measured: 433 -> 438 bytes, canRedo true -> false).
+    peekText: (key) => peekNodeContainer<LoroText>(live().data, key, 'text'),
     commit: () => doc.commit(),
   }
 }

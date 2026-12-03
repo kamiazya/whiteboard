@@ -17,19 +17,21 @@ import {
 import { newImageRef } from '@kamiazya/whiteboard-model'
 import { fileNode } from '@kamiazya/whiteboard-model/test-utils'
 import { chunkSnapshot, DEFAULT_SNAPSHOT_MAX_CHUNK_BYTES } from '@kamiazya/whiteboard-ports'
-import { LoroDoc } from 'loro-crdt'
+import { encodeFrontiers, LoroDoc } from 'loro-crdt'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { clearWhiteboardDb } from '../test-utils/browser-document.js'
 import { expectLoggedFailures } from '../test-utils/browser-setup.js'
 import { claimIsolatedWhiteboardDb } from '../test-utils/isolated-whiteboard-db.js'
-import { seedSyncDocument } from '../test-utils/seed-sync-document.js'
+import { watchEngineHandles } from '../test-utils/replica-lease.js'
+import { putRawSyncRow } from '../test-utils/seed-retired-sync-row.js'
+import { BrowserDocumentIndex } from './browser-document-index.js'
 import { sweepUnreferencedFiles } from './browser-file-sweep.js'
 import { DOCUMENT_FILES_STORE, openWhiteboardDb, VERSIONS_STORE } from './browser-idb.js'
 import { BrowserVersionStore } from './browser-version-store.js'
 import { BrowserWorkspaceDocs } from './browser-workspace-docs.js'
 import { getBrowserWorkspaceId } from './browser-workspace-id.js'
+import { BrowserWorkspaceRecords } from './browser-workspace-records.js'
 import { DocumentFileStore } from './document-file-store.js'
-import { FoldingBrowserIndex } from './folding-browser-index.js'
 import { IdbBlobStore } from './idb-blob-store.js'
 import { openDocumentStore } from './replica-store.js'
 import { withReplicaEntry } from './replicas.js'
@@ -123,7 +125,7 @@ async function seedDocument(
   fileIds: readonly string[],
   workspaceId = getBrowserWorkspaceId(),
 ) {
-  const index = new FoldingBrowserIndex()
+  const index = new BrowserDocumentIndex()
   await index.createWorkspace({ workspaceId })
   const { documentId } = await index.createDocument({ workspaceId, path, kind: 'spatial' })
   await draw(documentId, fileIds, workspaceId)
@@ -165,10 +167,10 @@ async function plantRow(store: string, value: unknown, key?: string): Promise<vo
  * write landing while the scan is judging what it read.
  */
 function writeDuringScan(write: () => Promise<void>): void {
-  const open = BrowserWorkspaceDocs.prototype.open
+  const open = BrowserWorkspaceRecords.prototype.open
   let fired = false
-  vi.spyOn(BrowserWorkspaceDocs.prototype, 'open').mockImplementation(async function (
-    this: BrowserWorkspaceDocs,
+  vi.spyOn(BrowserWorkspaceRecords.prototype, 'open').mockImplementation(async function (
+    this: BrowserWorkspaceRecords,
     workspaceId: string,
   ) {
     const record = await open.call(this, workspaceId)
@@ -221,7 +223,7 @@ describe('sweepUnreferencedFiles', () => {
   it('keeps an image only a saved version draws', async () => {
     await upload('img-then')
     const { index, workspaceId, documentId } = await seedDocument('page', ['img-then'])
-    await new BrowserVersionStore({ docs: new BrowserWorkspaceDocs(), index }).save(
+    await new BrowserVersionStore({ docs: new BrowserWorkspaceRecords(), index }).save(
       workspaceId,
       'page',
     )
@@ -234,7 +236,7 @@ describe('sweepUnreferencedFiles', () => {
   it('keeps what each of several saved versions draws', async () => {
     for (const id of ['img-v1', 'img-v2', 'img-v3']) await upload(id)
     const { index, workspaceId, documentId } = await seedDocument('page', ['img-v1'])
-    const versions = new BrowserVersionStore({ docs: new BrowserWorkspaceDocs(), index })
+    const versions = new BrowserVersionStore({ docs: new BrowserWorkspaceRecords(), index })
     await versions.save(workspaceId, 'page')
     await draw(documentId, ['img-v2'])
     await versions.save(workspaceId, 'page')
@@ -256,8 +258,13 @@ describe('sweepUnreferencedFiles', () => {
   it('stands down while a per-document record the fold has not taken remains', async () => {
     await upload('img-legacy')
     await seedDocument('page', [])
-    await seedSyncDocument('01ARZ3NDEKTSV4RRFFQ69G5FAV', {
-      snapshot: new LoroDoc().export({ mode: 'snapshot' }),
+    await putRawSyncRow('document:01ARZ3NDEKTSV4RRFFQ69G5FAV', {
+      v: 3,
+      snapshot: null,
+      frontier: null,
+      deltas: [],
+      generation: 0,
+      nextSeq: 1,
     })
 
     expect(await sweepUnreferencedFiles()).toEqual({
@@ -282,7 +289,7 @@ describe('sweepUnreferencedFiles stands down rather than delete what it could no
     const logged = expectLoggedFailures()
     await upload('img-a')
     await seedDocument('page', ['img-a'])
-    await plantUnopenableRecord('other-ws')
+    await plantUnopenableRecord('01B8T60FK83VE2ND936DJVHVN2')
     await upload('img-other')
 
     expect(await sweepUnreferencedFiles()).toEqual({
@@ -310,6 +317,30 @@ describe('sweepUnreferencedFiles stands down rather than delete what it could no
     expect(logged.some((line) => line.includes('could not be read'))).toBe(true)
   })
 
+  it('stands down when a saved version cannot be checked out, deleting nothing', async () => {
+    const logged = expectLoggedFailures()
+    await upload('img-orphan')
+    const { workspaceId, documentId } = await seedDocument('page', [])
+    // Frontiers of a history the record never held: the point cannot be reached.
+    const foreign = new LoroDoc()
+    foreign.getText('t').insert(0, 'x')
+    foreign.commit()
+    await plantRow(VERSIONS_STORE, {
+      id: 'v-unreachable',
+      workspaceId,
+      documentId,
+      path: 'page',
+      createdAt: 1,
+      elementCount: 0,
+      contentDigest: 'digest',
+      frontiers: new Uint8Array(encodeFrontiers(foreign.oplogFrontiers())),
+    })
+
+    expect(await sweepUnreferencedFiles()).toEqual({ kind: 'stood-down', reason: 'unjudged' })
+    expect(await bytesHeld('img-orphan')).toBe(true)
+    expect(logged.some((line) => line.includes('could not be read'))).toBe(true)
+  })
+
   it('stands down when a judged record moves during the scan', async () => {
     await upload('img-late')
     const { documentId } = await seedDocument('page', [])
@@ -333,9 +364,9 @@ describe('sweepUnreferencedFiles stands down rather than delete what it could no
   it("does not judge a replica's sealed record, so a replica holds no sweep back", async () => {
     await upload('img-orphan')
     await seedDocument('page', [])
-    await plantUnopenableRecord('replica-ws')
+    await plantUnopenableRecord('01YGCS49QEXRKBPGSXJZA7NTAR')
     createUserSettingsStore().update((current) =>
-      withReplicaEntry(current, 'replica-ws', {
+      withReplicaEntry(current, '01YGCS49QEXRKBPGSXJZA7NTAR', {
         daemonBaseUrl: 'http://127.0.0.1:3099',
         syncedAt: new Date().toISOString(),
       }),
@@ -345,6 +376,62 @@ describe('sweepUnreferencedFiles stands down rather than delete what it could no
       kind: 'swept',
       deleted: [newImageRef('img-orphan')],
     })
+  })
+})
+
+/**
+ * Every engine handle a pass opens (a record, a version view, a scratch
+ * document for trash bytes) is given back, whether the pass sweeps or stands
+ * down: a handle left open holds a whole workspace in memory for the page's life.
+ */
+async function handlesOpenedAndClosed(run: () => Promise<unknown>) {
+  const watched = await watchEngineHandles()
+  await run()
+  return { opened: watched.minted().length, unaccounted: watched.unaccounted() }
+}
+
+describe('sweepUnreferencedFiles gives back every engine handle it opens', () => {
+  beforeEach(clearWhiteboardDb)
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('after a sweep that walked saved versions of a deleted document', async () => {
+    await upload('img-then')
+    const { index, workspaceId, documentId } = await seedDocument('page', ['img-then'])
+    const versions = new BrowserVersionStore({ docs: new BrowserWorkspaceRecords(), index })
+    await versions.save(workspaceId, 'page')
+    await draw(documentId, ['img-other'])
+    await versions.save(workspaceId, 'page')
+    await index.deleteDocument({ workspaceId, path: 'page' })
+
+    const handles = await handlesOpenedAndClosed(() => sweepUnreferencedFiles())
+
+    expect(handles.opened).toBeGreaterThan(3)
+    expect(handles.unaccounted).toEqual([])
+  })
+
+  it('after a pass that stood down on a version it could not read', async () => {
+    expectLoggedFailures()
+    const { workspaceId, documentId } = await seedDocument('page', [])
+    const foreign = new LoroDoc()
+    foreign.getText('t').insert(0, 'x')
+    foreign.commit()
+    await plantRow(VERSIONS_STORE, {
+      id: 'v-unreachable',
+      workspaceId,
+      documentId,
+      path: 'page',
+      createdAt: 1,
+      elementCount: 0,
+      contentDigest: 'digest',
+      frontiers: new Uint8Array(encodeFrontiers(foreign.oplogFrontiers())),
+    })
+
+    const handles = await handlesOpenedAndClosed(() => sweepUnreferencedFiles())
+
+    expect(handles.opened).toBeGreaterThan(0)
+    expect(handles.unaccounted).toEqual([])
   })
 })
 
@@ -379,10 +466,10 @@ describe('sweepUnreferencedFiles on the cross-keeper scenario', () => {
 
   // The daemon takes the same steps in file-gc.conformance.test.ts.
   it('reaches the verdict every keeper reaches', async () => {
-    const index = new FoldingBrowserIndex()
+    const index = new BrowserDocumentIndex()
     const workspaceId = getBrowserWorkspaceId()
     await index.createWorkspace({ workspaceId })
-    const versions = new BrowserVersionStore({ docs: new BrowserWorkspaceDocs(), index })
+    const versions = new BrowserVersionStore({ docs: new BrowserWorkspaceRecords(), index })
     const ids = new Map<string, string>()
     for (const step of FILE_COLLECTION_CONFORMANCE.steps) {
       switch (step.op) {

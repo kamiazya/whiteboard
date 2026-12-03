@@ -16,18 +16,18 @@ import {
   writeSpatialCanvas,
 } from '@kamiazya/whiteboard-loro-adapter'
 import { base64UrlToBytes, newImageRef } from '@kamiazya/whiteboard-model'
-import { fileNode, textNode } from '@kamiazya/whiteboard-model/test-utils'
-import { DocumentStoreWorkspaceDocs } from '@kamiazya/whiteboard-workspace-index'
+import { fileNode } from '@kamiazya/whiteboard-model/test-utils'
+import { RecordStoreWorkspaceDocs } from '@kamiazya/whiteboard-workspace-index'
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import { LoroDoc } from 'loro-crdt'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
+import { BrowserDocumentIndex } from '../../lib/browser-document-index.js'
 import { ensureBrowserWorkspace } from '../../lib/browser-document-summary.js'
+import { BrowserStorageRefusedError } from '../../lib/browser-storage-refusal.js'
 import { BrowserWorkspaceDocs } from '../../lib/browser-workspace-docs.js'
 import { getBrowserWorkspaceId } from '../../lib/browser-workspace-id.js'
 import { DocumentFileStore } from '../../lib/document-file-store.js'
-import { FoldingBrowserIndex } from '../../lib/folding-browser-index.js'
-import { LoroStore } from '../../lib/loro-store.js'
 import { connectReplicaKeeper } from '../../lib/replica-store.js'
 import { createUserSettingsStore, STORAGE_KEY } from '../../lib/user-settings-store.js'
 import { clearWhiteboardDb } from '../../test-utils/browser-document.js'
@@ -35,7 +35,7 @@ import { expectLoggedFailures } from '../../test-utils/browser-setup.js'
 import { claimIsolatedWhiteboardDb } from '../../test-utils/isolated-whiteboard-db.js'
 import { replicaKeyBody } from '../../test-utils/replica-key-fetch.js'
 import { seedLegacyRow } from '../../test-utils/seed-legacy-row.js'
-import { seedWorkspaceDocumentContent } from '../../test-utils/seed-workspace-content.js'
+import { seedTreeContent } from '../../test-utils/seed-workspace-content.js'
 import { PromoteWorkspaceSection } from './PromoteWorkspaceSection.js'
 
 claimIsolatedWhiteboardDb('promote-section')
@@ -74,7 +74,10 @@ function daemonStub(target: LoroDoc, opts: StubOptions = {}): typeof globalThis.
     }
     if (url.endsWith('/api/workspaces') && (init?.method ?? 'GET') === 'GET') {
       return Response.json({
-        workspaces: opts.workspaces ?? [{ workspaceId: 'ws-a' }, { workspaceId: 'ws-b' }],
+        workspaces: opts.workspaces ?? [
+          { workspaceId: '01PAW75F73PVC402Y3V151KT6R' },
+          { workspaceId: '01ECWTM29HBA5A9MXS76EM7JHR' },
+        ],
       })
     }
     if (url.endsWith('/workspace-document/promote') && init?.method === 'POST') {
@@ -82,7 +85,7 @@ function daemonStub(target: LoroDoc, opts: StubOptions = {}): typeof globalThis.
       if (opts.updateGate) await opts.updateGate
       if (opts.failUpdateStatus) {
         return Response.json(
-          { title: `Workspace "ws-a" not found` },
+          { title: `Workspace "01PAW75F73PVC402Y3V151KT6R" not found` },
           { status: opts.failUpdateStatus },
         )
       }
@@ -98,7 +101,7 @@ function daemonStub(target: LoroDoc, opts: StubOptions = {}): typeof globalThis.
         shadowed: [],
       })
     }
-    if (url.includes('/file/') && init?.method === 'PUT') {
+    if (url.includes('/files/') && init?.method === 'PUT') {
       if (opts.putDelayMs) await new Promise((r) => setTimeout(r, opts.putDelayMs))
       if (opts.failPutStatus) return new Response(null, { status: opts.failPutStatus })
       return new Response(null, { status: 204 })
@@ -127,7 +130,7 @@ function daemonStub(target: LoroDoc, opts: StubOptions = {}): typeof globalThis.
 }
 
 async function seedTwoDocuments(): Promise<{ roadmapId: string; sketchId: string }> {
-  const index = new FoldingBrowserIndex()
+  const index = new BrowserDocumentIndex()
   await ensureBrowserWorkspace(index)
   const roadmap = await index.createDocument({
     workspaceId: getBrowserWorkspaceId(),
@@ -154,32 +157,7 @@ async function seedImageOnSketch(sketchId: string): Promise<void> {
     nodes: [fileNode({ id: 'img', file: newImageRef('img-1'), x: 0, y: 0, width: 5, height: 5 })],
     edges: [],
   })
-  expect(
-    await seedWorkspaceDocumentContent(
-      sketchId,
-      new Uint8Array(content.export({ mode: 'snapshot' })),
-    ),
-  ).toBe(true)
-}
-
-/**
- * A document as an older build left it: an index row plus per-document Loro
- * bytes, never absorbed into the workspace record. Exactly what a session
- * that deep-links straight to Settings sees before any page ran the fold.
- */
-async function seedPreFoldDocument(path: string): Promise<string> {
-  const entry = await seedLegacyRow({
-    workspaceId: getBrowserWorkspaceId(),
-    path,
-    kind: 'spatial',
-  })
-  const doc = new LoroDoc()
-  doc
-    .getMap('nodes')
-    .set('n1', textNode({ id: 'n1', x: 0, y: 0, width: 80, height: 40, text: 'pre-fold' }))
-  doc.commit()
-  await new LoroStore().save(entry.documentId, doc.export({ mode: 'snapshot' }))
-  return entry.documentId
+  await seedTreeContent(sketchId, new Uint8Array(content.export({ mode: 'snapshot' })))
 }
 
 /**
@@ -330,14 +308,16 @@ describe('PromoteWorkspaceSection', () => {
     await userEvent.click(screen.getByTestId('promote-workspace-open'))
     await userEvent.click(await screen.findByTestId('promote-confirm'))
     const result = await screen.findByTestId('promote-last-result')
-    expect(result.textContent).toMatch(/moved 2 documents to daemon workspace "ws-a"/i)
+    expect(result.textContent).toMatch(
+      /moved 2 documents to daemon workspace "01PAW75F73PVC402Y3V151KT6R"/i,
+    )
 
     // Identity invariant: the same ids resolve on the daemon target, and in
     // the REPLICA this browser now holds under the daemon's id — the old
     // independent copy is gone (the verified demote deleted it).
     expect(resolveWorkspaceDocumentById(target, roadmapId)).not.toBeNull()
     expect(resolveWorkspaceDocumentById(target, sketchId)).not.toBeNull()
-    const replica = await new BrowserWorkspaceDocs().open('ws-a')
+    const replica = await new BrowserWorkspaceDocs().open('01PAW75F73PVC402Y3V151KT6R')
     expect(replica).not.toBeNull()
     expect(
       readWorkspaceDocuments(replica!)
@@ -469,7 +449,10 @@ describe('PromoteWorkspaceSection', () => {
         daemon={DAEMON}
         settingsStore={createUserSettingsStore()}
         baseFetch={daemonStub(target, {
-          workspaces: [{ workspaceId: 'ws-a', displayName: 'Team notes' }, { workspaceId: 'ws-b' }],
+          workspaces: [
+            { workspaceId: '01PAW75F73PVC402Y3V151KT6R', displayName: 'Team notes' },
+            { workspaceId: '01ECWTM29HBA5A9MXS76EM7JHR' },
+          ],
         })}
         reload={vi.fn()}
       />,
@@ -477,7 +460,7 @@ describe('PromoteWorkspaceSection', () => {
     await userEvent.click(screen.getByTestId('promote-workspace-open'))
     const select = await screen.findByTestId('promote-target')
     const labels = [...select.querySelectorAll('option')].map((o) => o.textContent)
-    expect(labels).toEqual(['Team notes', 'ws-b'])
+    expect(labels).toEqual(['Team notes', '01ECWTM29HBA5A9MXS76EM7JHR'])
     // The value stays the identifier: names are chrome, ids are the address.
     await userEvent.selectOptions(select, 'Team notes')
     await userEvent.click(screen.getByTestId('promote-confirm'))
@@ -494,7 +477,7 @@ describe('PromoteWorkspaceSection', () => {
         daemon={DAEMON}
         settingsStore={createUserSettingsStore()}
         baseFetch={daemonStub(new LoroDoc(), {
-          workspaces: [{ workspaceId: 'ws-a', displayName: 'Team notes' }],
+          workspaces: [{ workspaceId: '01PAW75F73PVC402Y3V151KT6R', displayName: 'Team notes' }],
         })}
         reload={vi.fn()}
       />,
@@ -531,28 +514,23 @@ describe('PromoteWorkspaceSection', () => {
     expect(single.textContent).not.toContain('01ARZ3')
   })
 
-  // The section can be a session's FIRST surface (deep-link/reload straight
-  // to Settings): no browser page has run the startup fold, so the workspace
-  // record does not hold pre-fold legacy documents yet. The count and the
-  // transfer must still include them — silently omitting a document from a
-  // data-migration UI is the data-loss shape this pins.
-  it('counts and moves a document held only by pre-fold records, with no page mounted first', async () => {
-    const legacyId = await seedPreFoldDocument('legacy/roadmap')
-    const target = new LoroDoc()
+  // A workspace whose documents predate the tree holds them outside the
+  // record the move reads, so counting the record would offer "nothing to
+  // move" over a workspace full of them. The section says why instead.
+  it('refuses to prepare a move of a workspace whose documents predate the tree', async () => {
+    await seedLegacyRow({ workspaceId: getBrowserWorkspaceId(), path: 'old', kind: 'spatial' })
     render(
       <PromoteWorkspaceSection
         daemon={DAEMON}
         settingsStore={createUserSettingsStore()}
-        baseFetch={daemonStub(target)}
+        baseFetch={daemonStub(new LoroDoc())}
         reload={vi.fn()}
       />,
     )
     await userEvent.click(screen.getByTestId('promote-workspace-open'))
-    const dialog = await screen.findByTestId('promote-dialog')
-    expect(dialog.textContent).toMatch(/all 1 document\b/i)
-    await userEvent.click(screen.getByTestId('promote-confirm'))
-    await screen.findByTestId('promote-last-result')
-    expect(resolveWorkspaceDocumentById(target, legacyId)).not.toBeNull()
+    const unavailable = await screen.findByTestId('promote-unavailable')
+    expect(unavailable.textContent).toBe(new BrowserStorageRefusedError('pre-tree-records').message)
+    expect(screen.queryByTestId('promote-confirm')).toBeNull()
   })
 
   it('a successful move leaves a cached copy of the daemon workspace in this browser', async () => {
@@ -574,7 +552,7 @@ describe('PromoteWorkspaceSection', () => {
     const result = await screen.findByTestId('promote-last-result')
     expect(result.textContent).toMatch(/cached in this browser/i)
 
-    const replica = await new BrowserWorkspaceDocs().open('ws-a')
+    const replica = await new BrowserWorkspaceDocs().open('01PAW75F73PVC402Y3V151KT6R')
     expect(replica).not.toBeNull()
     expect(readWorkspaceDocuments(replica!)).toHaveLength(2)
     const promotion = createUserSettingsStore().load().migration.promotion
@@ -593,7 +571,13 @@ describe('PromoteWorkspaceSection', () => {
         daemon={DAEMON}
         settingsStore={createUserSettingsStore()}
         baseFetch={daemonStub(target, {
-          workspaces: [{ workspaceId: 'ws-a', segment: 'team', displayName: 'Team docs' }],
+          workspaces: [
+            {
+              workspaceId: '01PAW75F73PVC402Y3V151KT6R',
+              segment: 'team',
+              displayName: 'Team docs',
+            },
+          ],
         })}
         reload={vi.fn()}
       />,
@@ -602,7 +586,8 @@ describe('PromoteWorkspaceSection', () => {
     await userEvent.click(await screen.findByTestId('promote-confirm'))
     await screen.findByTestId('promote-last-result')
 
-    const replica = createUserSettingsStore().load().storage.replicas?.['ws-a']
+    const replica =
+      createUserSettingsStore().load().storage.replicas?.['01PAW75F73PVC402Y3V151KT6R']
     expect(replica).toBeTruthy()
     expect(replica?.daemonBaseUrl).toBe(BASE)
     expect(replica?.syncedAt).toBeTruthy()
@@ -633,12 +618,12 @@ describe('PromoteWorkspaceSection', () => {
 
     // The old record is gone; the replica (daemon id) still opens.
     expect(await new BrowserWorkspaceDocs().open(sourceId)).toBeNull()
-    expect(await new BrowserWorkspaceDocs().open('ws-a')).not.toBeNull()
+    expect(await new BrowserWorkspaceDocs().open('01PAW75F73PVC402Y3V151KT6R')).not.toBeNull()
     // The browser keeper stays bootable: the active identity was re-pointed
     // at a fresh empty workspace in the same operation.
     expect(getBrowserWorkspaceId()).not.toBe(sourceId)
     expect(
-      await new FoldingBrowserIndex().listDocuments({ workspaceId: getBrowserWorkspaceId() }),
+      await new BrowserDocumentIndex().listDocuments({ workspaceId: getBrowserWorkspaceId() }),
     ).toEqual([])
     const promotion = createUserSettingsStore().load().migration.promotion
     if (promotion?.ok !== true) throw new Error('expected an ok promotion record')
@@ -665,12 +650,7 @@ describe('PromoteWorkspaceSection', () => {
       ],
       edges: [],
     })
-    expect(
-      await seedWorkspaceDocumentContent(
-        sketchId,
-        new Uint8Array(content.export({ mode: 'snapshot' })),
-      ),
-    ).toBe(true)
+    await seedTreeContent(sketchId, new Uint8Array(content.export({ mode: 'snapshot' })))
     const sourceId = getBrowserWorkspaceId()
     const target = new LoroDoc()
     render(
@@ -776,14 +756,14 @@ describe('PromoteWorkspaceSection', () => {
     // After the demote-cache write for the promoted workspace lands, drop
     // the held key and start refusing — the next ask (replicaCarriesAll's
     // read-back) must re-mint and finds the session gone.
-    const originalSave = DocumentStoreWorkspaceDocs.prototype.save
-    vi.spyOn(DocumentStoreWorkspaceDocs.prototype, 'save').mockImplementation(async function (
-      this: DocumentStoreWorkspaceDocs,
+    const originalSave = RecordStoreWorkspaceDocs.prototype.save
+    vi.spyOn(RecordStoreWorkspaceDocs.prototype, 'save').mockImplementation(async function (
+      this: RecordStoreWorkspaceDocs<unknown>,
       workspaceId: string,
       doc,
     ) {
       const result = await originalSave.call(this, workspaceId, doc)
-      if (workspaceId === 'ws-a') {
+      if (workspaceId === '01PAW75F73PVC402Y3V151KT6R') {
         forget(BASE, workspaceId)
         keyRefused = true
       }

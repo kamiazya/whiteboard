@@ -39,7 +39,7 @@ const { globalStoreScope } = await import('./store-scope.js')
 const { createIsolatedDb } = await import('./db/test-helpers.js')
 const { makeSpatialDoc } = await import('../../shared/test-utils/spatial-doc.js')
 
-const WORKSPACE = 'ws_conformance'
+const WORKSPACE = '01P4AQS80F57WQYQHNS7XVHA3Z'
 
 let handle: Awaited<ReturnType<typeof createIsolatedDb>>
 
@@ -109,7 +109,7 @@ it('reaches the verdict every keeper reaches on the shared scenario', async () =
         break
       }
       case 'save-version':
-        await versions.save(WORKSPACE, step.path, await loadDocument(WORKSPACE, step.path), {
+        await versions.save(WORKSPACE, step.path, {
           auto: false,
         })
         break
@@ -118,7 +118,7 @@ it('reaches the verdict every keeper reaches on the shared scenario', async () =
         expect(await deleteDocument(WORKSPACE, step.path)).toBe(true)
         break
       case 'purge': {
-        const index = await workspaceTreeIndex(globalStoreScope)
+        const index = workspaceTreeIndex(globalStoreScope)
         const documentId = trashedIds.get(step.path) ?? ''
         expect(await index.purgeTrashEntry({ workspaceId: WORKSPACE, documentId })).toBe(true)
         break

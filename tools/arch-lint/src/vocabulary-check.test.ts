@@ -123,13 +123,7 @@ const EXCLUDED_SEGMENTS = ['migrations', 'adr']
  * reason each one is. Keep this list tiny — a growing one means the word is
  * not actually retired.
  */
-const EXEMPT_FILES: Readonly<Record<string, string>> = {
-  // Seeds a pre-0008 database and then runs the real migrator over it, so
-  // every column it writes has to be spelled as it stood at 0007. Using the
-  // current name here would test a database that never existed.
-  'packages/mcp-server/src/server/store/db/migrator.legacy-upgrade.test.ts':
-    'writes the schema as it stood at 0007, before the rename',
-}
+const EXEMPT_FILES: Readonly<Record<string, string>> = {}
 
 const BANNED = [
   {
@@ -176,10 +170,6 @@ const BANNED = [
     ],
     exempt: [
       ...Object.keys(BROWSER_LOCAL_IN_PACKAGES),
-      // PERSISTED value under a `.strict()` schema whose loader falls back to
-      // defaults on any parse failure: renaming it in place would discard an
-      // existing reader's whole settings payload. It moves with a migration.
-      'apps/web/src/lib/user-settings-store.ts',
       // Generates `docs/assets/browser-local-list.png`, which ADR-0008 names
       // in its own prose. Renaming the asset would make a decision record
       // false about a file that no longer exists, and rewriting the ADR to
@@ -189,7 +179,7 @@ const BANNED = [
       'docs/tutorials/getting-started.md',
       // The rule this test is the executable half of. It is the one file that
       // HAS to spell the retired words, because naming them is how it retires
-      // them — the same reason `resolve.test.ts` still writes `[[canvas:…]]`.
+      // them — the same reason the codec crate's `crates/core/codec/tests/references_examples.rs` still writes `[[canvas:…]]`.
       '.claude/rules/vocabulary.md',
     ],
   },
@@ -215,16 +205,7 @@ const BANNED = [
       'README.md',
       'apps/web/DESIGN.md',
     ],
-    exempt: [
-      // The v1->v2 settings migration and its tests. They spell the old key
-      // because reading a payload written under it is their entire job —
-      // the same reason a database migration names the columns as they stood
-      // at its point in the log.
-      'apps/web/src/lib/user-settings-store.ts',
-      'apps/web/src/lib/user-settings-store.test.ts',
-      'apps/web/src/lib/user-settings-store.property.test.ts',
-      '.claude/rules/vocabulary.md',
-    ],
+    exempt: ['.claude/rules/vocabulary.md'],
   },
   // The same keeper-axis `local`, in the word order the pattern above cannot
   // see: `local` ahead of what it modifies (a files source, a document
@@ -274,10 +255,7 @@ const BANNED = [
     word: "'local-daemon' (as a value)",
     instead: "'daemon'",
     dirs: ['apps/web/src'],
-    exempt: [
-      'apps/web/src/lib/user-settings-store.ts',
-      'apps/web/src/lib/user-settings-store.test.ts',
-    ],
+    exempt: [],
   },
   // The keeper was once named by a `dataMode: 'daemon' | 'local'` prop pair —
   // the same retired `local` on the same axis, spelled as a prop. It is

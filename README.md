@@ -31,7 +31,7 @@ canvas alongside you over MCP. <sub>*Local daemon: a server on your own machine.
 
 **Self-host for your team** — run whiteboard as a shared server behind your own
 identity provider and TLS. <sub>*Server mode: a shared server you operate.*</sub>
-→ [Self-host with Docker](docs/how-to/self-host-with-docker.md)
+→ [Self-host with Docker](docs/how-to-guides/self-host-with-docker.md)
 
 ## How whiteboard works
 
@@ -158,7 +158,7 @@ and a local daemon running? The hosted app reaches it through the
 **whiteboard browser extension** and a native messaging host that
 `whiteboard native-host install --json` registers with your browser (run it
 from a global install, not `npx`; see
-[Get the `whiteboard` command](docs/how-to/connect-to-local-daemon.md#get-the-whiteboard-command)).
+[Get the `whiteboard` command](docs/how-to-guides/connect-to-local-daemon.md#get-the-whiteboard-command)).
 The daemon listens on an owner-only local socket and no network port, so no
 web page can reach it directly, and nothing needs pasting or approving: once
 connected, the tab works on the daemon's workspaces with live sync,
@@ -174,7 +174,7 @@ browser keeps on its own.
   for the `.whiteboardrc` / `.whiteboard/config.yaml` auto-load and
   precedence rules.
 
-See [Connect to a local daemon](docs/how-to/connect-to-local-daemon.md) for
+See [Connect to a local daemon](docs/how-to-guides/connect-to-local-daemon.md) for
 the full flow, including moving a workspace this browser keeps — history,
 identity, and images intact — into the daemon.
 
@@ -220,7 +220,7 @@ The agent returns the `wb_scene_render` result so the next turn can reason about
 | Export formats (SVG, OKF Markdown, JSON Canvas) and their tools | [docs/reference/export-formats.md](docs/reference/export-formats.md) |
 | MCP debugging workflow (Inspector, `MCP_HTTP_DEBUG`, transport checks) | [docs/contributing/mcp-debugging.md](docs/contributing/mcp-debugging.md) |
 | Trust model for all three runtimes (browser, local daemon, server mode) | [docs/explanation/security-model.md](docs/explanation/security-model.md) |
-| Connecting a browser tab to a local daemon, moving a browser workspace into it | [docs/how-to/connect-to-local-daemon.md](docs/how-to/connect-to-local-daemon.md) |
+| Connecting a browser tab to a local daemon, moving a browser workspace into it | [docs/how-to-guides/connect-to-local-daemon.md](docs/how-to-guides/connect-to-local-daemon.md) |
 | Live-sync message shapes between daemon and browser | [docs/contributing/architecture/wire-protocol.md](docs/contributing/architecture/wire-protocol.md) |
 | Test layers, commit conventions, release process | [CONTRIBUTING.md](CONTRIBUTING.md) |
 

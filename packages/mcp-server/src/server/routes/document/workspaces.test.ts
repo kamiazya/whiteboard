@@ -13,11 +13,21 @@ import { LoroDoc, LoroMap } from 'loro-crdt'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   createTestDocument,
+  documentIdAt,
   resolveTestServerDeps,
   seedWorkspaceRow,
   testDocumentRouterOptions,
+  UNKNOWN_DOCUMENT_ID,
   withTempDataDir,
+  writeDocumentUpdate,
 } from '../_test-helpers.js'
+
+const SESSION1 = '01M8BBN7JS60N0ZAR13NP8SXBF'
+const WORKSPACE1 = '01G7KZ7HWHNGKY3J14YRQNR4NX'
+const WORKSPACE_A = '018MGSNTFWTEJHYF648G2FKPBY'
+const WORKSPACE_BARE = '01V6Z2B8VBYT12SYCNDMVPBB5T'
+const WORKSPACE_NAMED = '01JEC9BHCWK9BY5DT6CJ2WHX16'
+const WORKSPACE_TIERED = '015DA4CFTK33WK88THQSR9MQFW'
 
 const tmp = withTempDataDir('whiteboard-workspaces-test-')
 
@@ -37,21 +47,6 @@ vi.mock('../../config.js', () => ({
   REPO_ROOT: '/tmp',
 }))
 
-// Mock the store so `getDoc` can be gated to control interleaving against a
-// concurrent rename/delete. It must be THIS module: `getDoc` is the store's
-// cached read, and doc-cache.js (which holds the LRU it reads through) never
-// exports it. Mocking the wrong module is silent — a factory spreading
-// `...actual` just adds a property nobody imports, and the race never stages.
-vi.mock('../../store/document-store.js', async () => {
-  const actual = await vi.importActual<typeof import('../../store/document-store.js')>(
-    '../../store/document-store.js',
-  )
-  return { ...actual, getDoc: vi.fn(actual.getDoc) }
-})
-
-const { clearDocCacheForTests, peekDoc } = await import('../../store/doc-cache.js')
-
-const { getDoc } = await import('../../store/document-store.js')
 const documentStore = await import('../../store/document-store.js')
 const { saveDocument } = documentStore
 const { corruptStoredData } = await import('../../store/corrupt-stored-data.js')
@@ -89,12 +84,8 @@ async function routerFailing(method: 'deleteDocument' | 'moveDocument', err: unk
   )
 }
 
-beforeEach(() => {
-  clearDocCacheForTests()
-})
-afterEach(() => {
-  clearDocCacheForTests()
-})
+beforeEach(() => {})
+afterEach(() => {})
 
 describe('workspaces router', () => {
   it('returns a Hono instance', () => {
@@ -105,7 +96,7 @@ describe('workspaces router', () => {
 
 describe('GET /api/workspaces', () => {
   it('returns the canonical workspace list with workspaceId entries', async () => {
-    await saveDocument('workspace-a', 'a', new LoroDoc())
+    await saveDocument(WORKSPACE_A, 'a', new LoroDoc())
     const app = createDocumentRouter(testDocumentRouterOptions({ serverDeps }))
     const res = await app.request('/api/workspaces')
 
@@ -115,7 +106,7 @@ describe('GET /api/workspaces', () => {
     }
     // This case pins WHICH workspaces are listed, so it carries the row's
     // `documentCount` rather than asserting a bare id.
-    expect(json.workspaces).toEqual([{ workspaceId: 'workspace-a', documentCount: 1 }])
+    expect(json.workspaces).toEqual([{ workspaceId: WORKSPACE_A, documentCount: 1 }])
   })
 
   // ADR-0019: segment/displayName flow from the registry row through this
@@ -125,11 +116,11 @@ describe('GET /api/workspaces', () => {
     const db = await getDb(tmp.dir)
     const deps = resolveServerDeps(createContainer(createSelfHostStoreLocalModule(db, tmp.dir)))
     await deps.documentIndex.createWorkspace({
-      workspaceId: 'workspace-named',
+      workspaceId: WORKSPACE_NAMED,
       segment: 'team-notes',
       displayName: 'Team notes',
     })
-    await deps.documentIndex.createWorkspace({ workspaceId: 'workspace-bare' })
+    await deps.documentIndex.createWorkspace({ workspaceId: WORKSPACE_BARE })
 
     const app = createDocumentRouter(testDocumentRouterOptions({ serverDeps }))
     const res = await app.request('/api/workspaces')
@@ -137,19 +128,19 @@ describe('GET /api/workspaces', () => {
     const json = await res.json()
     const parsed = listWorkspacesResponseSchema.parse(json)
 
-    const named = parsed.workspaces.find((w) => w.workspaceId === 'workspace-named')
+    const named = parsed.workspaces.find((w) => w.workspaceId === WORKSPACE_NAMED)
     expect(named).toEqual({
-      workspaceId: 'workspace-named',
+      workspaceId: WORKSPACE_NAMED,
       segment: 'team-notes',
       displayName: 'Team notes',
       documentCount: 0,
     })
-    const bare = parsed.workspaces.find((w) => w.workspaceId === 'workspace-bare')
+    const bare = parsed.workspaces.find((w) => w.workspaceId === WORKSPACE_BARE)
     // Zero, and PRESENT: an empty workspace is counted, not left uncounted.
     // Which is the distinction the two assertions below are about — those
     // layers are absent because nobody chose them, and this test's subject is
     // that absence, not the row's total width.
-    expect(bare).toEqual({ workspaceId: 'workspace-bare', documentCount: 0 })
+    expect(bare).toEqual({ workspaceId: WORKSPACE_BARE, documentCount: 0 })
     expect('segment' in (bare ?? {})).toBe(false)
     expect('displayName' in (bare ?? {})).toBe(false)
   })
@@ -160,7 +151,7 @@ describe('GET /api/workspaces', () => {
   it('echoes tier per row when a resolver is threaded, and omits it otherwise', async () => {
     const db = await getDb(tmp.dir)
     const deps = resolveServerDeps(createContainer(createSelfHostStoreLocalModule(db, tmp.dir)))
-    await deps.documentIndex.createWorkspace({ workspaceId: 'workspace-tiered' })
+    await deps.documentIndex.createWorkspace({ workspaceId: WORKSPACE_TIERED })
 
     const withResolver = createWorkspacesRouter({
       serverDeps: deps,
@@ -168,14 +159,14 @@ describe('GET /api/workspaces', () => {
     })
     const withRes = await withResolver.request('/api/workspaces')
     const withParsed = listWorkspacesResponseSchema.parse(await withRes.json())
-    expect(withParsed.workspaces.find((w) => w.workspaceId === 'workspace-tiered')?.tier).toBe(
+    expect(withParsed.workspaces.find((w) => w.workspaceId === WORKSPACE_TIERED)?.tier).toBe(
       'bounded',
     )
 
     const withoutResolver = createWorkspacesRouter({ serverDeps: deps })
     const withoutRes = await withoutResolver.request('/api/workspaces')
     const withoutParsed = listWorkspacesResponseSchema.parse(await withoutRes.json())
-    const row = withoutParsed.workspaces.find((w) => w.workspaceId === 'workspace-tiered')
+    const row = withoutParsed.workspaces.find((w) => w.workspaceId === WORKSPACE_TIERED)
     expect(row && 'tier' in row).toBe(false)
   })
 
@@ -190,7 +181,11 @@ describe('GET /api/workspaces', () => {
   it('counts each workspace sequentially — the per-row listings never overlap', async () => {
     const db = await getDb(tmp.dir)
     const deps = resolveServerDeps(createContainer(createSelfHostStoreLocalModule(db, tmp.dir)))
-    for (const workspaceId of ['workspace-a', 'workspace-b', 'workspace-c']) {
+    for (const workspaceId of [
+      WORKSPACE_A,
+      '018MGSNTFWTEJHYF648G2FKPBZ',
+      '018MGSNTFWTEJHYF648G2FKPC0',
+    ]) {
       await deps.documentIndex.createWorkspace({ workspaceId })
     }
     let inFlight = 0
@@ -250,82 +245,82 @@ describe('POST /api/workspaces/:workspaceId/documents', () => {
   })
 })
 
-describe('DELETE /api/workspaces/:workspaceId/documents/:path', () => {
+describe('DELETE /api/workspaces/:workspaceId/documents/:documentId', () => {
   beforeEach(async () => {
-    await mkdir(join(tmp.dir, 'session1'), { recursive: true })
-    await seedWorkspaceRow(tmp.dir, 'session1')
+    await mkdir(join(tmp.dir, SESSION1), { recursive: true })
+    await seedWorkspaceRow(tmp.dir, SESSION1)
   })
 
   it('returns 200 { ok: true }, parses with deleteDocumentResponseSchema, and the canvas is gone from list/snapshot', async () => {
-    await saveDocument('session1', 'canvas-a', new LoroDoc())
+    await saveDocument(SESSION1, 'canvas-a', new LoroDoc())
+    const id = await documentIdAt(serverDeps, SESSION1, 'canvas-a')
     const app = createDocumentRouter(testDocumentRouterOptions({ serverDeps }))
 
-    const res = await app.request('/api/workspaces/session1/documents/canvas-a', {
+    const res = await app.request(`/api/workspaces/${SESSION1}/documents/${id}`, {
       method: 'DELETE',
     })
     expect(res.status).toBe(200)
     const json: unknown = await res.json()
     expect(deleteDocumentResponseSchema.parse(json)).toEqual({ ok: true })
 
-    const listRes = await app.request('/api/workspaces/session1/documents')
+    const listRes = await app.request(`/api/workspaces/${SESSION1}/documents`)
     const listJson = (await listRes.json()) as { documents: { path: string }[] }
     expect(listJson.documents.map((c) => c.path)).not.toContain('canvas-a')
 
-    const snapshotRes = await app.request('/api/w/session1/document/canvas-a/snapshot')
+    const snapshotRes = await app.request(`/api/workspaces/${SESSION1}/documents/${id}/snapshot`)
     expect(snapshotRes.status).toBe(404)
   })
 
   // A refusal the caller can act on, not a server failure: 409 with the
   // offending descendant named, so the UI can say which one to deal with.
   it('returns 409 naming a descendant rather than stranding it', async () => {
-    await saveDocument('session1', 'design', new LoroDoc())
-    await saveDocument('session1', 'design/login', new LoroDoc())
+    await saveDocument(SESSION1, 'design', new LoroDoc())
+    await saveDocument(SESSION1, 'design/login', new LoroDoc())
+    const id = await documentIdAt(serverDeps, SESSION1, 'design')
     const app = createDocumentRouter(testDocumentRouterOptions({ serverDeps }))
 
-    const res = await app.request('/api/workspaces/session1/documents/design', {
+    const res = await app.request(`/api/workspaces/${SESSION1}/documents/${id}`, {
       method: 'DELETE',
     })
 
     expect(res.status).toBe(409)
-    const json = (await res.json()) as { title?: string }
-    expect(json.title).toContain('design/login')
+    const json = (await res.json()) as { message?: string }
+    expect(json.message).toContain('design/login')
   })
 
-  it('returns 404 with Problem Details { title } for a missing canvas', async () => {
+  it('returns 404 with the error contract for a missing canvas', async () => {
     const app = createDocumentRouter(testDocumentRouterOptions({ serverDeps }))
-    const res = await app.request('/api/workspaces/session1/documents/never-created', {
+    const res = await app.request(`/api/workspaces/${SESSION1}/documents/${UNKNOWN_DOCUMENT_ID}`, {
       method: 'DELETE',
     })
     expect(res.status).toBe(404)
-    const json = (await res.json()) as { title?: string }
-    expect(typeof json.title).toBe('string')
-    expect(json.title!.length).toBeGreaterThan(0)
-    expect(json).not.toHaveProperty('error')
+    const json = (await res.json()) as { message?: string }
+    expect(typeof json.message).toBe('string')
+    expect(json.message!.length).toBeGreaterThan(0)
+    expect(json).toMatchObject({ error: 'not_found' })
   })
 
-  it('returns 400 with Problem Details { title } for an invalid workspaceId or path', async () => {
+  it('returns 400 with the error contract for an invalid workspaceId', async () => {
     const app = createDocumentRouter(testDocumentRouterOptions({ serverDeps }))
 
-    const badWs = await app.request('/api/workspaces/bad.workspace/documents/canvas-a', {
-      method: 'DELETE',
-    })
+    const badWs = await app.request(
+      `/api/workspaces/bad.workspace/documents/${UNKNOWN_DOCUMENT_ID}`,
+      {
+        method: 'DELETE',
+      },
+    )
     expect(badWs.status).toBe(400)
-    expect(typeof ((await badWs.json()) as { title?: string }).title).toBe('string')
-
-    const badPath = await app.request('/api/workspaces/session1/documents/bad.path', {
-      method: 'DELETE',
-    })
-    expect(badPath.status).toBe(400)
-    expect(typeof ((await badPath.json()) as { title?: string }).title).toBe('string')
+    expect(typeof ((await badWs.json()) as { message?: string }).message).toBe('string')
   })
 
   it('maps a thrown CorruptStoredDataError to 500 { error: corrupt_stored_data }, and only that error type — a plain throw stays a generic 500', async () => {
-    await saveDocument('session1', 'canvas-a', new LoroDoc())
+    await saveDocument(SESSION1, 'canvas-a', new LoroDoc())
+    const id = await documentIdAt(serverDeps, SESSION1, 'canvas-a')
     const corrupt = await routerFailing(
       'deleteDocument',
-      corruptStoredData('/tmp/blobs/session1/document/abc.loro', 'broken canvas blob'),
+      corruptStoredData(`/tmp/blobs/${SESSION1}/document/abc.loro`, 'broken canvas blob'),
     )
-    const res = await corrupt.request('/api/workspaces/session1/documents/canvas-a', {
+    const res = await corrupt.request(`/api/workspaces/${SESSION1}/documents/${id}`, {
       method: 'DELETE',
     })
     expect(res.status).toBe(500)
@@ -337,7 +332,7 @@ describe('DELETE /api/workspaces/:workspaceId/documents/:path', () => {
     // Mutation guard: a non-corruption throw must NOT hit the same branch —
     // proves the mapping checks the error type, not "any throw".
     const plain = await routerFailing('deleteDocument', new Error('disk exploded'))
-    const res2 = await plain.request('/api/workspaces/session1/documents/canvas-a', {
+    const res2 = await plain.request(`/api/workspaces/${SESSION1}/documents/${id}`, {
       method: 'DELETE',
     })
     expect(res2.status).toBe(500)
@@ -345,15 +340,14 @@ describe('DELETE /api/workspaces/:workspaceId/documents/:path', () => {
     expect(json2).not.toMatchObject({ error: 'corrupt_stored_data' })
   })
 
-  it('evicts the doc-cache on delete, so re-creating the same path after a warm cache read yields a fresh empty doc', async () => {
+  it('re-creating a deleted path after the document was written yields a fresh empty doc', async () => {
     // Registered up front so the POST below is not the thing that creates it:
     // that route passes `createWorkspace: true`, which is ADR-0019's mint
-    // boundary, and a mint would key the workspace by a ULID and file
-    // `session1` as its segment — leaving the store reads further down
-    // naming nothing.
-    await seedWorkspaceRow(tmp.dir, 'session1')
+    // boundary, and a mint would key the workspace by a fresh ULID —
+    // never by the id the store reads further down address.
+    await seedWorkspaceRow(tmp.dir, SESSION1)
     const app = createDocumentRouter(testDocumentRouterOptions({ serverDeps }))
-    await createTestDocument(serverDeps, { workspaceId: 'session1', path: 'cached' })
+    await createTestDocument(serverDeps, { workspaceId: SESSION1, path: 'cached' })
     const clientDoc = new LoroDoc()
     const prevVV = clientDoc.version()
     const list = clientDoc.getMovableList('elements')
@@ -361,23 +355,22 @@ describe('DELETE /api/workspaces/:workspaceId/documents/:path', () => {
     m.set('id', 'old-element')
     clientDoc.commit()
     const update = clientDoc.export({ mode: 'update', from: prevVV }) as Uint8Array<ArrayBuffer>
-    // Warm the doc-cache via the update path, matching real client traffic.
-    await app.request('/api/w/session1/document/cached/update', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: update,
-    })
-    expect(peekDoc('session1', 'cached')).toBeDefined()
+    // Write through the update path, matching real client traffic.
+    await writeDocumentUpdate(serverDeps, SESSION1, 'cached', update)
+    const cachedId = await documentIdAt(serverDeps, SESSION1, 'cached')
 
-    const delRes = await app.request('/api/workspaces/session1/documents/cached', {
+    const delRes = await app.request(`/api/workspaces/${SESSION1}/documents/${cachedId}`, {
       method: 'DELETE',
     })
     expect(delRes.status).toBe(200)
 
     // Re-creating must succeed (not 409) and must not resurrect the old doc.
-    await createTestDocument(serverDeps, { workspaceId: 'session1', path: 'cached' })
+    await createTestDocument(serverDeps, { workspaceId: SESSION1, path: 'cached' })
+    const recreatedId = await documentIdAt(serverDeps, SESSION1, 'cached')
 
-    const snapshotRes = await app.request('/api/w/session1/document/cached/snapshot')
+    const snapshotRes = await app.request(
+      `/api/workspaces/${SESSION1}/documents/${recreatedId}/snapshot`,
+    )
     expect(snapshotRes.status).toBe(200)
     const buf = await snapshotRes.arrayBuffer()
     const restored = LoroDoc.fromSnapshot(new Uint8Array(buf))
@@ -385,38 +378,40 @@ describe('DELETE /api/workspaces/:workspaceId/documents/:path', () => {
   })
 })
 
-describe('PUT /api/workspaces/:workspaceId/documents/:path/path', () => {
+describe('PUT /api/workspaces/:workspaceId/documents/:documentId/path', () => {
   beforeEach(async () => {
-    await mkdir(join(tmp.dir, 'session1'), { recursive: true })
-    await seedWorkspaceRow(tmp.dir, 'session1')
+    await mkdir(join(tmp.dir, SESSION1), { recursive: true })
+    await seedWorkspaceRow(tmp.dir, SESSION1)
   })
 
   // The store computes WHICH path actually collided; rebuilding the message
   // from the requested path names one that is free, which is worse than
   // saying nothing — the caller retries a rename that was never the problem.
   it('names the descendant that collided, not the free path the caller asked for', async () => {
-    await saveDocument('session1', 'a', new LoroDoc())
-    await saveDocument('session1', 'a/x', new LoroDoc())
-    await saveDocument('session1', 'c/x', new LoroDoc())
+    await saveDocument(SESSION1, 'a', new LoroDoc())
+    await saveDocument(SESSION1, 'a/x', new LoroDoc())
+    await saveDocument(SESSION1, 'c/x', new LoroDoc())
+    const aId = await documentIdAt(serverDeps, SESSION1, 'a')
     const app = createDocumentRouter(testDocumentRouterOptions({ serverDeps }))
 
-    const res = await app.request('/api/workspaces/session1/documents/a/path', {
+    const res = await app.request(`/api/workspaces/${SESSION1}/documents/${aId}/path`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ path: 'c' }),
     })
 
     expect(res.status).toBe(409)
-    const json = (await res.json()) as { title?: string }
-    expect(json.title).toContain('c/x')
+    const json = (await res.json()) as { message?: string }
+    expect(json.message).toContain('c/x')
   })
 
   it('refuses a move into the document’s own subtree with 400, not a generic 500', async () => {
-    await saveDocument('session1', 'a', new LoroDoc())
-    await saveDocument('session1', 'a/x', new LoroDoc())
+    await saveDocument(SESSION1, 'a', new LoroDoc())
+    await saveDocument(SESSION1, 'a/x', new LoroDoc())
+    const aId = await documentIdAt(serverDeps, SESSION1, 'a')
     const app = createDocumentRouter(testDocumentRouterOptions({ serverDeps }))
 
-    const res = await app.request('/api/workspaces/session1/documents/a/path', {
+    const res = await app.request(`/api/workspaces/${SESSION1}/documents/${aId}/path`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ path: 'a/x' }),
@@ -425,11 +420,12 @@ describe('PUT /api/workspaces/:workspaceId/documents/:path/path', () => {
     expect(res.status).toBe(400)
   })
 
-  it('returns 200 { path }, the list shows the new path and not the old one, the old snapshot URL 404s, and re-creating the old path afterward succeeds as a fresh canvas', async () => {
-    await saveDocument('session1', 'a', new LoroDoc())
+  it('returns 200 { path }, the list shows the new path and not the old one, the id still serves the document, and re-creating the old path afterward succeeds as a fresh canvas', async () => {
+    await saveDocument(SESSION1, 'a', new LoroDoc())
+    const aId = await documentIdAt(serverDeps, SESSION1, 'a')
     const app = createDocumentRouter(testDocumentRouterOptions({ serverDeps }))
 
-    const res = await app.request('/api/workspaces/session1/documents/a/path', {
+    const res = await app.request(`/api/workspaces/${SESSION1}/documents/${aId}/path`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ path: 'b' }),
@@ -438,168 +434,105 @@ describe('PUT /api/workspaces/:workspaceId/documents/:path/path', () => {
     const json: unknown = await res.json()
     expect(renameDocumentPathResponseSchema.parse(json)).toEqual({ path: 'b' })
 
-    const listRes = await app.request('/api/workspaces/session1/documents')
+    const listRes = await app.request(`/api/workspaces/${SESSION1}/documents`)
     const listJson = (await listRes.json()) as { documents: { path: string }[] }
     const paths = listJson.documents.map((c) => c.path)
     expect(paths).toContain('b')
     expect(paths).not.toContain('a')
 
-    const oldSnapshotRes = await app.request('/api/w/session1/document/a/snapshot')
-    expect(oldSnapshotRes.status).toBe(404)
+    // The id follows the document to its new path.
+    const movedSnapshotRes = await app.request(
+      `/api/workspaces/${SESSION1}/documents/${aId}/snapshot`,
+    )
+    expect(movedSnapshotRes.status).toBe(200)
 
-    await createTestDocument(serverDeps, { workspaceId: 'session1', path: 'a' })
+    await createTestDocument(serverDeps, { workspaceId: SESSION1, path: 'a' })
   })
 
-  it('returns 404 with Problem Details { title } for a missing source canvas', async () => {
+  it('returns 404 with the error contract for a missing source canvas', async () => {
     const app = createDocumentRouter(testDocumentRouterOptions({ serverDeps }))
-    const res = await app.request('/api/workspaces/session1/documents/never-created/path', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ path: 'target' }),
-    })
+    const res = await app.request(
+      `/api/workspaces/${SESSION1}/documents/${UNKNOWN_DOCUMENT_ID}/path`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: 'target' }),
+      },
+    )
     expect(res.status).toBe(404)
-    const json = (await res.json()) as { title?: string }
-    expect(typeof json.title).toBe('string')
-    expect(json.title!.length).toBeGreaterThan(0)
-    expect(json).not.toHaveProperty('error')
+    const json = (await res.json()) as { message?: string }
+    expect(typeof json.message).toBe('string')
+    expect(json.message!.length).toBeGreaterThan(0)
+    expect(json).toMatchObject({ error: 'not_found' })
   })
 
-  it('returns 409 with Problem Details { title } when the target path is already taken', async () => {
-    await saveDocument('session1', 'a', new LoroDoc())
-    await saveDocument('session1', 'b', new LoroDoc())
+  it('returns 409 with the error contract when the target path is already taken', async () => {
+    await saveDocument(SESSION1, 'a', new LoroDoc())
+    await saveDocument(SESSION1, 'b', new LoroDoc())
+    const aId = await documentIdAt(serverDeps, SESSION1, 'a')
     const app = createDocumentRouter(testDocumentRouterOptions({ serverDeps }))
-    const res = await app.request('/api/workspaces/session1/documents/a/path', {
+    const res = await app.request(`/api/workspaces/${SESSION1}/documents/${aId}/path`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ path: 'b' }),
     })
     expect(res.status).toBe(409)
-    const json = (await res.json()) as { title?: string }
-    expect(typeof json.title).toBe('string')
-    expect(json.title!.length).toBeGreaterThan(0)
+    const json = (await res.json()) as { message?: string }
+    expect(typeof json.message).toBe('string')
+    expect(json.message!.length).toBeGreaterThan(0)
 
     // Neither canvas was mutated by the rejected rename.
-    const listRes = await app.request('/api/workspaces/session1/documents')
+    const listRes = await app.request(`/api/workspaces/${SESSION1}/documents`)
     const listJson = (await listRes.json()) as { documents: { path: string }[] }
     expect(listJson.documents.map((c) => c.path).sort()).toEqual(['a', 'b'])
   })
 
-  it('does not fork a phantom duplicate canvas when a rename races an in-flight /update that already resolved a doc reference through the old path', async () => {
-    const app = createDocumentRouter(testDocumentRouterOptions({ serverDeps }))
-    const baseDoc = new LoroDoc()
-    baseDoc.getText('content').insert(0, 'original')
-    baseDoc.commit()
-    await saveDocument('session1', 'a', baseDoc)
-
-    // A client update built against the pre-rename base.
-    const clientDoc = LoroDoc.fromSnapshot(baseDoc.export({ mode: 'snapshot' }))
-    const fromVV = clientDoc.version()
-    clientDoc.getText('content').insert('original'.length, ' + edit')
-    clientDoc.commit()
-    const update = clientDoc.export({ mode: 'update', from: fromVV }) as Uint8Array<ArrayBuffer>
-
-    // Stall the /update route's getDoc() call so a rename can be fired
-    // while the request is paused mid-flight, matching the real race: the
-    // read resolves before the rename runs, the write happens after.
-    let releaseGetDoc: () => void = () => undefined
-    const getDocGate = new Promise<void>((resolve) => {
-      releaseGetDoc = resolve
-    })
-    let signalGetDocCalled: () => void = () => undefined
-    const getDocCalled = new Promise<void>((resolve) => {
-      signalGetDocCalled = resolve
-    })
-    const actual = await vi.importActual<typeof import('../../store/document-store.js')>(
-      '../../store/document-store.js',
-    )
-    vi.mocked(getDoc).mockImplementationOnce(async (workspaceId, path) => {
-      signalGetDocCalled()
-      await getDocGate
-      return actual.getDoc(workspaceId, path)
-    })
-
-    const updatePromise = app.request('/api/w/session1/document/a/update', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: update,
-    })
-
-    await getDocCalled
-
-    // Fire the rename while the update is stalled mid-flight.
-    const renamePromise = app.request('/api/workspaces/session1/documents/a/path', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ path: 'b' }),
-    })
-    // Give the rename a chance to run before letting the stalled read continue.
-    await new Promise((r) => setTimeout(r, 20))
-    releaseGetDoc()
-
-    const [updateRes, renameRes] = await Promise.all([updatePromise, renamePromise])
-    expect(renameRes.status).toBe(200)
-    expect(updateRes.status).toBe(409) // nothing at the old path holds what it builds on
-
-    // Exactly one canvas must survive -- the update must not have silently
-    // inserted a phantom duplicate back at the old path.
-    const listRes = await app.request('/api/workspaces/session1/documents')
-    const listJson = (await listRes.json()) as { documents: { path: string }[] }
-    expect(listJson.documents.map((c) => c.path)).toEqual(['b'])
-  })
-
-  it('returns 400 with Problem Details { title } for invalid input shapes', async () => {
-    await saveDocument('session1', 'a', new LoroDoc())
+  it('returns 400 with the error contract for invalid input shapes', async () => {
+    await saveDocument(SESSION1, 'a', new LoroDoc())
+    const aId = await documentIdAt(serverDeps, SESSION1, 'a')
     const app = createDocumentRouter(testDocumentRouterOptions({ serverDeps }))
 
-    const noBody = await app.request('/api/workspaces/session1/documents/a/path', {
+    const noBody = await app.request(`/api/workspaces/${SESSION1}/documents/${aId}/path`, {
       method: 'PUT',
     })
     expect(noBody.status).toBe(400)
 
-    const badNewPath = await app.request('/api/workspaces/session1/documents/a/path', {
+    const badNewPath = await app.request(`/api/workspaces/${SESSION1}/documents/${aId}/path`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ path: 'bad.path' }),
     })
     expect(badNewPath.status).toBe(400)
 
-    const emptyPath = await app.request('/api/workspaces/session1/documents/a/path', {
+    const emptyPath = await app.request(`/api/workspaces/${SESSION1}/documents/${aId}/path`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ path: '' }),
     })
     expect(emptyPath.status).toBe(400)
 
-    const badWorkspace = await app.request('/api/workspaces/bad.workspace/documents/a/path', {
+    const badWorkspace = await app.request(`/api/workspaces/bad.workspace/documents/${aId}/path`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ path: 'b' }),
     })
     expect(badWorkspace.status).toBe(400)
 
-    const badCurrentPath = await app.request('/api/workspaces/session1/documents/bad.path/path', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ path: 'b' }),
-    })
-    expect(badCurrentPath.status).toBe(400)
-
-    for (const res of [noBody, badNewPath, emptyPath, badWorkspace, badCurrentPath]) {
-      const body = (await res.json()) as { title?: string }
-      expect(typeof body.title).toBe('string')
-      expect(body.title!.length).toBeGreaterThan(0)
+    for (const res of [noBody, badNewPath, emptyPath, badWorkspace]) {
+      const body = (await res.json()) as { message?: string }
+      expect(typeof body.message).toBe('string')
+      expect(body.message!.length).toBeGreaterThan(0)
     }
   })
 
-  it('evicts the doc-cache on rename: updating via the OLD path afterward lazily creates a FRESH canvas rather than resurrecting the warmed doc, while the new path keeps the real content', async () => {
+  it('updating via the OLD path after a rename lazily creates a FRESH canvas rather than resurrecting the moved doc, while the new path keeps the real content', async () => {
     // Registered up front so the POST below is not the thing that creates it:
     // that route passes `createWorkspace: true`, which is ADR-0019's mint
-    // boundary, and a mint would key the workspace by a ULID and file
-    // `session1` as its segment — leaving the store reads further down
-    // naming nothing.
-    await seedWorkspaceRow(tmp.dir, 'session1')
+    // boundary, and a mint would key the workspace by a fresh ULID —
+    // never by the id the store reads further down address.
+    await seedWorkspaceRow(tmp.dir, SESSION1)
     const app = createDocumentRouter(testDocumentRouterOptions({ serverDeps }))
-    await createTestDocument(serverDeps, { workspaceId: 'session1', path: 'a' })
+    await createTestDocument(serverDeps, { workspaceId: SESSION1, path: 'a' })
     const clientDoc = new LoroDoc()
     const prevVV = clientDoc.version()
     const list = clientDoc.getMovableList('elements')
@@ -607,15 +540,11 @@ describe('PUT /api/workspaces/:workspaceId/documents/:path/path', () => {
     m.set('id', 'old-element')
     clientDoc.commit()
     const update = clientDoc.export({ mode: 'update', from: prevVV }) as Uint8Array<ArrayBuffer>
-    // Warm the doc-cache via the update path, matching real client traffic.
-    await app.request('/api/w/session1/document/a/update', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: update,
-    })
-    expect(peekDoc('session1', 'a')).toBeDefined()
+    // Write through the update path, matching real client traffic.
+    await writeDocumentUpdate(serverDeps, SESSION1, 'a', update)
 
-    const renameRes = await app.request('/api/workspaces/session1/documents/a/path', {
+    const movedId = await documentIdAt(serverDeps, SESSION1, 'a')
+    const renameRes = await app.request(`/api/workspaces/${SESSION1}/documents/${movedId}/path`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ path: 'b' }),
@@ -623,7 +552,9 @@ describe('PUT /api/workspaces/:workspaceId/documents/:path/path', () => {
     expect(renameRes.status).toBe(200)
 
     // The renamed canvas keeps its content, now reachable at the new path.
-    const bSnapshotRes = await app.request('/api/w/session1/document/b/snapshot')
+    const bSnapshotRes = await app.request(
+      `/api/workspaces/${SESSION1}/documents/${movedId}/snapshot`,
+    )
     expect(bSnapshotRes.status).toBe(200)
     const bBuf = await bSnapshotRes.arrayBuffer()
     const bRestored = LoroDoc.fromSnapshot(new Uint8Array(bBuf))
@@ -643,13 +574,13 @@ describe('PUT /api/workspaces/:workspaceId/documents/:path/path', () => {
       mode: 'update',
       from: anotherPrevVV,
     }) as Uint8Array<ArrayBuffer>
-    await app.request('/api/w/session1/document/a/update', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: anotherUpdate,
-    })
+    await writeDocumentUpdate(serverDeps, SESSION1, 'a', anotherUpdate)
 
-    const freshSnapshotRes = await app.request('/api/w/session1/document/a/snapshot')
+    const freshId = await documentIdAt(serverDeps, SESSION1, 'a')
+    expect(freshId).not.toBe(movedId)
+    const freshSnapshotRes = await app.request(
+      `/api/workspaces/${SESSION1}/documents/${freshId}/snapshot`,
+    )
     expect(freshSnapshotRes.status).toBe(200)
     const freshBuf = await freshSnapshotRes.arrayBuffer()
     const freshRestored = LoroDoc.fromSnapshot(new Uint8Array(freshBuf))
@@ -661,14 +592,15 @@ describe('PUT /api/workspaces/:workspaceId/documents/:path/path', () => {
   })
 
   it('maps a thrown CorruptStoredDataError to 500 { error: corrupt_stored_data }, and only that error type — a plain throw stays a generic 500', async () => {
-    await saveDocument('session1', 'a', new LoroDoc())
+    await saveDocument(SESSION1, 'a', new LoroDoc())
+    const aId = await documentIdAt(serverDeps, SESSION1, 'a')
     const body = JSON.stringify({ path: 'b' })
     const headers = { 'Content-Type': 'application/json' }
     const corrupt = await routerFailing(
       'moveDocument',
-      corruptStoredData('/tmp/blobs/session1/document/abc.loro', 'broken canvas blob'),
+      corruptStoredData(`/tmp/blobs/${SESSION1}/document/abc.loro`, 'broken canvas blob'),
     )
-    const res = await corrupt.request('/api/workspaces/session1/documents/a/path', {
+    const res = await corrupt.request(`/api/workspaces/${SESSION1}/documents/${aId}/path`, {
       method: 'PUT',
       headers,
       body,
@@ -682,7 +614,7 @@ describe('PUT /api/workspaces/:workspaceId/documents/:path/path', () => {
     // Mutation guard: a non-corruption throw must NOT hit the same branch —
     // proves the mapping checks the error type, not "any throw".
     const plain = await routerFailing('moveDocument', new Error('disk exploded'))
-    const res2 = await plain.request('/api/workspaces/session1/documents/a/path', {
+    const res2 = await plain.request(`/api/workspaces/${SESSION1}/documents/${aId}/path`, {
       method: 'PUT',
       headers,
       body,
@@ -693,10 +625,11 @@ describe('PUT /api/workspaces/:workspaceId/documents/:path/path', () => {
   })
 
   it('answers a move whose new folders would pass the folder ceiling 413 too_many_folders', async () => {
-    await saveDocument('session1', 'a', new LoroDoc())
+    await saveDocument(SESSION1, 'a', new LoroDoc())
+    const aId = await documentIdAt(serverDeps, SESSION1, 'a')
     const router = await routerFailing('moveDocument', new TooManyFoldersError(4001))
 
-    const res = await router.request('/api/workspaces/session1/documents/a/path', {
+    const res = await router.request(`/api/workspaces/${SESSION1}/documents/${aId}/path`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ path: 'x/b' }),
@@ -709,15 +642,15 @@ describe('PUT /api/workspaces/:workspaceId/documents/:path/path', () => {
 
 describe('GET /api/workspaces/:workspaceId/documents', () => {
   beforeEach(async () => {
-    await mkdir(join(tmp.dir, 'session1'), { recursive: true })
+    await mkdir(join(tmp.dir, SESSION1), { recursive: true })
   })
 
   it('returns the canvas list', async () => {
-    await saveDocument('session1', 'canvas-a', new LoroDoc())
-    await saveDocument('session1', 'canvas-b', new LoroDoc())
+    await saveDocument(SESSION1, 'canvas-a', new LoroDoc())
+    await saveDocument(SESSION1, 'canvas-b', new LoroDoc())
 
     const app = createDocumentRouter(testDocumentRouterOptions({ serverDeps }))
-    const res = await app.request('/api/workspaces/session1/documents')
+    const res = await app.request(`/api/workspaces/${SESSION1}/documents`)
     expect(res.status).toBe(200)
     const json = (await res.json()) as { documents: { path: string }[] }
     const paths = json.documents.map((c) => c.path)
@@ -748,14 +681,14 @@ describe('GET /api/workspaces/:workspaceId/documents', () => {
 
 describe('GET /api/workspaces/:workspaceId/documents', () => {
   beforeEach(async () => {
-    await mkdir(join(tmp.dir, 'workspace1'), { recursive: true })
+    await mkdir(join(tmp.dir, WORKSPACE1), { recursive: true })
   })
 
   it('also returns the canvas list from the canonical workspace route', async () => {
-    await saveDocument('workspace1', 'canvas-a', new LoroDoc())
+    await saveDocument(WORKSPACE1, 'canvas-a', new LoroDoc())
 
     const app = createDocumentRouter(testDocumentRouterOptions({ serverDeps }))
-    const res = await app.request('/api/workspaces/workspace1/documents')
+    const res = await app.request(`/api/workspaces/${WORKSPACE1}/documents`)
 
     expect(res.status).toBe(200)
     const json = (await res.json()) as { documents: { path: string }[] }
@@ -981,7 +914,11 @@ describe('GET /api/workspaces document counts', () => {
       (await listed(app)).workspaces.find((w) => w.workspaceId === ws.workspaceId)?.documentCount,
     ).toBe(1)
 
-    await app.request(`/api/workspaces/${ws.workspaceId}/documents/gone`, { method: 'DELETE' })
+    const goneId = await documentIdAt(serverDeps, ws.workspaceId, 'gone')
+    const documentApp = createDocumentRouter(testDocumentRouterOptions({ serverDeps }))
+    await documentApp.request(`/api/workspaces/${ws.workspaceId}/documents/${goneId}`, {
+      method: 'DELETE',
+    })
 
     expect(
       (await listed(app)).workspaces.find((w) => w.workspaceId === ws.workspaceId)?.documentCount,

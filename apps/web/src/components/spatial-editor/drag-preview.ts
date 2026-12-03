@@ -17,18 +17,20 @@ import { type CanvasEdge, frameHolds, isFrame, RESOURCE_KINDS } from '@kamiazya/
  */
 
 import {
-  assignEdgeAnchors,
   createRoutingBudget,
   type EdgeSides,
   edgeArrowPolygons,
   flattenDrawnEdgePath,
   type LabelObstacle,
-  routeEdge,
+  type LayoutCore,
+  routeLayout,
 } from '@kamiazya/whiteboard-canvas-render'
 import type { SpatialCanvas } from '@kamiazya/whiteboard-model'
 import { resolveCanvasEdgeStyle } from '@kamiazya/whiteboard-plugin-visual'
+import { isCoreTrap } from '../../lib/spatial/core-trap.js'
 import type { Box, NodeBox } from '../../lib/spatial/geometry.js'
 import { hitTest, resizeBoxByDelta } from '../../lib/spatial/geometry.js'
+import { requireLayoutCore } from '../../lib/spatial/require-layout-core.js'
 import type { Point } from '../../lib/spatial/viewport.js'
 import type { GestureState } from './gestures.js'
 
@@ -66,6 +68,13 @@ export interface ConnectPreviewContext {
    * steps round.
    */
   readonly frameTitles?: readonly LabelObstacle[]
+  /**
+   * The Rust core to route the tentative edge through (ADR-0054); absent,
+   * this realm's own, which every realm has loaded before it draws. There is
+   * no TypeScript routing to fall back to (step 7, S18h3b), and the drop's
+   * layout is the core's, so the preview draws the line the drop lays out.
+   */
+  readonly core?: LayoutCore
 }
 
 /**
@@ -128,7 +137,7 @@ export function computeDragPreview(
       // committed scene keeps drawing every node meanwhile.
       if (box === undefined || connect === undefined || livePoint === null) return undefined
       // Route the PROSPECTIVE edge through the same producer the drop
-      // uses (routeEdge + assignEdgeAnchors over the tentative edge set),
+      // uses (the core's routing over the tentative edge set),
       // so the preview attaches where the committed edge will — the old
       // center-to-pointer line implied edges attach at the node center,
       // which fan-out, sliding, and exposed-side selection all contradict.
@@ -189,27 +198,56 @@ function previewLine(
   // unbounded on each frame of the gesture.
   const budget = createRoutingBudget()
   const titles = connect.frameTitles ?? []
-  const anchors = assignEdgeAnchors(
+  const routed = routedByCore(
+    connect.core ?? requireLayoutCore(),
     nodes,
     [...canvas.edges, tentative],
     routingStyle,
-    connect.frozenEdgeSides,
+    connect,
     budget,
     titles,
   )
-  const routed = routeEdge(
-    nodes,
-    tentative,
-    routingStyle,
-    anchors.get(tentative.id),
-    undefined,
-    budget,
-    titles,
-  )
+  if (routed === undefined) return { kind: 'line', path: [], arrows: [] }
   return {
     kind: 'line',
     path: flattenDrawnEdgePath(routed.path, [], routed.rounded === true),
     arrows: edgeArrowPolygons(routed).map((arrow) => arrow.points),
+  }
+}
+
+/**
+ * The tentative edge (last of `edges`) as the core routes it: the core answers
+ * a whole layout in one call, so the existing edges are routed too. A board
+ * past the core's routing cap is refused (`CoreInputRefused`), as its whole
+ * layout is, and its preview draws no line rather than throw out of a pointer
+ * move; so is a frame whose call trapped the core's instance (reset, so the
+ * next frame routes); any other throw is a defect, and is thrown.
+ */
+function routedByCore(
+  core: LayoutCore,
+  nodes: SpatialCanvas['nodes'],
+  edges: readonly CanvasEdge[],
+  routingStyle: ReturnType<typeof resolveCanvasEdgeStyle>['style'],
+  connect: ConnectPreviewContext,
+  budget: ReturnType<typeof createRoutingBudget>,
+  titles: readonly LabelObstacle[],
+) {
+  try {
+    const style = () => routingStyle ?? 'straight'
+    return routeLayout(
+      core,
+      nodes,
+      edges,
+      style,
+      connect.frozenEdgeSides,
+      budget,
+      titles,
+    ).routes.at(-1)
+  } catch (err) {
+    if (isCoreTrap(err) || (err instanceof Error && err.name === 'CoreInputRefused')) {
+      return undefined
+    }
+    throw err
   }
 }
 

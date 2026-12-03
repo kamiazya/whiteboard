@@ -1,40 +1,28 @@
 import type { MeasureText } from '@kamiazya/whiteboard-canvas-render'
-import {
-  readAnnotations,
-  readDocumentKind,
-  setEdgeLock,
-  setNodeLock,
-  writeDocumentKind,
-} from '@kamiazya/whiteboard-loro-adapter'
+import type { documentEngine as wire } from '@kamiazya/whiteboard-model'
 import {
   CANVAS_EDGES_AND_LINES_LIMIT_PHRASE,
   CANVAS_MAX_EDGES_AND_LINES,
   CANVAS_MAX_NODES,
   CANVAS_NODES_LIMIT_PHRASE,
-  type CanvasComment,
   compareCodeUnit,
   type ExtensionFacets,
   growsPast,
   type SpatialCanvas,
   spatialCanvasSchema,
 } from '@kamiazya/whiteboard-model'
-import type { LoroDoc } from 'loro-crdt'
-import type { AgentActivityTouched } from '../agent-activity-touched.js'
-import { loadDocument, saveDocumentBodySnapshot } from '../document-io.js'
+import { type DocumentSession, withDocument } from '../document-session.js'
+import { canvasOf, edgeLocksOf, kindOf, nodeLocksOf } from '../document-session-reads.js'
 import { resolveTextMeasurer } from '../render/text-measurer.js'
 import type { ServerDeps } from '../server-deps.js'
-import {
-  announceAgentActivity,
-  COMMENT_SUMMARY_WORDS,
-  notificationFailed,
-  resolveSummaryWord,
-} from './agent-activity.js'
+import { announceAgentActivity, notificationFailed } from './agent-activity.js'
 import { assertDocumentInWorkspace } from './assert-document-in-workspace.js'
 import { CanvasEditError, describeIssues, fail } from './canvas-edit-error.js'
 import { applyCanvasOp, type CanvasEditContext } from './canvas-edit-handlers.js'
 import {
   type CanvasEditInput,
   type CanvasEditOutput,
+  type CanvasEditTouched,
   canvasEditInputSchema,
   canvasEditOutputSchema,
 } from './canvas-edit-ops.js'
@@ -42,9 +30,7 @@ import { CanvasEditSession } from './canvas-edit-session.js'
 import { isProposableOp, storeCanvasProposal } from './canvas-propose.js'
 import { projectCanvasSnapshot } from './canvas-snapshot.js'
 import { DocumentKindMismatchError } from './errors.js'
-import { registryForFacetWrites } from './facet-write.js'
-import { openThreadsRefusal } from './open-annotation-ceilings.js'
-import { workspaceFacetRegistry } from './stencil-library.js'
+import { facetWriterFor } from './facet-write.js'
 import { withWorkspaceWrite } from './write-lock.js'
 
 export { canvasEditInputSchema } from './canvas-edit-ops.js'
@@ -60,7 +46,7 @@ export { PLACEMENT_COLUMNS, PLACEMENT_GUTTER_PX } from './canvas-edit-placement.
 // reason it is lazy beside the predicate that decides it.
 
 /**
- * The facets buckets a batch's ops write. Locks, tidy and comments carry none,
+ * The facets buckets a batch's ops write. Locks and tidy carry none,
  * and `node.patch` has no `facets` field at all — `wb_facet_set` is where a
  * node's facets change.
  */
@@ -96,13 +82,11 @@ function facetBucketsOf(ops: CanvasEditInput['ops']): (ExtensionFacets | undefin
  * library adds stencil assets and nothing else, which is what makes resolving
  * it lazily safe rather than clever.
  */
-async function resolveEditRegistry(deps: ServerDeps, input: CanvasEditInput) {
+async function resolveEditWriter(deps: ServerDeps, input: CanvasEditInput) {
   const namesAStencil = input.ops.some(
     (op) => 'stencil' in op && (op as { stencil?: string }).stencil !== undefined,
   )
-  return namesAStencil
-    ? await workspaceFacetRegistry(deps, input.workspaceId, 'deployment')
-    : await registryForFacetWrites(deps, input.workspaceId, facetBucketsOf(input.ops))
+  return await facetWriterFor(deps, input.workspaceId, facetBucketsOf(input.ops), namesAStencil)
 }
 
 /**
@@ -136,10 +120,10 @@ function decideProposing(input: CanvasEditInput): boolean {
  * keeps its OKF body in a text node, so spatial ops on it would not fail, they
  * would land beside the body and corrupt it.
  */
-function claimSpatialDocument(doc: LoroDoc, documentId: string): void {
-  const kind = readDocumentKind(doc)
+async function claimSpatialDocument(session: DocumentSession, documentId: string): Promise<void> {
+  const kind = await kindOf(session)
   if (kind === undefined) {
-    writeDocumentKind(doc, 'spatial')
+    session.write([{ op: 'writeDocumentKind', args: { kind: 'spatial' } }])
     return
   }
   if (kind !== 'spatial') {
@@ -190,24 +174,21 @@ async function resolveMeasurerFor(
  * announcement, and it needs no toast.
  */
 async function commitAsProposal({
-  deps,
   input,
-  doc,
+  session,
   canvas,
   after,
   s,
 }: {
-  deps: ServerDeps
   input: CanvasEditInput
-  doc: LoroDoc
+  session: DocumentSession
   canvas: SpatialCanvas
   after: SpatialCanvas
   s: CanvasEditSession
 }): Promise<CanvasEditOutput> {
   const proposal = await storeCanvasProposal({
-    deps,
+    session,
     input,
-    doc,
     before: canvas,
     after,
   })
@@ -238,12 +219,11 @@ async function commitAsProposal({
  * carrying Set iteration order. Typed as the notifier port's shape so the
  * tool's answer and the browser's outline are built from one object.
  */
-function sortedTouched(s: CanvasEditSession): AgentActivityTouched {
+function sortedTouched(s: CanvasEditSession): CanvasEditTouched {
   return {
     nodes: [...s.touchedNodes].sort(),
     edges: [...s.touchedEdges].sort(),
     lines: [...s.touchedLines].sort(),
-    comments: [...s.touchedComments].sort(),
   }
 }
 
@@ -261,7 +241,7 @@ function sortedTouched(s: CanvasEditSession): AgentActivityTouched {
 async function announceEdit(
   deps: ServerDeps,
   input: CanvasEditInput,
-  touched: AgentActivityTouched,
+  touched: CanvasEditTouched,
 ): Promise<void> {
   const { workspaceId, documentId } = input
   announceAgentActivity(deps, { workspaceId, documentId, ...touched }, summarizeOps(input.ops))
@@ -284,21 +264,14 @@ async function announceEdit(
 
 type CanvasOp = CanvasEditInput['ops'][number]
 
-type SummaryBucket =
-  | 'added'
-  | 'changed'
-  | 'removed'
-  | 'locked'
-  | 'unlocked'
-  | 'tidied'
-  | (typeof COMMENT_SUMMARY_WORDS)[number]
+type SummaryBucket = 'added' | 'changed' | 'removed' | 'locked' | 'unlocked' | 'tidied'
 
 /**
  * Which tally each op contributes to. Keyed by the op union, so a new op owes
  * an answer here before it compiles. `null` is a deliberate silence:
  * `node.splice` rewrites part of a body and `region.set` restates a group's
  * membership, and neither reads as one of the tallies a person counts. A
- * lock's and a resolve's tally depend on the op's own `locked` / `resolved`.
+ * lock's tally depends on the op's own `locked`.
  */
 const OP_SUMMARY_BUCKET = {
   'node.add': () => 'added',
@@ -312,8 +285,6 @@ const OP_SUMMARY_BUCKET = {
   'line.remove': () => 'removed',
   'node.lock': (op) => (op.locked ? 'locked' : 'unlocked'),
   'edge.lock': (op) => (op.locked ? 'locked' : 'unlocked'),
-  'comment.add': () => 'commented',
-  'comment.resolve': (op) => resolveSummaryWord(op.resolved),
   tidy: () => 'tidied',
   'node.splice': null,
   'region.set': null,
@@ -321,17 +292,13 @@ const OP_SUMMARY_BUCKET = {
   [K in CanvasOp['op']]: ((op: Extract<CanvasOp, { op: K }>) => SummaryBucket) | null
 }
 
-/**
- * The order a summary reads in; each tally is reported under its own name.
- * The comment words are the thread plane's shared ones.
- */
+/** The order a summary reads in; each tally is reported under its own name. */
 const SUMMARY_ORDER: readonly SummaryBucket[] = [
   'added',
   'changed',
   'removed',
   'locked',
   'unlocked',
-  ...COMMENT_SUMMARY_WORDS,
 ]
 
 function summaryBucketOf(op: CanvasOp): SummaryBucket | undefined {
@@ -371,7 +338,7 @@ export function createCanvasEditTool(deps: ServerDeps) {
   return {
     name: 'wb_canvas_edit' as const,
     description:
-      'Apply a batch of edits to a spatial canvas in one transaction: add, patch, remove, lock and tidy nodes and edges, and add or resolve comments (the annotation layer; comments are closed, never removed). Either every op applies or none does, and a refusal names the op that failed. Node geometry is optional — a node with no x/y/width/height is placed for you and the chosen position is reported back. The result carries the resulting board, so there is no need to read it again. A batch of CONTENT changes is stored as a proposal for a person to adopt or dismiss rather than changing the document — that is the default, because nobody watches you type. Pass mode:"apply" to change the document directly, which is what to do when a person just asked you to draw. A batch carrying anything a proposal cannot represent — comments, locks, tidy, region.set — applies when no mode is given, since those are not content; an explicit mode:"propose" refuses such a batch. Pass proposalId to keep several calls in one proposal.',
+      'Apply a batch of edits to a spatial canvas in one transaction: add, patch, remove, lock and tidy nodes and edges. Comments are not ops here; open, reply to and resolve them with wb_thread_edit. Either every op applies or none does, and a refusal names the op that failed. Node geometry is optional — a node with no x/y/width/height is placed for you and the chosen position is reported back. The result carries the resulting board, so there is no need to read it again. A batch of CONTENT changes is stored as a proposal for a person to adopt or dismiss rather than changing the document — that is the default, because nobody watches you type. Pass mode:"apply" to change the document directly, which is what to do when a person just asked you to draw. A batch carrying anything a proposal cannot represent — locks, tidy, region.set — applies when no mode is given, since those are not content; an explicit mode:"propose" refuses such a batch. Pass proposalId to keep several calls in one proposal.',
     inputSchema: canvasEditInputSchema,
     outputSchema: canvasEditOutputSchema,
     execute(input: CanvasEditInput): Promise<CanvasEditOutput> {
@@ -393,16 +360,11 @@ function editedCanvas(canvas: SpatialCanvas, s: CanvasEditSession): SpatialCanva
     ...(canvas.facets !== undefined && { facets: canvas.facets }),
     ...(canvas.tags !== undefined && { tags: canvas.tags }),
     ...(s.lines.length > 0 && { lines: s.lines }),
-    ...(s.comments.length > 0 && { comments: s.comments }),
   }
 }
 
-const openComments = (comments: readonly CanvasComment[]): number =>
-  comments.filter((comment) => comment.resolved !== true).length
-
 /**
- * Refuses the op that takes the board past a per-canvas ceiling, or the
- * document past its open-thread ceiling, judged
+ * Refuses the op that takes the board past a per-canvas ceiling, judged
  * against the board as loaded: a canvas stored past one still takes a batch
  * that ends no larger than it began, so removing is how it shrinks.
  */
@@ -411,14 +373,7 @@ function refuseCanvasGrowth(
   s: CanvasEditSession,
   index: number,
   op: string,
-  openThreadsAtLoad: number,
 ): void {
-  // Every comment is a thread, but not every thread is a comment (a note-set
-  // or a document-level one is not), so the batch's comments move the
-  // document's open-thread count by what they themselves opened.
-  const opened = openComments(s.comments) - openComments(canvas.comments ?? [])
-  const threads = openThreadsRefusal(openThreadsAtLoad, openThreadsAtLoad + opened)
-  if (threads !== undefined) fail(index, op, threads)
   if (growsPast(CANVAS_MAX_NODES, canvas.nodes.length, s.nodes.length)) {
     fail(
       index,
@@ -439,32 +394,60 @@ function refuseCanvasGrowth(
 }
 
 async function editCanvas(deps: ServerDeps, input: CanvasEditInput): Promise<CanvasEditOutput> {
-  const facetRegistry = await resolveEditRegistry(deps, input)
+  const facetWriter = await resolveEditWriter(deps, input)
   const proposing = decideProposing(input)
   await assertDocumentInWorkspace(deps.documentIndex, input.workspaceId, input.documentId)
-  const { doc, canvas } = await loadDocument(deps, input.workspaceId, input.documentId)
-  claimSpatialDocument(doc, input.documentId)
+  return withDocument(deps, input.workspaceId, input.documentId, async (session) => {
+    const canvas = await canvasOf(session)
+    await claimSpatialDocument(session, input.documentId)
+    const s = await sessionFor(deps, session, input, canvas)
+    const after = resolveBatch(s, facetWriter, input, canvas)
+    if (proposing) return await commitAsProposal({ input, session, canvas, after, s })
+    return await commitBatch({ deps, input, session, canvas, after, s })
+  })
+}
+
+/**
+ * The working copy every op of the batch runs against. Nothing reaches the
+ * document until the last op has applied — that is what makes the batch
+ * all-or-nothing — including the lock ops, which would otherwise write
+ * through to the document's lock sets as they were applied.
+ */
+async function sessionFor(
+  deps: ServerDeps,
+  session: DocumentSession,
+  input: CanvasEditInput,
+  canvas: SpatialCanvas,
+): Promise<CanvasEditSession> {
   const measure = await resolveMeasurerFor(deps, input.ops)
+  // The core sizes what the measurer would and arranges a tidy, so it is asked
+  // for only when a batch needs one of them.
+  const core =
+    measure === undefined && !input.ops.some((op) => op.op === 'tidy')
+      ? undefined
+      : await deps.layoutCore()
+  const locks = { nodes: await nodeLocksOf(session), edges: await edgeLocksOf(session) }
+  return new CanvasEditSession(canvas, locks, measure, core)
+}
 
-  // Every op runs against this session; nothing reaches the doc until
-  // the last op has applied. That is what makes the batch all-or-nothing
-  // — including the lock ops, which would otherwise write through to the
-  // doc's sidecar map as they were applied.
-  const s = new CanvasEditSession(canvas, doc, measure)
-
+/** Runs every op on `s` and answers the canvas that results, or the op that refused. */
+function resolveBatch(
+  s: CanvasEditSession,
+  facetWriter: Awaited<ReturnType<typeof resolveEditWriter>>,
+  input: CanvasEditInput,
+  canvas: SpatialCanvas,
+): SpatialCanvas {
   // One handler per verb, keyed by the schema (canvas-edit-handlers.ts).
   // A verb added to the schema and not to the table does not compile, where
   // an inline switch would simply fall through and report a batch applied
   // having ignored the op.
-  const ctx: CanvasEditContext = { s, facetRegistry }
-  const openThreadsAtLoad = readAnnotations(doc).filter((thread) => thread.status === 'open').length
+  const ctx: CanvasEditContext = { s, facetWriter }
   input.ops.forEach((op, index) => {
     applyCanvasOp(ctx, op, index)
-    refuseCanvasGrowth(canvas, s, index, op.op, openThreadsAtLoad)
+    refuseCanvasGrowth(canvas, s, index, op.op)
   })
 
-  const candidate = editedCanvas(canvas, s)
-  const parsed = spatialCanvasSchema.safeParse(candidate)
+  const parsed = spatialCanvasSchema.safeParse(editedCanvas(canvas, s))
   if (!parsed.success) {
     throw new CanvasEditError(
       input.ops.length - 1,
@@ -472,23 +455,42 @@ async function editCanvas(deps: ServerDeps, input: CanvasEditInput): Promise<Can
       `the resulting canvas is not valid: ${describeIssues(parsed.error)}`,
     )
   }
+  return parsed.data
+}
 
-  if (proposing) {
-    return await commitAsProposal({ deps, input, doc, canvas, after: parsed.data, s })
-  }
-
-  // Locks are written only now, after every op has applied — see the
-  // working-copy comment above.
-  for (const node of parsed.data.nodes) setNodeLock(doc, node.id, s.nodeLocks.has(node.id))
-  for (const edge of parsed.data.edges) setEdgeLock(doc, edge.id, s.edgeLocks.has(edge.id))
-  await saveDocumentBodySnapshot(
-    deps,
-    input.workspaceId,
-    input.documentId,
-    doc,
-    canvas,
-    parsed.data,
-  )
+async function commitBatch({
+  deps,
+  input,
+  session,
+  canvas,
+  after,
+  s,
+}: {
+  deps: ServerDeps
+  input: CanvasEditInput
+  session: DocumentSession
+  canvas: SpatialCanvas
+  after: SpatialCanvas
+  s: CanvasEditSession
+}): Promise<CanvasEditOutput> {
+  // The diff against what was loaded, never a resync from `after` alone: the
+  // canvas read skips every stored record its schema refuses — typically one a
+  // newer client wrote — and a resync would delete each of them as an op that
+  // ships to every replica. Locks are written first, then the canvas.
+  //
+  // This is a read-modify-write with no optimistic-concurrency check: two
+  // concurrent patches against the same canvas race, and the later save wins
+  // outright. An accepted limitation, not an oversight.
+  //
+  // ponytail: last-write-wins on the whole canvas; a per-element compare-and-set
+  // if concurrent patching turns out to be a real pattern rather than a race
+  // two agents hit occasionally.
+  session.write([
+    ...after.nodes.map(({ id }) => lockWrite('setNodeLock', id, s.nodeLocks.has(id))),
+    ...after.edges.map(({ id }) => lockWrite('setEdgeLock', id, s.edgeLocks.has(id))),
+    { op: 'reconcileSpatialCanvas', args: { prev: canvas, next: after } },
+  ])
+  await session.save()
 
   const touched = sortedTouched(s)
 
@@ -499,6 +501,10 @@ async function editCanvas(deps: ServerDeps, input: CanvasEditInput): Promise<Can
     applied: input.ops.length,
     touched,
     geometry: [...s.geometry.values()].sort((a, b) => compareCodeUnit(a.id, b.id)),
-    snapshot: projectCanvasSnapshot(input.documentId, parsed.data, s.nodeLocks, s.edgeLocks),
+    snapshot: projectCanvasSnapshot(input.documentId, after, s.nodeLocks, s.edgeLocks),
   }
+}
+
+function lockWrite(op: 'setNodeLock' | 'setEdgeLock', id: string, locked: boolean): wire.Write {
+  return { op, args: { id, locked } }
 }

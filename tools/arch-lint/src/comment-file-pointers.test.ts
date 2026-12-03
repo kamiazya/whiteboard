@@ -124,8 +124,6 @@ const DELIBERATE: Record<string, string> = {
     'ADR-0029 retired the branch and the comment says the route no longer exists — debt paid by deletion, recorded',
   'tools/arch-lint/src/architecture-map.ts#routes/document/thumbnails.ts':
     'same sentence: the route went with the version row thumbnail',
-  'packages/mcp-server/src/server/store/db/migrations/0011-import-fs-blobs.ts#sweep-imported-fs-blobs.ts':
-    "a migration's own text is history and is never rewritten (.claude/rules/vocabulary.md); the sweeper existed when this was written (#858)",
 
   // Bare names in comments (the scan that reads a name without backticks).
   'apps/web/src/hooks/use-document-file-seams.ts#index.md':
@@ -148,8 +146,6 @@ const DELIBERATE: Record<string, string> = {
   // The `.claude/**/*.md` half. Every one of these is a sentence whose
   // SUBJECT is the file's absence — a rule explaining why a surface went.
   // Correcting the name would make each say the opposite of what it says.
-  '.claude/rules/package-canvas-render.md#scene-transform.ts':
-    "mcp-server's FORMER file, named to say where `layout/translate-scene.ts` came from",
   '.claude/rules/package-canvas-render.md#spatial-scene-appearance.ts':
     'one of the three per-surface resolvers the theme layer deleted; the sentence is the list of what it replaced',
   '.claude/rules/package-canvas-render.md#viewer-appearance.ts': 'same list, canvas-viewer half',
@@ -406,9 +402,10 @@ describe('a repo-rooted path in AGENTS.md, a contributor doc, a rule or a skill 
   it('resolves a crate path, and a planned crate by its declared directory alone', () => {
     expect(resolvesExactly('crates/core/det/src/lib.rs', tracked)).toBe(true)
     expect(resolvesExactly('crates/architecture-map.json', tracked)).toBe(true)
-    expect(resolvesExactly('crates/core/model', tracked)).toBe(true)
-    expect(resolvesExactly('crates/core/model/', tracked)).toBe(true)
-    expect(resolvesExactly('crates/core/model/src/lib.rs', tracked)).toBe(false)
+    expect(resolvesExactly('crates/adapters/http', tracked)).toBe(true)
+    expect(resolvesExactly('crates/adapters/http/', tracked)).toBe(true)
+    expect(resolvesExactly('crates/adapters/http/src/lib.rs', tracked)).toBe(false)
+    expect(resolvesExactly('crates/ops/ops/src/lib.rs', tracked)).toBe(true)
     expect(resolvesExactly('crates/core/no-such-crate', tracked)).toBe(false)
   })
 

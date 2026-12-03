@@ -4,8 +4,9 @@
  * Split out of scene-render.ts so the layout worker can import this without
  * the editor-side module graph hanging off scene-render.ts. This is NOT a
  * second scene builder: scene-render.ts calls straight through to here, so
- * there is still exactly one composition of `layoutSpatialCanvas` +
- * `sceneBounds` + `renderSceneToSvg`.
+ * there is still exactly one composition of the layout and its picture, both
+ * answered by the Rust core in one call (ADR-0054 A3): the core draws the
+ * scene it laid out, in the envelope this module names.
  *
  * It takes no `parseBody`: canvas-render DEFAULTS to codec's parser, and the
  * worker imports codec directly anyway, so the option would be one more copy
@@ -14,22 +15,19 @@
 
 import type {
   BoundingBox,
+  CoreSvgAsk,
   EdgeAnchorPair,
   KeyedSvgRender,
   MeasureText,
   ReferenceSeams,
-  ResolvedReference,
   Scene,
   SpatialContentCache,
   SpatialLayoutOptions,
-  SpatialRenderStyle,
   SpatialThemeMode,
-  SvgDocumentOptions,
 } from '@kamiazya/whiteboard-canvas-render'
 import {
-  layoutSpatialCanvasWithAnchors,
-  renderSceneToKeyedSvg,
-  renderSceneToSvg,
+  layoutSpatialCanvasKeyedPicture,
+  layoutSpatialCanvasPicture,
   sceneBounds,
   sceneDocumentBounds,
 } from '@kamiazya/whiteboard-canvas-render'
@@ -42,22 +40,13 @@ import type {
 } from '@kamiazya/whiteboard-model'
 import type { TagLibrary } from '@kamiazya/whiteboard-plugin-visual'
 import { createEditorAppearance } from './editor-appearance.js'
+import { requireLayoutCore } from './require-layout-core.js'
 
 export interface RenderCanvasCoreOptions {
   readonly measure: MeasureText
   readonly theme?: SpatialThemeMode
-  /**
-   * Which look to draw (ADR-0030 decision 6). This app's default is
-   * `'document'` — a person editing a board sees the theme it names, and
-   * every surface that pictures a document (row thumbnail, preview, export)
-   * pictures the same look — set HERE, in the one composition both threads
-   * share, so the worker and the main thread cannot default apart. `'clean'`
-   * is the session override; a theme id previews one without storing it.
-   */
-  readonly style?: SpatialRenderStyle
   /** The reference bundle, for what text-node bodies embed and link. */
   readonly references?: ReferenceSeams
-  readonly resolveReference?: (ref: string) => ResolvedReference | undefined
   readonly expandFileNode?: (node: SpatialNode) => boolean
   /**
    * canvas-render's text-node body memo (see SpatialContentCache's caller
@@ -99,10 +88,9 @@ export interface RenderCanvasCoreOptions {
   /** canvas-render's `commentLayer`; absent draws the annotation layer, as the editor needs. */
   readonly commentLayer?: boolean
   /**
-   * The document's conversations, for the passages inside text nodes
-   * (canvas-render's `threads`): a highlight behind the quoted words. Pins
-   * still come from the canvas's own projection, which is what the
-   * optimistic state holds.
+   * The document's conversations (canvas-render's `threads`): every pin and
+   * bubble, and a highlight behind the words a passage quotes. The canvas
+   * carries none of them — the layer is a plane beside it.
    */
   readonly threads?: readonly CommentThread[]
   /**
@@ -119,17 +107,21 @@ export interface RenderCanvasCoreOptions {
    */
   readonly onDegrade?: SpatialLayoutOptions['onDegrade']
   /**
-   * Typeset math blocks and diagram fences in every body the layout reaches
-   * (canvas-render's seams, threaded verbatim). Synchronous: a host answers
-   * from fragments it rendered ahead (`lib/fragment-requests.ts`). Absent,
-   * math keeps its source placeholder and a fence is a plain code block.
+   * Typeset math blocks and diagram fences in every body the layout reaches,
+   * from the fragments this realm has rendered (canvas-render's table, the
+   * same data the Rust core answers from). A source the table lacks keeps
+   * its fallback and is handed to `onFragmentsAsked`, once each per layout;
+   * a host renders it ahead (`lib/fragment-requests.ts`) and lays out again.
+   * Data rather than the `renderMath`/`renderDiagram` function seams, which
+   * the core's request gate skips. Both absent, math keeps its source and a
+   * fence is a plain code block.
    */
-  readonly renderMath?: SpatialLayoutOptions['renderMath']
-  readonly renderDiagram?: SpatialLayoutOptions['renderDiagram']
+  readonly fragments?: SpatialLayoutOptions['fragments']
+  readonly onFragmentsAsked?: SpatialLayoutOptions['onFragmentsAsked']
 }
 
-export interface RenderedCanvas {
-  readonly svg: string
+/** A laid-out canvas: its scene, the bounds it is drawn over, and its anchors. */
+interface LaidOutCanvas {
   readonly bounds: BoundingBox
   readonly scene: Scene
   /**
@@ -141,6 +133,20 @@ export interface RenderedCanvas {
   readonly anchors: ReadonlyMap<string, EdgeAnchorPair>
 }
 
+/** A laid-out canvas with its SVG, as a list row or a drag layer draws it. */
+export interface RenderedCanvas extends LaidOutCanvas {
+  readonly svg: string
+}
+
+/**
+ * A laid-out canvas with its keyed projection, as the editor surface patches
+ * it in (`keyed-svg-patcher.ts`): the same envelope as `RenderedCanvas.svg`,
+ * one group per key.
+ */
+export interface KeyedRenderedCanvas extends LaidOutCanvas {
+  readonly keyed: KeyedSvgRender
+}
+
 /**
  * What every layout this editor runs shares — the look, its resolver, and
  * where a theme's family counts as available — in ONE place, so the edge
@@ -150,27 +156,32 @@ export interface RenderedCanvas {
 export function editorLayoutBase(options: {
   readonly measure: MeasureText
   readonly theme?: SpatialThemeMode
-  readonly style?: SpatialRenderStyle
-}): Pick<SpatialLayoutOptions, 'measure' | 'appearance' | 'style' | 'fontAvailable'> {
+}): Pick<SpatialLayoutOptions, 'measure' | 'appearance' | 'style' | 'fontAvailable' | 'core'> {
   return {
     measure: options.measure,
     appearance: createEditorAppearance(options.theme ?? 'light'),
-    style: options.style ?? 'document',
+    // ADR-0030 decision 6: every surface of this app pictures the theme
+    // the document names — the editor, its drag layers, the thumbnail, the
+    // preview and the export alike — fixed HERE, in the one composition the
+    // worker and the main thread share, so the two cannot draw apart.
+    style: 'document',
     // A theme's family is declared only where this realm holds a loaded
     // face for it; otherwise layout measures and declares the bundled one,
     // the same answer the daemon's export gives.
     fontAvailable: hasLoadedFace,
+    // The Rust core this realm has loaded (ADR-0054), which the page and the
+    // worker await before their first layout: every layout here takes the
+    // same core, the worker's and the drag layers' alike, or the committed
+    // scene and the overlay floating over it would route apart.
+    core: requireLayoutCore(),
   }
 }
 
-export function renderCanvasToSvgWith(
-  canvas: SpatialCanvas,
-  options: RenderCanvasCoreOptions,
-): RenderedCanvas {
-  const { scene, anchors } = layoutSpatialCanvasWithAnchors(canvas, {
+/** `options` as the layout options every picture of the editor surface is laid out with. */
+function surfaceLayoutOptions(options: RenderCanvasCoreOptions): SpatialLayoutOptions {
+  return {
     ...editorLayoutBase(options),
     references: options.references,
-    resolveReference: options.resolveReference,
     expandFileNode: options.expandFileNode,
     contentCache: options.contentCache,
     suppressedBodyNodeIds: options.suppressedBodyNodeIds,
@@ -182,20 +193,42 @@ export function renderCanvasToSvgWith(
     proposals: options.proposals,
     onDegrade: options.onDegrade,
     tagLibrary: options.tagLibrary,
-    renderMath: options.renderMath,
-    renderDiagram: options.renderDiagram,
-  })
-  const bounds = sceneBounds(scene)
-  const svg = renderSceneToSvg(scene, documentEnvelope(bounds))
-  return { svg, bounds, scene, anchors }
+    fragments: options.fragments,
+    onFragmentsAsked: options.onFragmentsAsked,
+  }
 }
 
-/** The ONE producer of the editor surface's document-envelope options, so
- * the plain string and the keyed projection below can never disagree. */
-function documentEnvelope(bounds: BoundingBox): SvgDocumentOptions {
-  // No legend in the editor's own document: the keyed projection cannot
-  // carry one, and the editor draws it as an overlay (ADR-0040 decision 6).
-  return { width: bounds.w, height: bounds.h, viewBox: bounds, legend: 'omit' }
+/**
+ * The ONE envelope of the editor surface, so the plain picture and the keyed
+ * projection can never disagree: the scene's own bounds, at their own size.
+ * No legend: the keyed projection cannot carry one, and the editor draws it
+ * as an overlay (ADR-0040 decision 6).
+ */
+const SURFACE_ASK = { viewBox: { of: 'scene' }, legend: 'omit' } as const satisfies CoreSvgAsk
+
+export function renderCanvasToSvgWith(
+  canvas: SpatialCanvas,
+  options: RenderCanvasCoreOptions,
+): RenderedCanvas {
+  const { scene, anchors, svg } = layoutSpatialCanvasPicture(
+    canvas,
+    surfaceLayoutOptions(options),
+    SURFACE_ASK,
+  )
+  return { svg, bounds: sceneBounds(scene), scene, anchors }
+}
+
+/** `renderCanvasToSvgWith` answered as the keyed projection, in the same envelope. */
+export function renderCanvasKeyedWith(
+  canvas: SpatialCanvas,
+  options: RenderCanvasCoreOptions,
+): KeyedRenderedCanvas {
+  const { scene, anchors, keyed } = layoutSpatialCanvasKeyedPicture(
+    canvas,
+    surfaceLayoutOptions(options),
+    SURFACE_ASK,
+  )
+  return { keyed, bounds: sceneBounds(scene), scene, anchors }
 }
 
 /**
@@ -207,32 +240,21 @@ const EXPORT_MARGIN_PX = 16
 /**
  * The document a person SAVES: the same layout as the editor surface, drawn
  * as a whole document with its legend (ADR-0040 decision 6) in the band
- * `sceneDocumentBounds` reserves for it. The editor's own string above is
- * the keyed projection's bytes, which omit the legend because the editor
- * draws it as an overlay — so an export taken from that string would lose
- * what the screen shows.
+ * `sceneDocumentBounds` reserves for it — the editor surface's envelope omits
+ * the legend, because the editor draws it as an overlay, so an export taken
+ * from that picture would lose what the screen shows. `background` absent
+ * leaves the picture transparent.
  */
 export function renderCanvasForExportWith(
   canvas: SpatialCanvas,
   options: RenderCanvasCoreOptions,
   background?: string,
 ): { readonly svg: string; readonly bounds: BoundingBox } {
-  const { scene } = renderCanvasToSvgWith(canvas, options)
-  const bounds = sceneDocumentBounds(scene, EXPORT_MARGIN_PX)
-  return {
-    svg: renderSceneToSvg(scene, exportEnvelope(bounds, background)),
-    bounds,
-  }
-}
-
-/** The saved document's envelope; `background` absent leaves the picture transparent. */
-function exportEnvelope(bounds: BoundingBox, background?: string): SvgDocumentOptions {
-  return {
-    width: bounds.w,
-    height: bounds.h,
-    viewBox: bounds,
+  const { scene, svg } = layoutSpatialCanvasPicture(canvas, surfaceLayoutOptions(options), {
+    viewBox: { of: 'document', margin: EXPORT_MARGIN_PX },
     ...(background === undefined ? {} : { background }),
-  }
+  })
+  return { svg, bounds: sceneDocumentBounds(scene, EXPORT_MARGIN_PX) }
 }
 
 /**
@@ -253,16 +275,4 @@ export function keyedWithoutPrefix(keyed: KeyedSvgRender, keyPrefix: string): Ke
     groups,
     svg: `${keyed.rootOpen}${groups.map((group) => group.svg).join('')}</svg>`,
   }
-}
-
-/**
- * The keyed projection of an already-rendered canvas, derived on the main
- * thread from the scene the worker (or sync path) already delivered —
- * stringification is ~3ms at 40 nodes against a 66-125ms layout, so the
- * worker protocol stays untouched. Same envelope as `RenderedCanvas.svg`.
- */
-export function renderedCanvasKeyed(
-  rendered: Pick<RenderedCanvas, 'scene' | 'bounds'>,
-): KeyedSvgRender {
-  return renderSceneToKeyedSvg(rendered.scene, documentEnvelope(rendered.bounds))
 }

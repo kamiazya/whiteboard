@@ -1,17 +1,25 @@
 import {
-  assignEdgeAnchors,
   constantRatioMeasureText,
+  createRoutingBudget,
   createSpatialTheme,
   layoutSpatialCanvas,
-  routeEdge,
+  type MeasureText,
+  routeLayout,
 } from '@kamiazya/whiteboard-canvas-render'
-import { parseMarkdownBody } from '@kamiazya/whiteboard-codec'
+import { testLayoutCore } from '@kamiazya/whiteboard-canvas-render/test-utils/node-core'
 import type { SpatialCanvas } from '@kamiazya/whiteboard-model'
 import { fileNode, groupNode, linkNode, textNode } from '@kamiazya/whiteboard-model/test-utils'
 import { resolveCanvasEdgeStyle } from '@kamiazya/whiteboard-plugin-visual'
 import { afterEach, describe, expect, test } from 'vitest'
 import { setLogSink } from '../log.js'
-import { composeCanvasScene } from './compose-canvas-scene.js'
+import { type ComposeCanvasSceneOptions, composeCanvasPicture } from './compose-canvas-scene.js'
+
+/** The scene `composeCanvasPicture` lays out, without the SVG drawn beside it. */
+const composeCanvasScene = (
+  canvas: SpatialCanvas,
+  measure: MeasureText,
+  options: ComposeCanvasSceneOptions,
+) => composeCanvasPicture(canvas, measure, options, {}).scene
 
 afterEach(() => {
   // `sink` is module-level state in log.ts, shared across every test file
@@ -42,7 +50,7 @@ describe('composeCanvasScene', () => {
       ],
     }
 
-    const scene = composeCanvasScene(canvas, constantRatioMeasureText)
+    const scene = composeCanvasScene(canvas, constantRatioMeasureText, { core: testLayoutCore() })
 
     // (a) the file node emits a `kind: 'shape'` scene node at its own bbox.
     const fileChrome = scene.nodes.find(
@@ -55,18 +63,25 @@ describe('composeCanvasScene', () => {
     )
     expect(fileChrome).toBeDefined()
 
-    // (b) each routed edge matches routeEdge + assignEdgeAnchors run together
-    // over the whole edge set — the anchor fan-out/side-optimization pass
-    // that a per-edge `routeEdge` call (with no anchors) never runs. The
-    // theme's edge appearance is merged on top, matching what
-    // layoutSpatialCanvas's own composeEdge does.
-    const style = resolveCanvasEdgeStyle(canvas).style
-    const anchors = assignEdgeAnchors(canvas.nodes, canvas.edges, style)
+    // (b) each routed edge matches the core's routing of the whole edge set
+    // in one call — the anchor fan-out/side-optimization pass and every route
+    // between the anchors it settles. The theme's edge appearance is merged
+    // on top, matching what the layout's own edge composition does.
+    const style = resolveCanvasEdgeStyle(canvas).style ?? 'straight'
+    const { routes } = routeLayout(
+      testLayoutCore(),
+      canvas.nodes,
+      canvas.edges,
+      () => style,
+      undefined,
+      createRoutingBudget(),
+      [],
+    )
     const theme = createSpatialTheme({ mode: 'light' })
     const edgeNodes = scene.nodes.filter((n) => n.kind === 'edge')
     expect(edgeNodes).toHaveLength(2)
-    for (const edge of canvas.edges) {
-      const routed = routeEdge(canvas.nodes, edge, style, anchors.get(edge.id))
+    for (const [i, edge] of canvas.edges.entries()) {
+      const routed = routes[i] as (typeof routes)[number]
       const appearance = theme.resolveEdge(edge)
       const expected = appearance === undefined ? routed : { ...routed, appearance }
       const actual = edgeNodes.find((n) => n.kind === 'edge' && n.id === edge.id)
@@ -104,10 +119,10 @@ describe('composeCanvasScene', () => {
       ],
     }
 
-    const actual = composeCanvasScene(canvas, constantRatioMeasureText)
+    const actual = composeCanvasScene(canvas, constantRatioMeasureText, { core: testLayoutCore() })
     const expected = layoutSpatialCanvas(canvas, {
+      core: testLayoutCore(),
       measure: constantRatioMeasureText,
-      parseBody: parseMarkdownBody,
       appearance: createSpatialTheme({ mode: 'light' }),
     })
 
@@ -127,7 +142,7 @@ describe('composeCanvasScene', () => {
       edges: [],
     }
 
-    const scene = composeCanvasScene(canvas, constantRatioMeasureText)
+    const scene = composeCanvasScene(canvas, constantRatioMeasureText, { core: testLayoutCore() })
 
     const literalRun = scene.nodes.find(
       (n) => n.kind === 'rawHtml' && n.value === '<div><span></div>',
@@ -155,11 +170,15 @@ describe('composeCanvasScene', () => {
       edges: [],
     }
 
-    const sceneWithoutSink = composeCanvasScene(canvas, constantRatioMeasureText)
+    const sceneWithoutSink = composeCanvasScene(canvas, constantRatioMeasureText, {
+      core: testLayoutCore(),
+    })
 
     const records: unknown[] = []
     setLogSink((record) => records.push(record))
-    const sceneWithSink = composeCanvasScene(canvas, constantRatioMeasureText)
+    const sceneWithSink = composeCanvasScene(canvas, constantRatioMeasureText, {
+      core: testLayoutCore(),
+    })
 
     expect(records).toEqual([
       {
@@ -182,8 +201,8 @@ describe('composeCanvasScene', () => {
       edges: [],
     }
 
-    expect(composeCanvasScene(canvas, constantRatioMeasureText)).toEqual(
-      composeCanvasScene(canvas, constantRatioMeasureText),
-    )
+    expect(
+      composeCanvasScene(canvas, constantRatioMeasureText, { core: testLayoutCore() }),
+    ).toEqual(composeCanvasScene(canvas, constantRatioMeasureText, { core: testLayoutCore() }))
   })
 })

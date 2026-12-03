@@ -111,7 +111,7 @@ IndexedDB. The class comment names this directly: "over any `DocumentStore`
 
 The edit path therefore has a participant that is offline by design and can
 never reach a quorum. A browser keeper storing a workspace with no network is
-a product promise (`docs/how-to/connect-to-local-daemon.md`), not an edge
+a product promise (`docs/how-to-guides/connect-to-local-daemon.md`), not an edge
 case. Any coordination step placed in the edit path makes that mode
 unimplementable.
 

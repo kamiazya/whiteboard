@@ -56,7 +56,7 @@ interface State {
 type Body = Record<string, string | boolean | undefined>
 type Handler = (state: State, match: RegExpMatchArray, body: Body) => Response
 
-const notFound = () => jsonResponse({ title: 'Not found' }, 404)
+const notFound = () => jsonResponse({ error: 'not_found', message: 'Not found' }, 404)
 
 // The contracts require canonical ULIDs.
 function nextId(state: State): string {
@@ -164,6 +164,11 @@ function setFolderName(state: State, path: string, name: string | undefined): Re
   return jsonResponse({ ok: true })
 }
 
+/** The path of the row carrying `documentId`; an id no row carries is a 404 on the daemon. */
+function pathOfId(state: State, documentId: string): string | undefined {
+  return state.rows.find((row) => row.id === documentId)?.path
+}
+
 function setPinned(state: State, path: string, pinned: boolean): Response {
   const row = state.rows.find((candidate) => candidate.path === path)
   if (row === undefined) return notFound()
@@ -242,30 +247,40 @@ const ROUTES: readonly { method: string; pattern: RegExp; handle: Handler }[] = 
         ...state.rows,
         typeof body.name === 'string' ? { ...row, name: body.name } : row,
       ]
-      return jsonResponse({ workspaceId: 'ws', documentId: id, path: body.path }, 201)
+      return jsonResponse(
+        { workspaceId: '01J9ZC8XK4PQRS7TVWXY0ABCDF', documentId: id, path: body.path },
+        201,
+      )
     },
   },
   {
     method: 'PUT',
-    pattern: /\/documents\/(.+)\/path$/,
+    pattern: /\/documents\/([^/]+)\/path$/,
     handle: (state, match, body) => {
-      renameSubtree(state, match[1] ?? '', String(body.path))
-      moveFolderNames(state, match[1] ?? '', String(body.path))
+      const from = pathOfId(state, match[1] ?? '')
+      if (from === undefined) return notFound()
+      renameSubtree(state, from, String(body.path))
+      moveFolderNames(state, from, String(body.path))
       return jsonResponse({ path: body.path })
     },
   },
   {
     method: 'PUT',
-    pattern: /\/documents\/(.+)\/name$/,
+    pattern: /\/documents\/([^/]+)\/name$/,
     handle: (state, match, body) => {
-      setName(state, match[1] ?? '', typeof body.name === 'string' ? body.name : undefined)
+      const path = pathOfId(state, match[1] ?? '')
+      if (path === undefined) return notFound()
+      setName(state, path, typeof body.name === 'string' ? body.name : undefined)
       return jsonResponse(namesAnswer(state))
     },
   },
   {
     method: 'PUT',
-    pattern: /\/documents\/(.+)\/pin$/,
-    handle: (state, match, body) => setPinned(state, match[1] ?? '', body.pinned === true),
+    pattern: /\/documents\/([^/]+)\/pin$/,
+    handle: (state, match, body) => {
+      const path = pathOfId(state, match[1] ?? '')
+      return path === undefined ? notFound() : setPinned(state, path, body.pinned === true)
+    },
   },
   {
     method: 'GET',

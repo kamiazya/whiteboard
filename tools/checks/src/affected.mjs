@@ -30,6 +30,7 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
+import { RUST_SCOPE } from './rust-scope.mjs'
 import { PROJECTS_RUN_ELSEWHERE, readVitestProjects } from './vitest-projects.mjs'
 
 // ── What selects everything ────────────────────────────────────────────────
@@ -126,6 +127,11 @@ export const CROSS_PACKAGE_READS = [
     target: '@kamiazya/whiteboard-arch-lint',
     why: "mcp-server's release-policy tests import arch-lint's job-section helper",
   },
+  {
+    reader: '@kamiazya/whiteboard-core-wasm',
+    target: '@kamiazya/whiteboard-search',
+    why: "core-wasm's search differential replays the recording search's own test re-records",
+  },
 ]
 
 /**
@@ -174,31 +180,28 @@ export const PACKAGE_JOBS = {
 }
 
 /**
- * The Cargo workspace's files at the root and the trees under it. A change
- * here builds and tests no pnpm package, so it is attributed to the Rust jobs
- * instead of selecting everything. The Rust CI scripts
- * (tools/checks/src/rust-*.mjs) are not listed: tools/checks selects
- * everything, the Rust jobs with it.
- */
-const RUST_SCOPE = {
-  files: ['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'rustfmt.toml', 'deny.toml'],
-  trees: ['.cargo', 'crates'],
-}
-
-/**
  * ci.yml jobs scoped by PATH rather than by the workspace graph: each runs
  * when a changed path is one of its scope's root files or lies under one of
  * its trees. The Cargo workspace is not a pnpm node, and modelling its crates
- * as graph nodes would buy nothing yet — both jobs build the whole workspace.
+ * as graph nodes would buy nothing yet — every one of these jobs builds the
+ * whole workspace.
  * A TS package whose source names one of these paths still runs, through
  * scanTreeReaders, as for any READ_TREES entry.
  * @type {Record<string, { scope: { files: string[], trees: string[] }, why: string }>}
  */
 export const PATH_JOBS = {
   rust: { scope: RUST_SCOPE, why: 'pnpm rust:check, the wasm build and the release gates' },
+  'rust-cross-target': {
+    scope: RUST_SCOPE,
+    why: "cargo xtask cross-target: the core crates' tests on wasm32 beside native",
+  },
   'rust-fuzz-pr': {
     scope: RUST_SCOPE,
     why: 'the fuzz targets whose crates changed, for tens of seconds each',
+  },
+  'rust-mutants': {
+    scope: RUST_SCOPE,
+    why: 'cargo-mutants over the Rust lines the change touches (QR-17)',
   },
 }
 
@@ -238,6 +241,11 @@ export const UNSCOPED_JOBS = {
     'a release gate the release-gate matrix pins as unconditional pull-request coverage (gate-isomorphism.test.ts), and off the wall-clock path',
   'packaged-smoke':
     'a release gate the release-gate matrix pins as unconditional pull-request coverage (gate-isomorphism.test.ts), and off the wall-clock path',
+  zizmor: 'audits the workflow files, which are CI itself',
+  'dependency-review':
+    'reads the dependency-graph diff GitHub computes between base and head, not a workspace path',
+  'rust-mutants-plan':
+    'sizes rust-mutants from the diff itself (rust-mutants.mjs plan), and runs the scope step to do it',
   'ci-gate': 'the aggregate check',
 }
 

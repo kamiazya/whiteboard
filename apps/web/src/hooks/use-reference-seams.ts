@@ -14,14 +14,18 @@
 import {
   imageTargets,
   type LoadedReference,
+  type ReferenceExtra,
   type ReferenceSeams,
-  referenceSeams,
+  referenceSeamsFromWire,
   referenceTargets,
+  referenceWire,
 } from '@kamiazya/whiteboard-canvas-render'
 import type { AliasResolver } from '@kamiazya/whiteboard-codec'
 import { documentIdSchema } from '@kamiazya/whiteboard-model'
 import { useCallback, useMemo } from 'react'
 import { getAppLogger } from '../lib/app-logger.js'
+import { RETIRED_PICTURE, RETIRED_PICTURE_LABEL } from '../lib/document-file-contract.js'
+import type { ImageSize } from '../lib/image-natural-size.js'
 import { useImageSizes } from './use-image-sizes.js'
 import { type LoadImageUrl, useImageUrls } from './use-image-urls.js'
 import {
@@ -93,6 +97,41 @@ function pendingTargets(
   return new Set(referenceTargets({ bodies: [body], loaded }).filter((t) => !cache.has(t)))
 }
 
+/** The hrefs a decode can size: a retired picture has none. */
+function drawableHrefs(imageUrls: ReadonlyMap<string, string>): string[] {
+  return [...imageUrls.values()].filter((href) => href !== RETIRED_PICTURE)
+}
+
+/** What a picture's slot draws: the image at its decoded size, or the label for a retired one. */
+function pictureExtra(href: string, sizes: ReadonlyMap<string, ImageSize>): ReferenceExtra {
+  if (href === RETIRED_PICTURE) return { label: RETIRED_PICTURE_LABEL }
+  return { image: { href, ...sizes.get(href) } }
+}
+
+/**
+ * The bundle over what loaded, rebuilt from its wire so the Rust core can be
+ * handed it. The page's tables are evaluated over every target the body and
+ * what loaded write — past the loading budget too, which bounds loads and
+ * not links — so they answer whatever the layout can ask; while a load is in
+ * flight, the targets still loading cross marked `pending`, and the core
+ * draws the placeholder that says so.
+ */
+function bundleOver(
+  body: string,
+  cache: ReadonlyMap<string, LoadedReference | null>,
+  pending: ReadonlySet<string>,
+  extras: ReadonlyMap<string, ReferenceExtra>,
+  page: Pick<UseReferenceSeamsOptions, 'resolveAlias' | 'resolveTitle'>,
+): ReferenceSeams {
+  const tables = {
+    ...(page.resolveAlias !== undefined ? { resolveAlias: page.resolveAlias } : {}),
+    ...(page.resolveTitle !== undefined ? { resolveTitle: page.resolveTitle } : {}),
+  }
+  return referenceSeamsFromWire(
+    referenceWire(cache, { ...tables, extras, pending, seeds: { bodies: [body] } }),
+  )
+}
+
 export function useReferenceSeams({
   body,
   resolveAlias,
@@ -145,19 +184,14 @@ export function useReferenceSeams({
 
   // A picture alone in its paragraph draws at its natural size, which only a
   // decode can tell; until it answers the picture keeps a line-sized box.
-  const imageSizes = useImageSizes(useMemo(() => [...imageUrls.values()], [imageUrls]))
+  const imageSizes = useImageSizes(useMemo(() => drawableHrefs(imageUrls), [imageUrls]))
 
-  return useMemo(
-    () =>
-      referenceSeams(cache, {
-        pending: pendingTargets(body, cache),
-        ...(resolveAlias !== undefined ? { resolveAlias } : {}),
-        ...(resolveTitle !== undefined ? { resolveTitle } : {}),
-        extra: (ref) => {
-          const href = imageUrls.get(ref)
-          return href === undefined ? undefined : { image: { href, ...imageSizes.get(href) } }
-        },
-      }),
-    [body, cache, imageUrls, imageSizes, resolveAlias, resolveTitle],
-  )
+  return useMemo(() => {
+    const extras = new Map<string, ReferenceExtra>()
+    for (const [ref, href] of imageUrls) extras.set(ref, pictureExtra(href, imageSizes))
+    return bundleOver(body, cache, pendingTargets(body, cache), extras, {
+      resolveAlias,
+      resolveTitle,
+    })
+  }, [body, cache, imageUrls, imageSizes, resolveAlias, resolveTitle])
 }

@@ -29,7 +29,7 @@ import type {
   MarkdownRenderResponse,
 } from './layout-worker-protocol.js'
 import { renderMarkdownPreview } from './render-preview.js'
-import { renderCanvasToSvg } from './spatial/scene-render.js'
+import { renderCanvasKeyed, renderCanvasToSvg } from './spatial/scene-render.js'
 
 // Text that wraps, punctuation that kerns, and a mix of scripts: measurement
 // differences show up in wrapped-line counts, not in a single short word.
@@ -71,7 +71,10 @@ const canvas: SpatialCanvas = {
 const layoutInWorker = (request: LayoutRequest) =>
   new Promise<LayoutResponse>((resolve, reject) => {
     const worker = new Worker(new URL('./layout-worker.ts', import.meta.url), { type: 'module' })
-    const timer = setTimeout(() => reject(new Error('layout worker timed out')), 30_000)
+    const timer = setTimeout(() => {
+      worker.terminate()
+      reject(new Error('layout worker timed out'))
+    }, 30_000)
     worker.onmessage = (e: MessageEvent<LayoutResponse>) => {
       clearTimeout(timer)
       worker.terminate()
@@ -111,26 +114,52 @@ it('the worker scene is deeply equal to the main-thread scene', async () => {
   expect([...fromWorker.anchors.entries()]).toEqual([...onMain.anchors.entries()])
 }, 60_000)
 
-it('carries the file-label seam across the wire', async () => {
+it('answers the editor its keyed projection, the one the main thread would draw', async () => {
+  expect(await ensureViewerFontLoaded()).toBe('loaded')
+
+  const onMain = renderCanvasKeyed(canvas, { measure: createBrowserMeasureText(), theme: 'light' })
+  const fromWorker = await layoutInWorker({
+    type: 'layout',
+    id: 1,
+    canvas,
+    theme: 'light',
+    form: 'keyed',
+  })
+
+  expect(fromWorker.type).toBe('laid-out-keyed')
+  if (fromWorker.type !== 'laid-out-keyed') return
+  expect(fromWorker.keyed.svg).toBe(onMain.keyed.svg)
+  expect(fromWorker.keyed).toEqual(onMain.keyed)
+  expect(fromWorker.bounds).toEqual(onMain.bounds)
+  expect(fromWorker.scene).toEqual(onMain.scene)
+  // The keyed projection is the plain picture's groups wrapped by key: the
+  // same layout, so the same groups of marks in the same order.
+  expect(onMain.keyed.groups.length).toBeGreaterThan(canvas.nodes.length)
+}, 60_000)
+
+it('carries file labels and dangling marks across the wire as extras', async () => {
   const withFile: SpatialCanvas = {
-    nodes: [fileNode({ id: 'f', x: 0, y: 0, width: 200, height: 100, file: 'doc-1' })],
+    nodes: [
+      fileNode({ id: 'f', x: 0, y: 0, width: 200, height: 100, file: 'doc-1' }),
+      fileNode({ id: 'g', x: 0, y: 150, width: 200, height: 100, file: 'doc-gone' }),
+    ],
     edges: [],
   } as SpatialCanvas
-  const labels = [{ file: 'doc-1', label: 'Readable name' }]
+  const wire = overlayReferences(referenceWire(new Map([['doc-gone', null]])), {
+    labels: new Map([['doc-1', 'Readable name']]),
+    missing: new Set(['doc-gone']),
+  })
   const onMain = renderCanvasToSvg(withFile, {
     measure: createBrowserMeasureText(),
     theme: 'light',
-    resolveReference: (ref) => {
-      const label = labels.find((l) => l.file === ref)?.label
-      return label === undefined ? undefined : { label }
-    },
+    references: referenceSeamsFromWire(wire),
   })
   const fromWorker = await layoutInWorker({
     type: 'layout',
     id: 2,
     canvas: withFile,
     theme: 'light',
-    fileRefLabels: labels,
+    references: wire,
   })
   expect(fromWorker.type).toBe('laid-out')
   if (fromWorker.type !== 'laid-out') return
@@ -160,7 +189,6 @@ it('draws what a text node embeds and what a file node shows from one wire on bo
     measure: createBrowserMeasureText(),
     theme: 'light',
     references: seams,
-    resolveReference: overlayReferences({ content: seams.resolveReference }),
     expandFileNode: () => true,
   })
   const fromWorker = await layoutInWorker({
@@ -181,11 +209,8 @@ it('draws what a text node embeds and what a file node shows from one wire on bo
 }, 60_000)
 
 it('parses markdown itself — no pre-parsed bodies cross the wire', async () => {
-  // The named character reference is the load-bearing detail: decoding it
-  // walks decode-named-character-reference, whose `browser` entry touches
-  // `document` at module top level and killed any worker importing remark
-  // until the vite alias pinned the worker-safe entry. A worker that cannot
-  // parse — or cannot even evaluate its chunk — fails this case loudly.
+  // A worker that cannot parse — or cannot even evaluate its chunk — fails
+  // this case loudly.
   expect(await ensureViewerFontLoaded()).toBe('loaded')
   const withMarkdown: SpatialCanvas = {
     nodes: [

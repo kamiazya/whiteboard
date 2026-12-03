@@ -50,6 +50,8 @@ const scopeModule = (await import(
  * edge fails, so the list cannot go on excusing an import that was fixed.
  */
 const ESCAPES: Readonly<Record<string, string>> = {
+  'packages/model/src/contract-external.test.ts -> contracts/model/spatial.schema.json':
+    'holds the hand-written half of each x-wb-external definition to the shape the contract gives its generated Rust type, so it has to read the contract as data',
   'packages/mcp-server/src/server/release/publish-dry-run-policy.test.ts -> tools/arch-lint/src/job-section.js':
     'a release-policy test that reads one workflow job through the arch-lint helper; the daemon-side twin of a guard that could not move (tool-arch-lint.md, "Repo-policy guards live here")',
   'packages/mcp-server/src/server/release/publish-production-policy.test.ts -> tools/arch-lint/src/job-section.js':
@@ -60,6 +62,10 @@ const ESCAPES: Readonly<Record<string, string>> = {
     'a contract test that reads the daemon-client contracts directory as source, because the enums it checks producers against are declared there',
   'packages/mcp-server/src/server/contract-enum-producers.test.ts -> packages/server-core/src':
     'a contract test that reads the server-core source tree, which holds the producers of the enums it checks against the contracts',
+  'packages/core-wasm/src/search.rust.test.ts -> packages/search/src/oracle/search.jsonl':
+    "replays the TypeScript's recorded answers through the shim: the recording is the oracle and is read as data, a file the search package's own test re-records",
+  'packages/core-wasm/src/search.rust.test.ts -> crates/core/search/tests/unicode_table_diff.json':
+    "the Unicode-table difference ledger the native replay holds from both sides, read here so the shim's replay allows exactly the differences it names",
   'apps/web/src/vitest-project-name.test.ts -> package.json':
     'asserts the root manifest and the web vitest project agree on a project name, so it has to read the root `package.json`',
   'apps/web/src/test-utils/coverage-ledger.ts -> {apps,packages,tools}/**/*.test.{ts,tsx}':
@@ -94,6 +100,16 @@ const UNRESOLVED_IN_SHIPPED_SOURCE: Readonly<Record<string, string>> = {
     'an SVGR `?react` import: the component is generated from the .svg beside it',
   'apps/extension/src/manifest.ts -> ../package.json':
     'the extension package version, imported as data so the manifest stamps the one declared version',
+  'packages/plugin-visual/src/data.ts -> ./visual.manifest.json':
+    'the bundled plugin manifest, imported as data with a JSON import attribute and named by the plugin definition',
+  'packages/plugin-visual/src/data.ts -> ./assets/icons-glyphs.json':
+    'a bundled asset table, imported as data with a JSON import attribute and read through asset-table.ts',
+  'packages/plugin-visual/src/icons/icons.ts -> ../assets/icons-lucide.json':
+    'a bundled asset table, imported as data with a JSON import attribute and read through asset-table.ts',
+  'packages/plugin-visual/src/stencils.ts -> ./assets/stencils.json':
+    'a bundled asset table, imported as data with a JSON import attribute and read through asset-table.ts',
+  'packages/plugin-visual/src/themes.ts -> ./assets/themes.json':
+    'a bundled asset table, imported as data with a JSON import attribute and read through asset-table.ts',
   'apps/web/src/main.tsx -> ./index.css': 'the global stylesheet, a side-effect import',
 }
 

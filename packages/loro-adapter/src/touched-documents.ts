@@ -4,6 +4,7 @@
 // stamping when it was edited, checkpointing it — needs to know.
 import type { ContainerID, LoroDoc, LoroTreeNode, TreeID, VersionVector } from 'loro-crdt'
 import { isNodeMetaContainer } from './node-meta-containers.js'
+import { opsSince } from './ops-since.js'
 import { WORKSPACE_TREE_KEY, workspaceNodeMetaSchema } from './workspace-tree.js'
 import { descendsFromWorkspaceTree } from './workspace-tree-descent.js'
 
@@ -23,14 +24,32 @@ export interface TouchedDocument {
   readonly contentWritten: boolean
 }
 
-function pathOf(node: LoroTreeNode): string | null {
-  const segments: string[] = []
-  for (let at: LoroTreeNode | undefined = node; at !== undefined; at = at.parent()) {
-    const segment = at.data.get('segment')
-    if (typeof segment !== 'string') return null
-    segments.unshift(segment)
+/**
+ * A node's path, remembering every ancestor's on the way: a touched node's
+ * ancestors are usually touched too (a folder chain is created whole), and
+ * walking each one to the root again is quadratic in the depth. Each walk also
+ * mints a wrapper per ancestor that only a finalizer frees, so a deep chain
+ * left the heap to the collector — measured on a 512-deep chain, applying the
+ * same update four times took 2.4, 18, 26 and 38 s, three quarters of it GC.
+ */
+function pathsOf() {
+  const known = new Map<TreeID, string | null>()
+  const pathOf = (node: LoroTreeNode): string | null => {
+    const cached = known.get(node.id)
+    if (cached !== undefined) return cached
+    const segment = node.data.get('segment')
+    const parent = node.parent()
+    const above = parent === undefined ? undefined : pathOf(parent)
+    const path =
+      typeof segment !== 'string' || above === null
+        ? null
+        : above === undefined
+          ? segment
+          : `${above}/${segment}`
+    known.set(node.id, path)
+    return path
   }
-  return segments.join('/')
+  return pathOf
 }
 
 /**
@@ -62,8 +81,7 @@ function placesOf(workspace: LoroDoc) {
 function nodesWritten(workspace: LoroDoc, since: VersionVector): Map<TreeID, boolean> {
   const content = new Map<TreeID, boolean>()
   const placeOf = placesOf(workspace)
-  const { changes } = workspace.exportJsonUpdates(since, workspace.oplogVersion(), false)
-  for (const op of changes.flatMap((change) => change.ops)) {
+  for (const op of opsSince(workspace, since)) {
     const path = placeOf(op.container)
     if (path === 'outside' || path === undefined || path.length < 2) continue
     // Below the real tree, the second segment is always a node's id.
@@ -89,13 +107,16 @@ function nodesWritten(workspace: LoroDoc, since: VersionVector): Map<TreeID, boo
  */
 export function documentsTouchedSince(workspace: LoroDoc, since: VersionVector): TouchedDocument[] {
   const tree = workspace.getTree(WORKSPACE_TREE_KEY)
+  const pathOf = pathsOf()
   const touched: TouchedDocument[] = []
   for (const [id, contentWritten] of nodesWritten(workspace, since)) {
     const node = tree.getNodeByID(id)
     if (node === undefined || node.isDeleted()) continue
+    // A folder holds no document: it needs no path.
     const documentId = node.data.get('documentId')
+    if (typeof documentId !== 'string') continue
     const path = pathOf(node)
-    if (typeof documentId !== 'string' || path === null) continue
+    if (path === null) continue
     touched.push({ documentId, node: id, path, contentWritten })
   }
   return touched
@@ -124,24 +145,21 @@ const PLACEMENT_KEYS: ReadonlySet<string> = new Set(['documentId', 'segment', 'k
 export function organisationChangedSince(workspace: LoroDoc, since: VersionVector): boolean {
   const tree = workspace.getTree(WORKSPACE_TREE_KEY).id
   const placeOf = placesOf(workspace)
-  const { changes } = workspace.exportJsonUpdates(since, workspace.oplogVersion(), false)
-  return changes
-    .flatMap((change) => change.ops)
-    .some((op) => {
-      if (op.container === tree) return true
-      const path = placeOf(op.container)
-      if (path === 'outside') return true
-      // No path at all is a container under a node a delete took: judged as
-      // the tree's, by the placement keys below, as it always was.
-      // Inside a container held at a meta key: a reader refuses the node, and
-      // an edit there could rename or re-place it from below the node's map.
-      if (path !== undefined && path.length > 2 && isNodeMetaContainer(path, op.container)) {
-        return true
-      }
-      const content = op.content as { readonly key?: unknown }
-      if (typeof content.key !== 'string' || !PLACEMENT_KEYS.has(content.key)) return false
-      return path?.length === 2
-    })
+  return opsSince(workspace, since).some((op) => {
+    if (op.container === tree) return true
+    const path = placeOf(op.container)
+    if (path === 'outside') return true
+    // No path at all is a container under a node a delete took: judged as
+    // the tree's, by the placement keys below, as it always was.
+    // Inside a container held at a meta key: a reader refuses the node, and
+    // an edit there could rename or re-place it from below the node's map.
+    if (path !== undefined && path.length > 2 && isNodeMetaContainer(path, op.container)) {
+      return true
+    }
+    const content = op.content as { readonly key?: unknown }
+    if (typeof content.key !== 'string' || !PLACEMENT_KEYS.has(content.key)) return false
+    return path?.length === 2
+  })
 }
 
 /**

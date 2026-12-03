@@ -26,9 +26,7 @@ vi.mock('../config.js', () => ({
   REPO_ROOT: '/tmp',
 }))
 
-const { clearDocCacheForTests } = await import('../store/doc-cache.js')
-
-const { getDoc, saveDocument } = await import('../store/document-store.js')
+const { saveDocument } = await import('../store/document-store.js')
 const { createDebugRouter } = await import('./debug.js')
 
 function makeDocWithNodes(count: number): LoroDoc {
@@ -81,7 +79,6 @@ describe('GET /api/debug', () => {
 
   beforeEach(async () => {
     tempDir = await mkdtemp(join(tmpdir(), 'whiteboard-debug-test-'))
-    clearDocCacheForTests()
     process.env.WHITEBOARD_DEBUG = '1'
   })
 
@@ -92,19 +89,21 @@ describe('GET /api/debug', () => {
       process.env.WHITEBOARD_DEBUG = originalDebugEnv
     }
     await rm(tempDir, { recursive: true, force: true })
-    clearDocCacheForTests()
   })
 
   it("reports each document's node count", async () => {
-    await mkdir(join(tempDir, 'sess-a'), { recursive: true })
-    await saveDocument('sess-a', 'canvas-1', makeDocWithNodes(3))
-    await saveDocument('sess-a', 'canvas-2', makeDocWithNodes(1))
+    await mkdir(join(tempDir, '01VPGSS6HHZJABFCD9YVAY27E6'), { recursive: true })
+    await saveDocument('01VPGSS6HHZJABFCD9YVAY27E6', 'canvas-1', makeDocWithNodes(3))
+    await saveDocument('01VPGSS6HHZJABFCD9YVAY27E6', 'canvas-2', makeDocWithNodes(1))
 
-    expect(await nodeCountsAt('sess-a')).toEqual({ 'canvas-1': 3, 'canvas-2': 1 })
+    expect(await nodeCountsAt('01VPGSS6HHZJABFCD9YVAY27E6')).toEqual({
+      'canvas-1': 3,
+      'canvas-2': 1,
+    })
   })
 
   it('counts nodes only, not the edges between them', async () => {
-    await mkdir(join(tempDir, 'sess-nodes'), { recursive: true })
+    await mkdir(join(tempDir, '01Y6HC4DNGKCTQSSQRN6CNKF33'), { recursive: true })
     const doc = makeSpatialDoc({
       nodes: [
         textNode({ id: 'n1', text: 'a', x: 0, y: 0, width: 10, height: 10 }),
@@ -118,42 +117,18 @@ describe('GET /api/debug', () => {
         },
       ],
     })
-    await saveDocument('sess-nodes', 'canvas-1', doc)
+    await saveDocument('01Y6HC4DNGKCTQSSQRN6CNKF33', 'canvas-1', doc)
 
-    expect(await nodeCountsAt('sess-nodes')).toEqual({ 'canvas-1': 2 })
+    expect(await nodeCountsAt('01Y6HC4DNGKCTQSSQRN6CNKF33')).toEqual({ 'canvas-1': 2 })
   })
 
-  it('counts no nodes for a document holding only the retired elements list', async () => {
-    await mkdir(join(tempDir, 'sess-retired'), { recursive: true })
-    await saveDocument('sess-retired', 'canvas-1', makeDocWithRetiredElements(2))
+  // The count is advisory and soft-fails: readSpatialCanvas refuses the
+  // document, which this reports as 0 rather than as an empty canvas.
+  it('counts 0 for a document holding the retired elements list, whose read is refused', async () => {
+    await mkdir(join(tempDir, '01CQ0HQWW8AY123AC8V2WTRS85'), { recursive: true })
+    await saveDocument('01CQ0HQWW8AY123AC8V2WTRS85', 'canvas-1', makeDocWithRetiredElements(2))
 
-    expect(await nodeCountsAt('sess-retired')).toEqual({ 'canvas-1': 0 })
-  })
-
-  it('marks only documents touched through getDoc as cached in the cache section', async () => {
-    await mkdir(join(tempDir, 'sess-cache'), { recursive: true })
-    await saveDocument('sess-cache', 'touched', makeDocWithNodes(1))
-    await saveDocument('sess-cache', 'untouched', makeDocWithNodes(1))
-
-    // Only touched documents should appear in cache.
-    await getDoc('sess-cache', 'touched')
-
-    const app = createDebugRouter({ scope: testStoreScope() })
-    const res = await app.request('/api/debug')
-    const json = (await res.json()) as {
-      workspaces: Array<{
-        workspaceId: string
-        documents: Array<{ path: string; cached: boolean }>
-      }>
-      cache: { size: number; keys: string[] }
-    }
-
-    expect(json.cache.keys).toContain('sess-cache/touched')
-    expect(json.cache.keys).not.toContain('sess-cache/untouched')
-
-    const session = json.workspaces.find((s) => s.workspaceId === 'sess-cache')!
-    expect(session.documents.find((c) => c.path === 'touched')?.cached).toBe(true)
-    expect(session.documents.find((c) => c.path === 'untouched')?.cached).toBe(false)
+    expect(await nodeCountsAt('01CQ0HQWW8AY123AC8V2WTRS85')).toEqual({ 'canvas-1': 0 })
   })
 
   it('returns workspaces: [] when no sessions exist', async () => {

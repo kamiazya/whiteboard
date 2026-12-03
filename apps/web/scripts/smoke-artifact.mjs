@@ -76,6 +76,16 @@ export function findFilesContainingBytes(dir, needle) {
   return offenders
 }
 
+// The Rust core's wasm is not loro-crdt's: the page reads and writes OKF
+// through it, so a build without it fails at the first import or download.
+function assertCoreWasmShipped(assetsDir) {
+  assert(
+    existsSync(assetsDir) &&
+      readdirSync(assetsDir).some((f) => /^whiteboard_wasm_bg.*\.wasm$/.test(f)),
+    'dist/assets/ contains the Rust core wasm (whiteboard_wasm_bg-*.wasm)',
+  )
+}
+
 // Guarded behind the import.meta.url check at the bottom so importing
 // listAllRegularFiles/findFilesContainingBytes for a unit test does not run
 // the whole dist/ smoke (and does not process.exit the test process).
@@ -93,6 +103,8 @@ function main() {
   const hasRobotoAsset =
     existsSync(fontsAssetsDir) && readdirSync(fontsAssetsDir).some((f) => /Roboto.*\.ttf$/.test(f))
   assert(hasRobotoAsset, 'dist/assets/ contains the vendored Roboto .ttf face')
+
+  assertCoreWasmShipped(fontsAssetsDir)
 
   // ── _headers copied ───────────────────────────────────────────────────────────
   console.log('\n[smoke-artifact] _headers')

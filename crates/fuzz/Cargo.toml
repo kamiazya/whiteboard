@@ -25,11 +25,136 @@ libfuzzer = ["dep:libfuzzer-sys"]
 
 [dependencies]
 libfuzzer-sys = { version = "0.4.10", optional = true }
+whiteboard-canvas-render = { path = "../core/canvas-render" }
+whiteboard-codec = { path = "../core/codec" }
 whiteboard-det = { path = "../core/det" }
+whiteboard-markdown = { path = "../core/markdown" }
+whiteboard-model = { path = "../core/model" }
+whiteboard-wasm = { path = "../bindings/wasm" }
 
 [[bin]]
 name = "det_utf16_len"
 path = "fuzz_targets/det_utf16_len.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]
+
+[[bin]]
+name = "edge_route_layout"
+path = "fuzz_targets/edge_route_layout.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]
+
+[[bin]]
+name = "facet_wasm_bucket_check"
+path = "fuzz_targets/facet_wasm_bucket_check.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]
+
+[[bin]]
+name = "frontmatter_parse"
+path = "fuzz_targets/frontmatter_parse.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]
+
+[[bin]]
+name = "json_canvas_parse"
+path = "fuzz_targets/json_canvas_parse.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]
+
+[[bin]]
+name = "json_canvas_wasm_parse"
+path = "fuzz_targets/json_canvas_wasm_parse.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]
+
+[[bin]]
+name = "json_canvas_wasm_serialize"
+path = "fuzz_targets/json_canvas_wasm_serialize.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]
+
+[[bin]]
+name = "layout_query_wasm"
+path = "fuzz_targets/layout_query_wasm.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]
+
+[[bin]]
+name = "layout_spatial_canvas_wasm"
+path = "fuzz_targets/layout_spatial_canvas_wasm.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]
+
+[[bin]]
+name = "markdown_parse"
+path = "fuzz_targets/markdown_parse.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]
+
+[[bin]]
+name = "okf_parse"
+path = "fuzz_targets/okf_parse.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]
+
+[[bin]]
+name = "okf_wasm_parse"
+path = "fuzz_targets/okf_wasm_parse.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]
+
+[[bin]]
+name = "okf_wasm_serialize"
+path = "fuzz_targets/okf_wasm_serialize.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]
+
+[[bin]]
+name = "register_layout_fonts_wasm"
+path = "fuzz_targets/register_layout_fonts_wasm.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]
+
+[[bin]]
+name = "search_wasm"
+path = "fuzz_targets/search_wasm.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]
+
+[[bin]]
+name = "sfnt_parse"
+path = "fuzz_targets/sfnt_parse.rs"
 test = false
 doc = false
 bench = false

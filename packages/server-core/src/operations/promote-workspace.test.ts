@@ -26,23 +26,23 @@ import {
   TAG_MAX_CHARS,
   TEXT_ANCHOR_QUOTE_MAX_CHARS,
   THREAD_MAX_MESSAGES,
+  WORKSPACE_MAX_DOCUMENTS,
 } from '@kamiazya/whiteboard-model'
 import { fileNode, textNode } from '@kamiazya/whiteboard-model/test-utils'
 import { LoroDoc, LoroMap, LoroText, type LoroTreeNode } from 'loro-crdt'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DocumentEngineTrapError } from '../document-io.js'
-import type { LiveDocuments, WorkspaceDocuments } from '../server-deps.js'
+import type { LiveDocuments } from '../server-deps.js'
 import { FakeBlobStore } from '../test-utils/fake-blob-store.js'
 import { FakeLiveDocuments } from '../test-utils/fake-live-documents.js'
 import { FakeVersionHistory } from '../test-utils/fake-version-history.js'
-import { unusedWorkspaceDocuments } from '../test-utils/unused-workspace-documents.js'
+import {
+  unusedWorkspaceDocuments,
+  type WorkspaceDocumentsOverDoc,
+} from '../test-utils/unused-workspace-documents.js'
 import { TooManyVersionsError } from '../versions/version-refusal.js'
 import { promoteWorkspace } from './promote-workspace.js'
-import {
-  OffGrammarPathError,
-  syncWriteAnswer,
-  WORKSPACE_MAX_DOCUMENTS,
-} from './sync-write-refusals.js'
+import { OffGrammarPathError, syncWriteAnswer } from './sync-write-refusals.js'
 
 const WS = 'ws-1'
 const ROADMAP_ID = '01BRWAAAAAAAAAAAAAAAAAAAA0'
@@ -127,7 +127,7 @@ function fakes(peer = 1n) {
   const blobs = new FakeBlobStore()
   let saves = 0
   let evictions = 0
-  const workspaceDocuments: WorkspaceDocuments = {
+  const workspaceDocuments: WorkspaceDocumentsOverDoc = {
     ...unusedWorkspaceDocuments(),
     async exists() {
       return true
@@ -141,7 +141,6 @@ function fakes(peer = 1n) {
     evict() {
       evictions += 1
     },
-    evictProjections() {},
   }
   return {
     live: live as LiveDocuments,
@@ -266,7 +265,6 @@ describe('promoteWorkspace', () => {
         workspaceDocuments: {
           ...fake.workspaceDocuments,
           evict: () => dropped.push('record'),
-          evictProjections: () => dropped.push('projections'),
         },
         versions: fake.versions,
         blobStore: fake.blobs,
@@ -274,7 +272,7 @@ describe('promoteWorkspace', () => {
       { workspaceId: WS, snapshot: browserRecord(), operator },
     ).catch((err: unknown) => err)
     expect(failure).toBeInstanceOf(DocumentEngineTrapError)
-    expect(dropped).toEqual(['record', 'projections'])
+    expect(dropped).toEqual(['record'])
     expect(fake.saves()).toBe(0)
     expect(fake.versions.saves).toEqual([])
   })
@@ -325,11 +323,10 @@ describe('promoteWorkspace', () => {
   })
 
   /**
-   * The merge sees only a container and a key; the promoted record is what
-   * can say which document holds it, and a person fixing the record needs
-   * the document, not a key they never see. One case per breach shape, keyed
-   * by the table every keeper answers them from, so a shape added there
-   * without a case here fails to compile.
+   * The merge sees only a container and a key; the promoted record is what can say
+   * which document holds it, and a person fixing the record needs the document, not
+   * a key they never see. One case per breach shape, keyed by the table every keeper
+   * answers them from, so a shape added there without a case here fails to compile.
    */
   type Board = ReturnType<typeof documentContainers>
   const nodeDataOf = (record: LoroDoc, documentId: string): LoroTreeNode['data'] => {
@@ -340,6 +337,7 @@ describe('promoteWorkspace', () => {
     if (node === undefined) throw new Error(`no node holds ${documentId}`)
     return node.data
   }
+  const writeRetired = (map: string) => (b: Board) => b.getMap(map).set('r', { 'x-whiteboard': 1 })
   const breachCases = {
     run: {
       at: 'notes/roadmap',
@@ -526,6 +524,8 @@ describe('promoteWorkspace', () => {
       status: 400,
       write: (board: Board) => board.getMap('nodes').set('__proto__', { id: 'n2' }),
     },
+    'retired-shape': { at: 'sketch', status: 400, write: writeRetired('nodes') },
+    'retired-comment-plane': { at: 'sketch', status: 400, write: writeRetired('comments') },
     'unattached-container': {
       at: 'sketch',
       status: 409,

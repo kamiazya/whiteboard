@@ -41,7 +41,7 @@ waits in **Trash (_n_)** just above the list, which names it, the folder it was
 in and when it went, with **Restore** beside each one. Use the
 toolbar to search everything or move a document to a new path; to put a
 document in a folder, use **Move to folder…** in its menu or drag it onto the
-folder ([organize into folders](../how-to/organize-into-folders.md)). **Back to
+folder ([organize into folders](../how-to-guides/organize-into-folders.md)). **Back to
 documents** returns you to the folder the document was in.
 
 **New** in that toolbar opens the same two choices — **Canvas** or **Markdown
@@ -118,6 +118,15 @@ when the connection returns. On a phone it shrinks to an icon; hover or long-pre
 for the words. A problem is shown, and a screen reader told, only once it has
 lasted a moment — one that clears by itself is never announced — and never on an
 ordinary save.
+
+If you used an early build of the browser app, its saved data may be in a format
+this version no longer reads. Nothing is migrated, and nothing is shown as empty
+or deleted: the page says why the data cannot be opened. A workspace written as
+per-document records is refused on its own (other workspaces in this browser keep
+working; start a new one); a whole browser database from an older version cannot
+be opened at all, so clear this site's data in your browser settings to start
+over. A single document saved in a retired form is named as such and is not
+offered for deletion. Workspaces kept by the daemon are not affected.
 
 **Where to go next:** want your AI agent (Claude Code, Codex, Gemini) to draw with
 you, or durable canvases as files on disk? That's the **Local daemon** — see

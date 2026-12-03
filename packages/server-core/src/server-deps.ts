@@ -1,9 +1,9 @@
-import type { MeasureText } from '@kamiazya/whiteboard-canvas-render'
+import type { LayoutCore, MeasureText } from '@kamiazya/whiteboard-canvas-render'
 import type { FacetRegistry } from '@kamiazya/whiteboard-facet-engine'
+import type { RecordSession, RecordView } from '@kamiazya/whiteboard-loro-adapter'
 import type { DocumentId, DocumentKind } from '@kamiazya/whiteboard-model'
 import type { BlobStore, DocumentIndex, DocumentStore } from '@kamiazya/whiteboard-ports'
 import type { HonoRequest } from 'hono'
-import type { Frontiers, LoroDoc } from 'loro-crdt'
 import type { AgentActivityTouched } from './agent-activity-touched.js'
 import type { Embedder } from './search/embedder.js'
 import type { ThemeFontSource } from './theme-font.js'
@@ -106,6 +106,19 @@ export interface ServerDeps {
    * promise and startup pays nothing for a server that never renders.
    */
   textMeasurer?: () => Promise<SceneTextMeasurer>
+  /**
+   * The Rust core every layout, note and query is answered by (ADR-0054). A
+   * factory, memoized by the root, so a server that never renders never loads
+   * it; a load that fails rejects, since nothing answers in its place.
+   */
+  layoutCore: () => Promise<LayoutCore>
+  /**
+   * Names an abort of the Rust core as a `DocumentEngineTrapError` (typed `Error`, since document-io imports this module's types). Optional
+   * because the core's error classes live in a package this shared layer does
+   * not import; the composition root that loads the core supplies it, and
+   * absent means such a throw answers as any unhandled one.
+   */
+  asEngineTrap?: (err: unknown) => Error | undefined
   /**
    * Turns document search from lexical-only into lexical fused with
    * semantic. Optional for the same reason `measure` is: server-core is a
@@ -242,14 +255,14 @@ export interface ServerDeps {
    */
   versions: VersionHistory
   /**
-   * The workspace's LIVE documents — the cached, mutable doc instances every
-   * connected client shares — as an operation needs to touch them.
+   * The workspace's LIVE documents — what the daemon holds at a path — as an
+   * operation needs to touch them.
    *
    * Narrow-seam rules as `versions`: these are the calls the restore
    * operation makes, not the daemon store's whole surface, and structural
    * typing lets the implementation be larger without a wrapper. Not a
-   * `packages/ports` port for the same reason `versions` is not — the
-   * methods answer with a `LoroDoc`.
+   * `packages/ports` port because it answers for the daemon's own record,
+   * which a port does not name.
    *
    * REQUIRED, like `documentTeardown`: a composition root that forgets it
    * should be a compile error, not a server whose restore route throws at
@@ -276,24 +289,17 @@ export interface WorkspaceDocuments {
   /** Whether the workspace is registered at all — a refusal, not a mint. */
   exists(workspaceId: string): Promise<boolean>
   /**
-   * The live workspace doc. Inside a registered workspace a missing record
-   * is minted empty: the workspace is real, it just has no tree-plane
-   * documents yet.
+   * The live workspace record, bound to the operations that read and write it
+   * and to its save, for the length of `fn`: the session is released when `fn`
+   * returns or throws, and answers nothing afterwards. Inside a registered
+   * workspace a missing record is minted empty: the workspace is real, it just
+   * has no tree-plane documents yet. An operation holds the record this way so
+   * a holder that counts its users (a cache holding engine leases) knows when
+   * the last one is done; it never releases the session itself.
    */
-  get(workspaceId: string): Promise<LoroDoc>
+  withRecord<T>(workspaceId: string, fn: (record: RecordSession) => Promise<T>): Promise<T>
   /**
-   * Persists the workspace doc. Fan-out to update subscribers happens
-   * INSIDE the implementation, so a caller never broadcasts separately.
-   */
-  save(workspaceId: string, doc: LoroDoc): Promise<void>
-  /**
-   * Drops every cached per-document projection of this workspace. After a
-   * workspace-granularity import each projection is stale, and a stale one
-   * would diff old content back over the import on its next save.
-   */
-  evictProjections(workspaceId: string): void
-  /**
-   * Drops the cached workspace doc itself, so the next `get` reloads
+   * Drops the cached workspace doc itself, so the next access reloads
    * durable bytes — the recovery move when a failure may have left the
    * in-memory doc ahead of what persisted.
    */
@@ -312,24 +318,24 @@ export interface WorkspaceDocuments {
 /**
  * `withWriteLock` is ON the seam, not around it, because the operation is
  * what must hold it: every read and write of a restore runs inside one hold
- * (an unlocked get->save window lets a concurrent delete/rename insert a
+ * (an unlocked read-then-write window lets a concurrent delete/rename insert a
  * phantom canvas), and a lock the adapter takes is a lock a second surface
- * forgets. The bracket must be re-entrant — `save`/`rename`/`delete`
+ * forgets. The bracket must be re-entrant — `create`/`rename`/`delete`
  * implementations may take the same lock again.
  */
 export interface LiveDocuments {
-  /** The live (cached) doc at `path`; an unknown path answers an empty doc. */
-  get(workspaceId: string, path: string): Promise<LoroDoc>
   /**
-   * Persists `doc` at `path`. Without `overwrite`, a path already held —
-   * checked again inside the store, not only by the caller's `exists` —
-   * rejects with ports' `DocumentPathTakenError`, which is the one failure
-   * an operation turns into a result rather than propagating.
+   * Stores a document given as the snapshot bytes of one as the content at
+   * `path`. Without `overwrite`, a path already held — checked again inside the
+   * store, not only by the caller's `exists` — rejects with ports'
+   * `DocumentPathTakenError`, which is the one failure an operation turns into
+   * a result rather than propagating. What an operation uses for a document it
+   * holds only as bytes, so it never opens one.
    */
-  save(
+  create(
     workspaceId: string,
     path: string,
-    doc: LoroDoc,
+    snapshot: Uint8Array,
     options?: { overwrite?: boolean; kind?: DocumentKind },
   ): Promise<void>
   exists(workspaceId: string, path: string): Promise<boolean>
@@ -339,11 +345,6 @@ export interface LiveDocuments {
   list(workspaceId: string): Promise<readonly { documentId?: string; path: string }[]>
   rename(workspaceId: string, oldPath: string, newPath: string): Promise<void>
   delete(workspaceId: string, path: string): Promise<void>
-  /**
-   * Drops the cached doc instance so the next read reloads durable state —
-   * the recovery move after a failed write left the cache ahead of disk.
-   */
-  evict(workspaceId: string, path: string): void
   withWriteLock<T>(workspaceId: string, fn: () => Promise<T>): Promise<T>
 }
 
@@ -371,7 +372,6 @@ export interface VersionHistory {
   save(
     workspaceId: string,
     path: string,
-    doc: LoroDoc,
     options: {
       auto: boolean
       label?: string
@@ -381,18 +381,33 @@ export interface VersionHistory {
     },
   ): Promise<VersionEntry>
   /**
-   * The past state of ONE document, as an independent doc — the stored
-   * record checked out at this version's frontiers. Null only when the
-   * version does not exist.
+   * `save` for many documents of one workspace at once, each at the state the
+   * record stands at when the call opens it: one hold of the workspace's write
+   * lock and one open of the record for the whole batch, where a `save` per
+   * document walks the record's tree again for each. Each document is named by
+   * the id and the path it holds it at, and one the record does not show there
+   * as the owner of that path is a `DocumentNotFoundError`. A document whose
+   * history is full (`TooManyVersionsError` from a `save` of it) is left out of
+   * the answer without failing the rest. Answers the ids that got a version.
    */
-  load(workspaceId: string, id: string): Promise<LoroDoc | null>
+  saveAll(
+    workspaceId: string,
+    documents: readonly { documentId: string; path: string }[],
+    options: { auto: boolean; operator?: OperatorInfo },
+  ): Promise<readonly string[]>
+  /**
+   * The past state of ONE document, as the bytes of a document of its own —
+   * the stored record at this version's frontiers, projected. Null only when
+   * the version does not exist, or the document is not in the record at it.
+   */
+  load(workspaceId: string, id: string): Promise<Uint8Array | null>
   /**
    * The whole WORKSPACE at this version, which is what a subtree rollback
-   * walks. Null when the version exists but is not workspace-scoped, which
-   * is a real answer and not an error: a per-document version cannot say
-   * where its siblings were.
+   * walks: a view the caller releases. Null when the version exists but is not
+   * workspace-scoped, which is a real answer and not an error: a per-document
+   * version cannot say where its siblings were.
    */
-  loadWorkspaceAt(workspaceId: string, id: string): Promise<LoroDoc | null>
+  loadWorkspaceAt(workspaceId: string, id: string): Promise<RecordView | null>
   /** Saved versions of the document at `path`, newest first. */
   list(workspaceId: string, path: string): Promise<readonly VersionEntry[]>
   /**
@@ -415,7 +430,7 @@ export interface VersionHistory {
  */
 export type AdoptedVersion = Readonly<
   Omit<PromotedVersion, 'frontiers'> & {
-    readonly frontiers: Frontiers
+    readonly frontiers: Uint8Array
     readonly elementCount: number
     readonly contentDigest: string
   }
@@ -425,16 +440,16 @@ export type AdoptedVersion = Readonly<
 // bare documentId back to its workspace would mean scanning every workspace
 // record, while every tool write already knows which workspace it wrote.
 //
-// `doc` and `path` are what a history checkpoint is taken from — the version
-// store addresses a document by path and reads the state off the doc — and
-// the writer already holds both, where an observer would have to reopen the
-// workspace record to find them. `path` is absent when the index does not
-// place the document, which an observer that needs one treats as nothing to
-// checkpoint.
+// `path` is what a history checkpoint is addressed by — the version store
+// addresses a document by path and reads its state from the stored record —
+// and the writer already holds it, where an observer would have to ask the
+// index. It is absent when the index does not place the document, which an
+// observer that needs one treats as nothing to checkpoint. No open document
+// is handed over: the bytes are already stored, and an observer that wants
+// state reads it from the keeper.
 export type DocumentWritten = (input: {
   workspaceId: string
   documentId: DocumentId
-  doc: LoroDoc
   path?: string
 }) => Promise<void>
 

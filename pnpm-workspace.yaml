@@ -39,35 +39,27 @@ catalog:
   # reached it. That pin is gone — mcp-server builds with tsdown, whose dts
   # plugin has a `tsgo` generator that reads TypeScript 7 directly.
   typescript: "^7.0.2"
-  vite: "^8.2.2"
-  vitest: "^5.0.0"
-  "@vitest/browser-playwright": "^5.0.0"
+  vite: "^8.2.4"
+  vitest: "^5.1.1"
+  "@vitest/browser-playwright": "^5.1.1"
   # Exact pin, shared by four workspaces: the browser binary a Playwright
   # release drives is tied to its version, so two versions would run the
   # browser projects against different Chromium builds.
   playwright: "1.63.0"
-  # codec: OKF-Markdown remark/unified pipeline + YAML frontmatter
-  unified: "^11.0.5"
-  remark-parse: "^11.0.0"
-  remark-stringify: "^11.0.0"
-  remark-gfm: "^4.0.1"
-  remark-math: "^6.0.0"
-  # Types only: the micromark extension codec registers on that pipeline.
-  micromark-util-types: "^2.0.2"
-  yaml: "^2.8.4"
-  # canvas-render: UAX #14 line breaking + CSS `line-break` (Japanese kinsoku).
-  # One version everywhere, because a break-opportunity difference between the
-  # browser and Node would desync the byte-identical-SVG guarantee.
-  css-line-break: "^2.1.0"
+  # Exact: the OKF frontmatter reader and writer are this version's behaviour,
+  # quirks included, and the Rust port is held to it by a differential
+  # (ADR-0054's frontmatter spike). A range would let an install resolve a
+  # different oracle from the one the differential measured.
+  yaml: "2.9.0"
   # Node's type declarations. An optional peer of vitest and vite, so two
   # versions in the lockfile split each of them into two store entries, and a
   # run from inside a package then loads a different vitest than the one
   # `@fast-check/vitest` bound to. One range here keeps it one entry.
   "@types/node": "^24"
-  "@vitest/coverage-v8": "^5.0.0"
+  "@vitest/coverage-v8": "^5.1.1"
   # the html reporter and `vitest --ui`; the only surfaces that persist a
   # browser traceView replay (measured: the flag alone writes nothing).
-  "@vitest/ui": "^5.0.0"
+  "@vitest/ui": "^5.1.1"
   # mcp-server's first InversifyJS composition root (DI wiring only, no
   # decorators/reflect-metadata) — pinned old enough to clear minimumReleaseAge.
   inversify: "^8.2.3"
@@ -86,7 +78,12 @@ minimumReleaseAge: 10080
 # `minimum-release-age-exclude.test.ts` fails once that day arrives, because a
 # hole nobody closes is a hole in the supply-chain hardening above. Empty is
 # the healthy state: every locked version has aged past the window.
-minimumReleaseAgeExclude: []
+minimumReleaseAgeExclude:
+  # GHSA-ghv9-86vm-4v8m (critical) is cleared only by cross-spawn releases
+  # published 2026-11-28/29; 7.1.2 is the newest 7.x (7.1.1/7.1.2 harden the
+  # same batch-file escaping 7.1.0 fixed). Exact version, so no other release
+  # skips the window. prune on or after 2026-12-07
+  - cross-spawn@7.1.2
 minimumReleaseAgeIgnoreMissingTime: false
 minimumReleaseAgeStrict: true
 
@@ -124,7 +121,7 @@ overrides:
   # certificate as authorized, cleared at 1.14.5. Reached only through the
   # OTLP gRPC exporters under @opentelemetry/sdk-node.
   "@grpc/grpc-js@<1.14.5": ^1.14.5
-  shell-quote@<1.9.0: ^1.9.0
+  shell-quote@<1.11.0: ^1.11.0
   # Not a CVE bump like the rest — a DEDUPE. @libsql/kysely-libsql@0.4.1 is the
   # latest and still asks for @libsql/client@^0.8.0, which drags libsql@0.3.19
   # and its native bindings alongside the 0.17.3 the manifest declares. The
@@ -147,6 +144,11 @@ overrides:
   # reaches us only as @modelcontextprotocol/ext-apps' peer (^1.29.0, which
   # 1.31 satisfies) — the widget's App bridge, which uses no OAuth client.
   "@modelcontextprotocol/sdk@>=1.12.0 <1.31.0": ^1.31.0
+  # GHSA-ghv9-86vm-4v8m (critical): command injection on Windows when
+  # spawning batch files, cleared at 7.1.0; 7.1.1/7.1.2 harden the same
+  # escaping. Reaches the published runtime via @modelcontextprotocol/client
+  # and @modelcontextprotocol/sdk, both ^7.0.5, which admits the fix.
+  "cross-spawn@>=7.0.0 <7.1.2": ^7.1.2
   # GHSA-c83g-rgw3-j3cx + GHSA-73wf-gq98-2v4g (high): cleared at 4.28.7
   # (dev path via babel <- stryker; the alert pair still shows in the tab).
   browserslist@<4.28.7: ^4.28.7
@@ -208,12 +210,43 @@ overrides:
   # @hono/node-server share. Both manifests ask for ^4.13.7 themselves, so
   # nothing is pinned off the range the app is built against.
   hono@<4.13.7: ^4.13.7
+  # Type declarations only. wrangler reaches the Cloudflare API SDK, whose
+  # manifest asks for @types/node ^18, and a second @types/node splits vitest
+  # into two store entries (see the catalog entry above). The SDK's own types
+  # compile against the 24 declarations the workspace already uses.
+  "@types/node@<24": ^24
+  # Dev-only advisories with a fix inside the parents' own ranges that the
+  # lockfile had not taken: undici 8 under jsdom (GHSA ranges < 8.12.2) and
+  # terser under vite and @rollup/plugin-terser (< 5.51.3).
+  undici@>=8.0.0 <8.12.2: ^8.12.2
+  terser@<5.51.3: ^5.51.3
+  # Same, with the fix inside each package's own major version (shell-quote,
+  # critical below 1.11.0 under concurrently, is the older entry above, raised
+  # from 1.9.0): source-map-js under @tailwindcss/node (< 1.2.2), smol-toml
+  # under knip (<= 1.8.0), serialize-javascript under @rollup/plugin-terser
+  # (< 7.1.3), and ws (< 8.23.0) on two paths. The dev-only one is miniflare,
+  # which pins 8.21.0. The other is @kamiazya/whiteboard-mcp's runtime through
+  # @libsql/isomorphic-ws (^8.13.0): a workspace override is not published, so
+  # it does not reach a user's install there; that range already admits 8.23.0.
+  source-map-js@<1.2.2: ^1.2.2
+  ws@>=8.0.0 <8.23.0: ^8.23.0
+  smol-toml@<1.9.0: ^1.9.0
+  serialize-javascript@<7.1.3: ^7.1.3
+  # happy-dom is an optional peer of vitest that no project's environment
+  # uses (jsdom and the browser projects are the DOMs here). pnpm installed it
+  # anyway, and with it its open advisories, so it is removed outright.
+  happy-dom: "-"
+  # libxmljs2 is an optional peer of the CycloneDX library, used only to
+  # validate XML output; generate-npm-sbom.mjs writes JSON. It is a native
+  # module, so installing it pulled node-gyp and, under it, cacache, tar 7,
+  # glob 10 and minimatch 9 with their open advisories.
+  libxmljs2: "-"
 
 # Advisories acknowledged as not applicable to this codebase. Each entry needs a
 # reason and should be re-checked when the affected dependency is next touched.
 # The same list is published as VEX (.github/security/whiteboard.openvex.json)
-# and allowed in dependency-review.yml; vex-audit-ignores.test.ts holds all
-# three equal.
+# and allowed in ci.yml's dependency-review job; vex-audit-ignores.test.ts
+# holds all three equal.
 auditConfig:
   ignoreGhsas:
     # react-router RSC-mode CSRF (patched only in >=8.3.0). apps/web is a Vite
@@ -289,7 +322,6 @@ allowBuilds:
   workerd: false
 
 patchedDependencies:
-  mdast-util-gfm-task-list-item@2.0.0: patches/mdast-util-gfm-task-list-item@2.0.0.patch
   # The runner builds each mutant's test filter from ids that join suite and
   # test names with a space; vitest 5 matches that regex against names joined
   # with ' > ', so a test inside a `describe` never matched and a mutant
@@ -298,31 +330,3 @@ patchedDependencies:
   # 10.0.0 still joins with a space. Measured 2026-09-16; see
   # package-canvas-render.md's mutation section.
   '@stryker-mutator/vitest-runner@9.6.1': patches/@stryker-mutator__vitest-runner@9.6.1.patch
-  # The markdown parser's quadratic paths, each measured by
-  # packages/codec/src/markdown/parse-cost.test.ts and none fixed upstream as
-  # of micromark 4.0.3. Every patched package with a dev/ build is patched in
-  # lib/ and dev/ alike: vitest loads dev/, a production bundle lib/.
-  # micromark: no container nests past 32 levels (each level opened on one
-  # line rescanned the rest of it: `- ` x4,000 took 8s); a lazy continuation
-  # line remembers the open token that made the previous one lazy instead of
-  # rescanning the flow (`> a\nb\n` repeated, 3s at 32 KB); and adjacent text
-  # merges in one pass rather than a splice per group (`a&b` between code
-  # spans, quadratic).
-  micromark@4.0.2: patches/micromark@4.0.2.patch
-  # Literal autolinks retried one position later after a refusal, rescanning
-  # the rest of a long word each time (`www._` x6,400: 36s). The tokenizer's
-  # domain, path and trailing-punctuation reads are bounded (256 / 2,048 /
-  # 256 characters), and the tree transform's two regexes refuse up front
-  # what its callbacks would refuse after matching, with the same bounds.
-  # Its tokenizer also walks back, at every word that may start an email
-  # link, for a label start still open, and remembered only a walk that found
-  # none: one unclosed `[` before 64 KB of words took 18.7 s. A walk that
-  # finds one now marks where it ended too (codec's inline-run-steps.test.ts).
-  micromark-extension-gfm-autolink-literal@2.1.0: patches/micromark-extension-gfm-autolink-literal@2.1.0.patch
-  mdast-util-gfm-autolink-literal@2.0.1: patches/mdast-util-gfm-autolink-literal@2.0.1.patch
-  # The same pass then looked every text node and its ancestors up among
-  # their siblings from the start of the list, n²/2 reads over a paragraph of
-  # n text nodes or a body of n paragraphs (`a`c`` to 256 KB: 4s); each lookup
-  # now resumes where the last one in that list ended. codec's
-  # autolink-sibling-reads.test.ts counts the reads.
-  mdast-util-find-and-replace@3.0.2: patches/mdast-util-find-and-replace@3.0.2.patch

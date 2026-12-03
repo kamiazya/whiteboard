@@ -7,6 +7,7 @@
 import 'fake-indexeddb/auto'
 import { replicaKeyApiUrl } from '@kamiazya/whiteboard-daemon-client/api-contracts/index'
 import { forgetAllForTests } from '@kamiazya/whiteboard-daemon-client/replica-session-key'
+import { workspaceIdFor } from '@kamiazya/whiteboard-model/test-utils'
 import type { DocRef } from '@kamiazya/whiteboard-ports'
 import { chunkSnapshot } from '@kamiazya/whiteboard-ports'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -24,7 +25,7 @@ let counter = 0
 // `markReplica`'s mark is module state with no reset, so each test mints its own id.
 function freshWorkspaceId(): string {
   counter += 1
-  return `routingtest${counter}`
+  return workspaceIdFor(`routingtest${counter}`)
 }
 
 /** Every string and byte run held by any object store, decoded as text. */
@@ -87,11 +88,13 @@ describe('openDocumentStore routing', () => {
     expect(await storedText()).toContain(MARKER)
   })
 
-  it('never seals a document ref, even in a workspace marked as a daemon replica', async () => {
+  it('refuses a document ref rather than storing it, even in a workspace marked as a daemon replica', async () => {
     const workspaceId = freshWorkspaceId()
     markReplica(workspaceId, DAEMON)
-    await save({ kind: 'document', workspaceId, documentId: '01JD0ROUTINGTEST00000000001' })
-    expect(await storedText()).toContain(MARKER)
+    await expect(
+      save({ kind: 'document', workspaceId, documentId: '01JD0ROUTINGTEST00000000001' }),
+    ).rejects.toThrow(/no longer reads/)
+    expect(await storedText()).not.toContain(MARKER)
   })
 
   // The holder maps drift to a withheld key of its own and never throws it, so

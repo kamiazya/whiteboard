@@ -121,10 +121,10 @@ a later sweep does not "fix" them.
   sbom/import guards proving the old deps stay gone, and history in ADRs.
 - **User-visible copy** ("New canvas", "Canvas actions"). What the product
   calls a thing to its users is a product decision this rule does not reach.
-- **Assertions ABOUT the old word.** `resolve.test.ts` still writes
+- **Assertions ABOUT the old word.**
+  `crates/core/codec/tests/references_examples.rs` still writes
   `[[canvas:<ULID>]]` — it exists to prove that spelling has no meaning left.
-  `model/src/spatial.ts` comments that a format saying `canvasId` teaches the
-  wrong thing. Rewriting either inverts what it says.
+  Rewriting it inverts what it says.
 - **Migrations, their fixtures, and the ADRs.** Each names the shape as it
   stood at its point in the log. ADR-0007/0008/0009 keep `slug` and
   `OpenCanvas` behind a dated note: a decision record is history, and
@@ -198,9 +198,10 @@ word decays, so prose is what the guard reads.
 is the one place that has to spell the retired words in order to retire them.
 
 Nothing is left unclaimed. The last increment was the persisted settings key
-`localDaemonBaseUrl`, which became `daemonBaseUrl` under a real migration
-rather than a sweep — the store reads `whiteboard:user-settings:v2` and falls
-back to migrating the `:v1` key exactly once when v2 is absent.
+`localDaemonBaseUrl`, renamed `daemonBaseUrl` under a real migration rather
+than a sweep. That migration has since been deleted with the v1–v3 chain
+(no compatibility): a payload under those keys is not read, and the store
+starts from the defaults.
 
 Why it could not be a sweep, measured rather than argued: the schema is
 `.strict()` and the loader falls back to defaults on ANY parse failure, so
@@ -215,10 +216,8 @@ dropped: a field nobody reads does not need a better name. `lastBrowserCanvasId`
 was also the last `canvas`-as-container-noun in a stored shape, retired by
 deletion instead of a rename.
 
-`user-settings-store.ts` and its tests (the example file and the migration
-property) are therefore exempt from the daemon guard, for the reason a
-migration always is: spelling the old key is how they read a payload written
-under it.
+No file is exempt from the daemon guard any more: nothing spells the old
+key, the migration that read it being gone.
 
 `slug` is the one word retired outright, and `vocabulary-check.test.ts` in
 `tools/arch-lint` keeps it retired — the only part of this rule that is not
@@ -245,11 +244,12 @@ real defect at least once.
   `git diff origin/main -- .../migrations/` coming back empty — not an
   exclusion list, which a merge resets. The same trap bites plain tests: a
   fixture asserting the OLD word is load-bearing too.
-- **A boot-time writer can undo a migration.** `prepareDataDir` runs migrations
-  and THEN re-invokes `importFsBlobs`, so a routine still holding the old
-  literal re-seeds rows the migration just corrected. Pass the prefix as a
+- **A boot-time writer can undo a migration.** `prepareDataDir` runs the
+  migrations and THEN the boot-time seeding, so a seeding routine still holding
+  an old literal re-seeds rows a migration just corrected. Pass the value as a
   parameter: the migration passes the value it was RECORDED with, the boot path
-  passes the live one.
+  passes the live one. (The routine that taught this went with the migration
+  squash; the trap did not.)
 - **`pragma defer_foreign_keys` fails misleadingly.** It reads back as `1` and
   the UPDATE still raises `FOREIGN KEY constraint failed`, because the pragma
   only has effect inside an explicit transaction and kysely's Migrator does not

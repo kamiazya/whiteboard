@@ -38,7 +38,7 @@ paths:
 - Facet buckets are disjoint by construction: extension facets live only under the reserved `facets` key (`{namespace}.{name}/v{n}` keys per ADR-0013; malformed keys are rejected, not dropped). Unknown ROOT-level frontmatter keys belong to `facetsRaw`, never to extension facets.
 - mdast schemas follow the mdast spec content-model hierarchy (flow / phrasing / list / table / row content). Do not widen a parent's `children` back to the flat node union.
 - IDs: document ID = canonical ULID (first char `[0-7]`); node ID = nanoid (charset deliberately unenforced — documented looseness).
-- Workspace identity (ADR-0019) is three layers, not one: canonical workspace ID = a bare ULID, the same canonical-ULID shape as document ID (no `ws_` prefix — symmetric with `documentIdSchema`, distinct Zod schemas are the confusion guard); segment = the URL-safe, per-keeper-unique, renameable handle, which must NOT itself be ULID-shaped (a 26-char Crockford base32 string with a leading `[0-7]`, checked case-insensitively) because workspace URLs resolve segment-first with canonical-id fallback in one position; displayName = free text, no uniqueness, no identity duties. `workspaceIdSchema` (the pre-ADR-0019 single-string shape) is untouched — it describes the legacy live data both keepers still hold, and re-keying onto the three-layer shape is a later migration-driven slice.
+- Workspace identity (ADR-0019) is three layers, not one: canonical workspace ID = a bare ULID, the same canonical-ULID shape as document ID (no `ws_` prefix — symmetric with `documentIdSchema`, distinct Zod schemas are the confusion guard); segment = the URL-safe, per-keeper-unique, renameable handle, which must NOT itself be ULID-shaped (a 26-char Crockford base32 string with a leading `[0-7]`, checked case-insensitively) because workspace URLs resolve segment-first with canonical-id fallback in one position; displayName = free text, no uniqueness, no identity duties. There is no other workspace id: an INPUT is an address (`workspaceAddressInputSchema` — the id, `<handle>/<segment>`, or a bare segment; `[a-zA-Z0-9-]`, no `_`), and an output, a port argument and a stored row are `workspaceCanonicalIdSchema`. A row keyed any other way is refused, never resolved. Version and file ids keep the nanoid class as `PATH_SAFE_ID_PATTERN`, which is not a workspace grammar.
 - **Geometry is a REAL number, and the format's integer pixels are the projection's**
   ([ADR-0037](../../docs/contributing/adr/0037-model-and-format.md) slice 4).
   `nodePositionSchema` / `nodeSizeSchema` are `z.number().finite()` (sizes non-negative), and
@@ -107,7 +107,8 @@ paths:
   node-or-point union is `lineEndSchema`, on `canvasLineSchema`, and `canvas.lines` is where ink
   lives. A line may join two nodes: that is the expressiveness the split buys, and where freehand
   lands rather than growing a third concept.
-  - **`bendsFieldSchema` is declared ONCE for both.** It was written out twice, identically, on the
+  - **The bends field is declared ONCE for both** — as `Bends` in `contracts/model/spatial.schema.json`,
+    which generates the Zod and the Rust alike. It was written out twice, identically, on the
     edge and on the line — the drift this package exists to prevent, and it cost bytes twice over
     because a tool emitting an `add` and a `patch` arm for each element spelled the same
     description four times. It is registered as `Bends`, beside `CanvasPoint`, `CanvasColor` and
@@ -122,7 +123,7 @@ paths:
   - **`lines` is OPTIONAL, not `.default([])`.** The default makes the field required on the OUTPUT
     type, and this repo builds 925 canvas literals across 295 files; every one would have gained a
     `lines: []` saying nothing, and a diff a reviewer cannot read is a diff nobody reviews. Readers
-    spell `canvas.lines ?? []`, as they already do for `comments`.
+    spell `canvas.lines ?? []`.
   - **Both end schemas are REGISTERED** (`EdgeEnd`, `LineEnd`), and the edge one had to be. Measured
     when the split landed: leaving `edgeEndSchema` unregistered took the visible tool table
     37,796 -> 38,317 bytes and `parameters` 273 -> 285 — a regression on a strictly simpler schema,
@@ -138,7 +139,8 @@ paths:
 - **This package no longer spells `x-whiteboard` anywhere.** ADR-0037 moved the interchange
   format into `packages/codec` (`spatial/json-canvas.ts`), and what used to ride inside the
   format's extension key is three ordinary fields:
-  - `comments` and `facets` on the canvas,
+  - `facets` on the canvas (a canvas carries no comments: ADR-0026 decision 1b
+    keeps the annotation layer beside content),
   - `embed` and `facets` on a node — INDEPENDENT fields, where the format makes them two arms of
     one union; a node carrying both was spelled as the embed arm with facets inside it, and
     every writer that wanted to change one had to preserve the other by hand,
@@ -159,8 +161,9 @@ paths:
   - The exhaustiveness the union gave is NOT given up. It moves to
     `RESOURCE_KINDS` in `node-resource.ts`: `ResourceKind` is `keyof` it, so a
     table written `satisfies Record<NodeKind, …>` still fails to compile when
-    the set grows. `searchable-texts.ts` and `canvas-snapshot.ts` are the two
-    worked examples of a `switch` that became a table.
+    the set grows. `canvas-snapshot.ts` and the search core's `searchable_texts`
+    (`crates/core/search/src/texts.rs`) are the two worked examples of a
+    `switch` that became a table.
   - **`nodeKind` answers `undefined` for a resource nothing claims**, and that
     is a first-class answer rather than a fallback. The union could not
     express such a node AT ALL — an unknown arm failed to parse and
@@ -193,9 +196,10 @@ paths:
   carry vendor keys, so refusing it would be wrong; this is the INTERNAL model, where a key it
   does not name is a defect. A plain `z.object` STRIPS an unknown key and returns success, which
   during ADR-0037's migration would have meant every reader still spelling the old key parsing
-  cleanly and losing what it read. Measured: without the storage lift that goes with it, a node
-  written under the old key does not lose a field — it VANISHES, because `readSpatialCanvas`
-  drops what fails to parse (`loro-adapter`'s `legacy-extension.test.ts`).
+  cleanly and losing what it read. Measured when it was introduced: without the storage lift that went
+  with it, a node written under the old key did not lose a field, it VANISHED, because
+  `readSpatialCanvas` drops what fails to parse. The lift is retired; such a record is now
+  refused by name (`loro-adapter`'s `retired-stored-shape.test.ts`).
 - Strictness has one cost worth knowing: a schema error names the KEY and not the node's type,
   so a caller told only that `label` is invalid is left guessing which of its nodes was wrong.
   `canvas-edit`'s patch path therefore uses strictness as the DETECTOR and still writes the
@@ -297,7 +301,8 @@ paths:
   each at half, a self-loop on one edge in seven (endpoints are drawn as a
   distinct pair seven times in eight — two independent draws over four ids
   made two edges in five a loop), `x-whiteboard` on 84% of canvases with
-  `edgeRouting` on 40% and canvas facets on 41%, comments on 32%; the
+  `edgeRouting` on 40% and canvas facets on 41% (comments on 32%, measured
+  before the canvas stopped carrying them); the
   anchor union at a third per arm with every reference reached. mdast text
   values (`markdownTextArbitrary`, on every `value`/`alt`/`title`/`label`
   /`identifier`/`lang`/`meta`) carry a space in 40%, markdown punctuation in
@@ -312,9 +317,9 @@ paths:
   comment naming both `targetNodeId` and `targetEdgeId` was accepted by
   `canvasCommentSchema`, written, and dropped by every reader — the thread
   it becomes carries both onto one spatial anchor, which
-  `annotationAnchorSchema` refuses. The schema now refines (and
-  `canvasCommentDraftSchema` beside it, since zod refuses `.partial()` over
-  a refined object), and loro-adapter refuses the write loudly.
+  `annotationAnchorSchema` refuses. The schema now refines; the canvas no
+  longer carries comments at all, so `canvasCommentSchema` is the render-time
+  view `canvasCommentsOf` answers.
 
 ## Tests
 
@@ -326,3 +331,35 @@ paths:
 
 - Adding a hand-written interface next to a schema instead of `z.infer` — this is the exact drift class the package exists to prevent.
 - Validating extension-facet keys leniently (silent drop). The contract is reject-not-drop.
+
+- **The Rust twin reads JSON itself.** `crates/core/model/src/json.rs` is `JSON.parse`'s reading of
+  a text into the model's `Value`, keys in written order (`serde_json` sorts them), and is what the
+  JSON Canvas codec and the facet engine's plugin loader both read with. It lives here because
+  both depend on this crate and neither on the other.
+
+## The refusal codes and sentences are generated
+
+`contracts/api/refusals.json` lists every refusal the document operations answer: a code, an HTTP
+status, a message template (`{name}`, `{name|filter}`, `{{`/`}}`) and one `example` with its
+`exampleText`. `cargo xtask codegen` writes `src/generated/refusals.ts` from it and the Rust
+`Refusal` enum of `whiteboard-api-contracts` from the same file, so both say the same words.
+
+- **One function per refusal**, so a bundle carries only the sentences it raises. Parameters are
+  positional, in the order the message first names them, and the contract's `example` is built into
+  the same call by `refusals.test.ts`. An entry with a `module` (a package directory name) is
+  generated into that package's own `src/generated/refusals.ts` instead: the web build puts each
+  package in a chunk of its own, so a sentence only a lazily loaded package raises stays in that
+  chunk and does not weigh on the shell. Codes are one `REFUSAL_CODE_<CODE>` constant each, the
+  families' lists are `SYNC_WRITE_REFUSAL_CODES` / `VERSION_REFUSAL_CODES`, and an entry's `breach`
+  puts it in `SYNC_TEXT_BREACH_CODES` / `SYNC_WORKSPACE_BREACH_CODES`, the tables `loro-adapter`
+  re-exports.
+- A param the class takes from the model (a `*_LIMIT_PHRASE`, `MARKDOWN_MAX_CHARS`) is pinned by the
+  example's real value, and an example past a limit exceeds it (a new boundary fixture uses the
+  limit plus one, the first refused value), so a changed limit fails
+  `refusals.contract.test.ts` in server-core until the contract is edited with it. That test builds
+  every entry from its real class and holds the message to `exampleText`.
+- `syncWriteRefusalCodeSchema` is `z.enum` over the generated list. Do not add a code there.
+- The shared layers hold no code literal: `tools/arch-lint`'s `refusal-codes-one-place.test.ts`.
+- **A refusal costs bytes in the browser shell**, which has a gzip budget
+  (`apps/web`'s `smoke:bundle-size`). A table keyed by name, an interpreter and an aggregate object
+  each weighed more than the sentences they carried; the shape above is the one that measured under it.

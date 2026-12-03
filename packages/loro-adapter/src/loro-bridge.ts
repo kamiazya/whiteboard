@@ -1,6 +1,5 @@
 import {
   anchoredOnAny,
-  type CanvasComment,
   type CanvasEdge,
   type CanvasLine,
   canvasEdgeSchema,
@@ -10,13 +9,9 @@ import {
   spatialNodeSchema,
   storedTagsSchema,
 } from '@kamiazya/whiteboard-model'
-import { readCanvasComments } from './annotations.js'
-import { deleteCommentInto, writeCommentInto } from './canvas-comment-write.js'
-import { migrateCanvasCommentsToThreads } from './comment-threads.js'
 import {
   CANVAS_KEY,
   CANVAS_TAGS_FIELD,
-  COMMENTS_KEY,
   CORE_KEY,
   DOCUMENT_KEY,
   type DocumentContainers,
@@ -29,6 +24,7 @@ import {
   NODE_LOCKS_KEY,
   NODES_KEY,
   PROPOSALS_KEY,
+  peekMapOf,
   THREADS_KEY,
   TRUST_KEY,
 } from './containers.js'
@@ -39,14 +35,20 @@ import {
   sameValue,
   writeCanvasFacetsField,
 } from './document-envelope-reconcile.js'
-import { LEGACY_EXTENSION_FIELD, liftLegacyExtension, liftStoredNode } from './legacy-lifts.js'
 import { refuseReservedKey } from './reserved-key-write.js'
+import {
+  firstRetired,
+  refuseRetiredShape,
+  retiredEdgeShape,
+  retiredElementsShape,
+  retiredNodeShape,
+} from './retired-stored-shape.js'
 
 /** The board's own tags: one value under its own key, like the facets. */
 const TAGS_FIELD = CANVAS_TAGS_FIELD
 /** The board's tags, read verbatim; a malformed value costs the tags alone. */
 function readCanvasTags(doc: DocumentContainers): string[] | undefined {
-  const parsed = storedTagsSchema.safeParse(doc.getMap(CANVAS_KEY).get(TAGS_FIELD))
+  const parsed = storedTagsSchema.safeParse(peekMapOf(doc, CANVAS_KEY)?.get(TAGS_FIELD))
   return parsed.success ? parsed.data : undefined
 }
 /**
@@ -143,31 +145,13 @@ export function writeSpatialCanvas(doc: DocumentContainers, canvas: SpatialCanva
   const edgesMap = doc.getMap(EDGES_KEY)
   // Deleted rather than left behind when the canvas drops it: a canvas that
   // returned to the default must stop rendering a preference the author
-  // turned off. Comments are split OUT of the envelope value first — see
-  // COMMENTS_KEY for why they must not ride the whole-value LWW write.
+  // turned off.
   const canvasMap = doc.getMap(CANVAS_KEY)
-  const { comments } = canvas
   writeOptionalField(canvasMap, CANVAS_FACETS_FIELD, canvas.facets)
   writeOptionalField(canvasMap, TAGS_FIELD, canvas.tags)
-  // A write converges the record — but only when there is something to
-  // converge. An unconditional delete is one oplog op per save forever, on
-  // every document that never had the old key: measured at +10000 bytes on
-  // the growth scoreboard, which is what caught it.
-  if (canvasMap.get(LEGACY_EXTENSION_FIELD) !== undefined) {
-    canvasMap.delete(LEGACY_EXTENSION_FIELD)
-  }
 
-  // Before the incoming set is applied, so a legacy entry the resync omits is
-  // migrated and THEN dropped by the sweep below rather than surviving it.
-  migrateCanvasCommentsToThreads(doc)
-  const threadsMap = doc.getMap(THREADS_KEY)
-  const existingCommentIds = new Set<string>(threadsMap.keys())
-  for (const comment of comments ?? []) {
-    existingCommentIds.delete(comment.id)
-    writeCommentInto(doc, comment)
-  }
-  // A resync states the whole truth, comments included.
-  for (const id of existingCommentIds) threadsMap.delete(id)
+  // A resync states the whole truth of the CANVAS. The annotation layer is a
+  // plane beside it (ADR-0026 decision 1), so no canvas write reaches it.
 
   // Two phases, in this order, because the op order is part of the bytes:
   // every collection's writes first, then every collection's removals.
@@ -185,21 +169,6 @@ export function writeSpatialCanvas(doc: DocumentContainers, canvas: SpatialCanva
   dropEvery(doc, edgesMap, staleEdges, EDGE_LOCKS_KEY)
   dropEvery(doc, linesMap, staleLines, EDGE_LOCKS_KEY)
   doc.commit()
-}
-
-/**
- * Removes every node, edge and line, with their locks, and nothing else. Not
- * the resync with an empty canvas: that states the whole truth, so it would
- * also delete every comment thread and the canvas's own tags and facets. A
- * map with nothing in it costs no op.
- */
-export function clearSpatialElementsInto(doc: DocumentContainers): void {
-  const nodesMap = doc.getMap(NODES_KEY)
-  const edgesMap = doc.getMap(EDGES_KEY)
-  const linesMap = doc.getMap(LINES_KEY)
-  dropEvery(doc, nodesMap, new Set(nodesMap.keys()), NODE_LOCKS_KEY)
-  dropEvery(doc, edgesMap, new Set(edgesMap.keys()), EDGE_LOCKS_KEY)
-  dropEvery(doc, linesMap, new Set(linesMap.keys()), EDGE_LOCKS_KEY)
 }
 
 /**
@@ -259,8 +228,21 @@ function writeEdgeInto(doc: DocumentContainers, edge: CanvasEdge): void {
 }
 
 /**
+ * Refuses a node removal while any edge is in a retired stored shape: the
+ * sweep judges an edge by its schema and skips one it cannot parse, so such
+ * an edge anchored on the removed node would outlive it, lock and all — the
+ * dangling endpoint the cascade exists to prevent, left in silence. Asked
+ * ONCE per operation, before its first removal, for the reason the sweep
+ * takes a set: it reads every edge across the wasm boundary.
+ */
+function refuseRetiredEdgesBeforeRemoval(doc: DocumentContainers): void {
+  refuseRetiredShape(firstRetired(doc.getMap(EDGES_KEY), retiredEdgeShape))
+}
+
+/**
  * Removes one node and its lock, and NOT what is anchored on it — every
- * caller follows with `sweepAnchoredInto`. Returns false (writing nothing)
+ * caller follows with `sweepAnchoredInto`, and asks
+ * `refuseRetiredEdgesBeforeRemoval` first. Returns false (writing nothing)
  * when the node id is absent.
  */
 function deleteNodeInto(doc: DocumentContainers, nodeId: string): boolean {
@@ -291,7 +273,7 @@ function sweepAnchoredInto(doc: DocumentContainers, ids: ReadonlySet<string>): v
   if (ids.size === 0) return
   const edgesMap = doc.getMap(EDGES_KEY)
   for (const edgeId of edgesMap.keys()) {
-    const parsed = canvasEdgeSchema.safeParse(liftLegacyExtension(edgesMap.get(edgeId)))
+    const parsed = canvasEdgeSchema.safeParse(edgesMap.get(edgeId))
     if (parsed.success && anchoredOnAny(parsed.data, ids)) {
       edgesMap.delete(edgeId)
       dropLockInto(doc, EDGE_LOCKS_KEY, edgeId)
@@ -362,6 +344,8 @@ export function writeSpatialEdge(doc: DocumentContainers, edge: CanvasEdge): voi
  * Idempotent and a no-op (no commit) for an id absent from the doc.
  */
 export function deleteSpatialNode(doc: DocumentContainers, nodeId: string): void {
+  if (doc.getMap(NODES_KEY).get(nodeId) === undefined) return
+  refuseRetiredEdgesBeforeRemoval(doc)
   if (!deleteNodeInto(doc, nodeId)) return
   sweepAnchoredInto(doc, new Set([nodeId]))
   doc.commit()
@@ -453,7 +437,6 @@ export function reconcileSpatialCanvasInto(
   reconcileById(prev.nodes, next.nodes, writer.writeNode, writer.deleteNode)
   reconcileById(prev.edges, next.edges, writer.writeEdge, writer.deleteEdge)
   reconcileById(prev.lines ?? [], next.lines ?? [], writer.writeLine, writer.deleteLine)
-  reconcileById(prev.comments ?? [], next.comments ?? [], writer.writeComment, writer.deleteComment)
   settle()
 
   const facetsMoved = !sameValue(prev.facets, next.facets)
@@ -475,10 +458,6 @@ export interface SpatialBatchWriter {
   /** Ink counterpart of writeEdge/deleteEdge; a line's lock shares the edge plane. */
   writeLine(line: CanvasLine): void
   deleteLine(lineId: string): void
-  /** Comment counterpart of writeNode/writeEdge — create AND update (an
-   * id-keyed rewrite), matching `writeCanvasComment`. */
-  writeComment(comment: CanvasComment): void
-  deleteComment(commentId: string): void
 }
 
 /**
@@ -513,6 +492,8 @@ function spatialBatchWriter(
       markWrote()
     },
     deleteNode(nodeId) {
+      if (doc.getMap(NODES_KEY).get(nodeId) === undefined) return
+      if (removedNodes.size === 0) refuseRetiredEdgesBeforeRemoval(doc)
       if (!deleteNodeInto(doc, nodeId)) return
       removedNodes.add(nodeId)
       markWrote()
@@ -529,15 +510,6 @@ function spatialBatchWriter(
     deleteLine(lineId) {
       settle()
       if (deleteLineInto(doc, lineId)) markWrote()
-    },
-    writeComment(comment) {
-      settle()
-      writeCommentInto(doc, comment)
-      markWrote()
-    },
-    deleteComment(commentId) {
-      settle()
-      if (deleteCommentInto(doc, commentId)) markWrote()
     },
   }
   return { writer, settle }
@@ -584,10 +556,10 @@ export function withSpatialBatch(
 }
 
 function readLocks(doc: DocumentContainers, mapKey: string): ReadonlySet<string> {
-  const locksMap = doc.getMap(mapKey)
+  const locksMap = peekMapOf(doc, mapKey)
   const locked = new Set<string>()
-  for (const id of locksMap.keys()) {
-    if (locksMap.get(id) === true) locked.add(id)
+  for (const id of locksMap?.keys() ?? []) {
+    if (locksMap?.get(id) === true) locked.add(id)
   }
   return locked
 }
@@ -637,16 +609,23 @@ export function readSpatialCanvas(doc: DocumentContainers): SpatialCanvas {
   return readSpatialCanvasWithSkipped(doc).canvas
 }
 
-/** Each stored record the schema accepts, and how many it refused. */
+/**
+ * Each stored record the schema accepts, and how many it refused. A record in
+ * a retired shape is not one of the refused: it throws
+ * `RetiredStoredShapeError`, since skipping it would open the canvas without
+ * an element the document still holds.
+ */
 function readStored<T>(
-  map: CanvasMap,
+  map: CanvasMap | undefined,
   schema: { safeParse(value: unknown): { success: true; data: T } | { success: false } },
-  lift: (raw: unknown) => unknown,
+  retired: (id: string, raw: unknown) => string | null,
 ): { kept: T[]; skipped: number } {
   const kept: T[] = []
   let skipped = 0
-  for (const id of map.keys()) {
-    const parsed = schema.safeParse(lift(map.get(id)))
+  for (const id of map?.keys() ?? []) {
+    const raw = map?.get(id)
+    refuseRetiredShape(retired(id, raw))
+    const parsed = schema.safeParse(raw)
     if (parsed.success) kept.push(parsed.data)
     else skipped += 1
   }
@@ -664,9 +643,10 @@ export function readSpatialCanvasWithSkipped(doc: DocumentContainers): {
   readonly canvas: SpatialCanvas
   readonly skipped: number
 } {
-  const readNodes = readStored(doc.getMap(NODES_KEY), spatialNodeSchema, liftStoredNode)
-  const readEdges = readStored(doc.getMap(EDGES_KEY), canvasEdgeSchema, liftLegacyExtension)
-  const readLines = readStored(doc.getMap(LINES_KEY), canvasLineSchema, (raw) => raw)
+  refuseRetiredShape(retiredElementsShape(doc))
+  const readNodes = readStored(peekMapOf(doc, NODES_KEY), spatialNodeSchema, retiredNodeShape)
+  const readEdges = readStored(peekMapOf(doc, EDGES_KEY), canvasEdgeSchema, retiredEdgeShape)
+  const readLines = readStored(peekMapOf(doc, LINES_KEY), canvasLineSchema, () => null)
   const { kept: nodes } = readNodes
   const { kept: edges } = readEdges
   const { kept: lines } = readLines
@@ -676,18 +656,8 @@ export function readSpatialCanvasWithSkipped(doc: DocumentContainers): {
     readNodes.skipped + readEdges.skipped + readLines.skipped + countUnreadableCanvasFacets(doc)
   const tags = readCanvasTags(doc)
 
-  // The annotation layer is document-level and format-agnostic, so reading it
-  // is not this reader's job — `readAnnotations` answers it for a markdown
-  // document too. What stays here is only the lossy projection into the flat
-  // shape the canvas renderer still takes.
-  // With the nodes in hand: a passage of a node's text projects as a comment
-  // on that node, which needs the node's corner to stand at.
-  // The FIRST node with an id wins, as a scan from the front would answer: two
-  // stored keys can hold one id only in a record a broken writer left.
-  const nodeById = new Map<string, SpatialNode>()
-  for (const node of nodes) if (!nodeById.has(node.id)) nodeById.set(node.id, node)
-  const comments = readCanvasComments(doc, (id) => nodeById.get(id))
-
+  // The annotation layer is document-level and format-agnostic, so it is not
+  // part of the canvas: `readAnnotations` answers it for any document kind.
   const canvas: SpatialCanvas = {
     nodes,
     edges,
@@ -696,29 +666,8 @@ export function readSpatialCanvasWithSkipped(doc: DocumentContainers): {
     ...(lines.length > 0 && { lines }),
     ...(facets !== undefined && { facets }),
     ...(tags !== undefined && { tags }),
-    ...(comments.length > 0 && { comments }),
   }
   return { canvas, skipped }
-}
-
-/**
- * Writes exactly one comment's entry, leaving every other comment (and the
- * canvas envelope) untouched — the comment-level counterpart of
- * `writeSpatialNode`, and the write shape a "two peers comment concurrently"
- * merge depends on. Also the UPDATE path: resolving a comment is a rewrite
- * of the same id with `resolved: true`.
- */
-export function writeCanvasComment(doc: DocumentContainers, comment: CanvasComment): void {
-  writeCommentInto(doc, comment)
-  doc.commit()
-}
-
-/**
- * Removes exactly one comment. Idempotent and a no-op (no commit) for an id
- * absent from the doc, matching `deleteSpatialEdge`.
- */
-export function deleteCanvasComment(doc: DocumentContainers, commentId: string): void {
-  if (deleteCommentInto(doc, commentId)) doc.commit()
 }
 
 /**
@@ -740,7 +689,6 @@ export const CONTENT_CONTAINER_KEYS: ReadonlyArray<{ key: string; kind: 'map' | 
   { key: EDGES_KEY, kind: 'map' },
   { key: LINES_KEY, kind: 'map' },
   { key: CANVAS_KEY, kind: 'map' },
-  { key: COMMENTS_KEY, kind: 'map' },
   { key: THREADS_KEY, kind: 'map' },
   { key: PROPOSALS_KEY, kind: 'map' },
   { key: FACETS_KEY, kind: 'map' },

@@ -30,6 +30,7 @@ import type { SignInRoutesDeps } from './routes/sign-in.js'
 import { DENY_ALL_STRATEGY } from './security/_test-helpers.js'
 import { createRelyingParty } from './security/oidc-relying-party.js'
 import { createWorkspaceReplicaKeyStore } from './security/workspace-replica-key-store.js'
+import { editWorkspaceRecord } from './store/_test-workspace-record.js'
 import { createIsolatedDb, type IsolatedDbHandle } from './store/db/test-helpers.js'
 
 const tmp = withTempDataDir('whiteboard-client-urls-')
@@ -53,7 +54,6 @@ vi.mock('./config.js', () => ({
 
 const { createApp } = await import('./app.js')
 const { createContainer, resolveServerDeps } = await import('../di/container.js')
-const { clearDocCacheForTests } = await import('./store/doc-cache.js')
 const { PACKAGE_VERSION } = await import('../shared/package-version.js')
 
 /**
@@ -79,7 +79,7 @@ function blockDir(prefix: string, { holdsDataDir = false } = {}): { readonly dir
 }
 
 const TOKEN = 'urls-token'
-const WS = 'ws-urls'
+const WS = '01Z8TE6HQ4T0B6F35VN0EEYM23'
 
 type Method = 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH'
 
@@ -93,7 +93,6 @@ interface Sample {
 // new action cannot be added without saying here how it is requested.
 const DOCUMENT_ACTION_METHODS: Record<DocumentApiAction, Method> = {
   snapshot: 'GET',
-  update: 'POST',
   export: 'POST',
   'export-svg': 'POST',
   'client-count': 'GET',
@@ -104,21 +103,12 @@ const WORKSPACE_DOCUMENT_ACTION_METHODS: Record<WorkspaceDocumentApiAction, Meth
   promote: 'POST',
 }
 
-const DOC = 'notes/plan'
-const doc = [WS, DOC] as const
+// A canonical ULID no document holds: the id routes answer it with their own 404, not "no route".
+const docById = [WS, '01ARZ3NDEKTSV4RRFFQ69G5FAV'] as const
 
 // One entry per builder, keyed by its export name. A builder with no entry
 // fails the completeness test below, so adding one means pinning it here.
 const SAMPLES: Record<string, readonly Sample[]> = {
-  documentApiUrl: DOCUMENT_API_ACTIONS.map((action) => ({
-    label: action,
-    method: DOCUMENT_ACTION_METHODS[action],
-    url: documentUrls.documentApiUrl(...doc, action),
-  })),
-  documentFileApiUrl: [
-    { label: 'file', method: 'GET', url: documentUrls.documentFileApiUrl(...doc, 'img1') },
-    { label: 'upload', method: 'PUT', url: documentUrls.documentFileApiUrl(...doc, 'img1') },
-  ],
   workspaceDocumentApiUrl: WORKSPACE_DOCUMENT_API_ACTIONS.map((action) => ({
     label: action,
     method: WORKSPACE_DOCUMENT_ACTION_METHODS[action],
@@ -138,35 +128,54 @@ const SAMPLES: Record<string, readonly Sample[]> = {
   workspaceDocumentsApiUrl: [
     { label: 'list', method: 'GET', url: daemonUrls.workspaceDocumentsApiUrl(WS) },
   ],
-  documentRecordApiUrl: [
-    { label: 'delete', method: 'DELETE', url: daemonUrls.documentRecordApiUrl(...doc) },
+  documentByIdApiUrl: DOCUMENT_API_ACTIONS.map((action) => ({
+    label: action,
+    method: DOCUMENT_ACTION_METHODS[action],
+    url: documentUrls.documentByIdApiUrl(...docById, action),
+  })),
+  documentFileByIdApiUrl: [
+    { label: 'file', method: 'GET', url: documentUrls.documentFileByIdApiUrl(...docById, 'img1') },
+    {
+      label: 'upload',
+      method: 'PUT',
+      url: documentUrls.documentFileByIdApiUrl(...docById, 'img1'),
+    },
   ],
-  documentPathApiUrl: [
-    { label: 'move', method: 'PUT', url: daemonUrls.documentPathApiUrl(...doc) },
+  documentRecordByIdApiUrl: [
+    { label: 'delete', method: 'DELETE', url: daemonUrls.documentRecordByIdApiUrl(...docById) },
   ],
-  documentNameApiUrl: [
-    { label: 'name', method: 'PUT', url: daemonUrls.documentNameApiUrl(...doc) },
+  documentPathByIdApiUrl: [
+    { label: 'move', method: 'PUT', url: daemonUrls.documentPathByIdApiUrl(...docById) },
   ],
-  documentPinApiUrl: [{ label: 'pin', method: 'PUT', url: daemonUrls.documentPinApiUrl(...doc) }],
-  documentDuplicateApiUrl: [
-    { label: 'duplicate', method: 'POST', url: daemonUrls.documentDuplicateApiUrl(...doc) },
+  documentNameByIdApiUrl: [
+    { label: 'name', method: 'PUT', url: daemonUrls.documentNameByIdApiUrl(...docById) },
   ],
-  documentVersionsApiUrl: [
-    { label: 'list', method: 'GET', url: daemonUrls.documentVersionsApiUrl(...doc) },
-    { label: 'save', method: 'POST', url: daemonUrls.documentVersionsApiUrl(...doc) },
+  documentPinByIdApiUrl: [
+    { label: 'pin', method: 'PUT', url: daemonUrls.documentPinByIdApiUrl(...docById) },
   ],
-  documentVersionsPageApiUrl: [
+  documentDuplicateByIdApiUrl: [
+    { label: 'duplicate', method: 'POST', url: daemonUrls.documentDuplicateByIdApiUrl(...docById) },
+  ],
+  documentVersionsByIdApiUrl: [
+    { label: 'list', method: 'GET', url: daemonUrls.documentVersionsByIdApiUrl(...docById) },
+    { label: 'save', method: 'POST', url: daemonUrls.documentVersionsByIdApiUrl(...docById) },
+  ],
+  documentVersionsPageByIdApiUrl: [
     {
       label: 'list page',
       method: 'GET',
-      url: daemonUrls.documentVersionsPageApiUrl(...doc, { cursor: '1000.1', limit: 10 }),
+      url: daemonUrls.documentVersionsPageByIdApiUrl(...docById, { cursor: '1000.1', limit: 10 }),
     },
   ],
-  versionDocumentApiUrl: [
-    { label: 'read', method: 'GET', url: daemonUrls.versionDocumentApiUrl(...doc, 'v1') },
+  versionDocumentByIdApiUrl: [
+    { label: 'read', method: 'GET', url: daemonUrls.versionDocumentByIdApiUrl(...docById, 'v1') },
   ],
-  versionRestoreApiUrl: [
-    { label: 'restore', method: 'POST', url: daemonUrls.versionRestoreApiUrl(...doc, 'v1') },
+  versionRestoreByIdApiUrl: [
+    {
+      label: 'restore',
+      method: 'POST',
+      url: daemonUrls.versionRestoreByIdApiUrl(...docById, 'v1'),
+    },
   ],
   trashApiUrl: [{ label: 'list', method: 'GET', url: daemonUrls.trashApiUrl(WS) }],
   trashEntryApiUrl: [
@@ -318,9 +327,7 @@ describe('daemon client URLs reach a route', () => {
   afterAll(async () => {
     await db.dispose()
   })
-  beforeEach(() => {
-    clearDocCacheForTests()
-  })
+  beforeEach(() => {})
   afterEach(() => {
     vi.restoreAllMocks()
   })
@@ -331,7 +338,7 @@ describe('daemon client URLs reach a route', () => {
   async function localDaemonApp() {
     const serverDeps = resolveServerDeps(createContainer(storeMemoryModule))
     await serverDeps.documentIndex.createWorkspace({ workspaceId: WS, segment: 'urls' })
-    await serverDeps.workspaceDocuments.save(WS, await serverDeps.workspaceDocuments.get(WS))
+    await editWorkspaceRecord(WS, () => {})
     return createApp({
       authMode: 'local-daemon',
       token: TOKEN,

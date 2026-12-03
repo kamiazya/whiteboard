@@ -9,14 +9,14 @@ import {
   type AnnotationAnchor,
   annotationAnchorInputSchema,
   annotationAnchorSchema,
+  type CommentTargetNode,
   type CommentThread,
-  canvasCommentFromThread,
+  canvasCommentsOf,
   commentCornerOf,
   commentMessageSchema,
   commentThreadSchema,
   compareMessages,
-  type SpatialAnchor,
-  spatialAnchorRect,
+  movedAnchor,
   TEXT_ANCHOR_CONTEXT_MAX_CHARS,
   TEXT_ANCHOR_QUOTE_LIMIT_PHRASE,
   TEXT_ANCHOR_QUOTE_MAX_CHARS,
@@ -26,6 +26,14 @@ import { CANVAS_MAX_NODES } from './canvas-size.js'
 import type { CanvasComment } from './spatial.js'
 import { annotationAnchorArbitrary } from './test-utils/arbitraries.js'
 import { fc } from './test-utils/fast-check.js'
+
+/** One thread through the board's projection, over `nodes` (none by default). */
+function projectOne(
+  thread: CommentThread,
+  nodes: readonly CommentTargetNode[] = [],
+): CanvasComment | undefined {
+  return canvasCommentsOf([thread], nodes)[0]
+}
 
 const SPATIAL: AnnotationAnchor = { kind: 'spatial', x: 10, y: 20 }
 
@@ -347,7 +355,7 @@ describe('the generator covers every arm the schema declares', () => {
   })
 })
 
-describe('canvasCommentFromThread', () => {
+describe("a thread's pin on the board", () => {
   const opened = (anchor: AnnotationAnchor): CommentThread => ({
     id: 't1',
     anchor,
@@ -358,7 +366,7 @@ describe('canvasCommentFromThread', () => {
     ['n1', { id: 'n1', x: 100, y: 200, width: 50, height: 30 }],
     ['n2', { id: 'n2', x: 300, y: 100, width: 40, height: 20 }],
   ])
-  const nodeById = (id: string) => nodes.get(id)
+  const board = [...nodes.values()]
 
   it('projects a node set at the top-right corner of the box its LIVE nodes occupy', () => {
     // The stored rect is where the set stood when commented on; the nodes
@@ -371,7 +379,7 @@ describe('canvasCommentFromThread', () => {
       width: 10,
       height: 10,
     })
-    const projected = canvasCommentFromThread(set, nodeById)
+    const projected = projectOne(set, board)
     expect(projected).toMatchObject({ x: 340, y: 100 })
     expect(projected).not.toHaveProperty('targetNodeId')
   })
@@ -385,46 +393,50 @@ describe('canvasCommentFromThread', () => {
       width: 100,
       height: 50,
     })
-    expect(canvasCommentFromThread(orphan, nodeById)).toMatchObject({ x: 110, y: 20 })
+    expect(projectOne(orphan, board)).toMatchObject({ x: 110, y: 20 })
     const region = opened({ kind: 'spatial', x: 10, y: 20, width: 100, height: 50 })
-    expect(canvasCommentFromThread(region)).toMatchObject({ x: 110, y: 20 })
+    expect(projectOne(region)).toMatchObject({ x: 110, y: 20 })
+  })
+
+  it('projects a set with no node alive and no rect stored at its point: it stands for no area', () => {
+    const bare = opened({ kind: 'spatial', nodeIds: ['n-gone', 'n-gone-too'], x: 10, y: 20 })
+    expect(projectOne(bare, board)).toMatchObject({ x: 10, y: 20 })
   })
 
   it('projects nothing for the document itself: the panel is its only surface', () => {
-    expect(canvasCommentFromThread(opened({ kind: 'document' }), nodeById)).toBeUndefined()
+    expect(projectOne(opened({ kind: 'document' }), board)).toBeUndefined()
   })
 
   it('projects a spatial anchor with its node or edge reference', () => {
-    expect(
-      canvasCommentFromThread(opened({ kind: 'spatial', nodeId: 'n1', x: 1, y: 2 })),
-    ).toMatchObject({ id: 't1', x: 1, y: 2, targetNodeId: 'n1', text: 'look here' })
-    expect(
-      canvasCommentFromThread(opened({ kind: 'spatial', edgeId: 'e1', x: 1, y: 2 })),
-    ).toMatchObject({ targetEdgeId: 'e1' })
+    expect(projectOne(opened({ kind: 'spatial', nodeId: 'n1', x: 1, y: 2 }))).toMatchObject({
+      id: 't1',
+      x: 1,
+      y: 2,
+      targetNodeId: 'n1',
+      text: 'look here',
+    })
+    expect(projectOne(opened({ kind: 'spatial', edgeId: 'e1', x: 1, y: 2 }))).toMatchObject({
+      targetEdgeId: 'e1',
+    })
   })
 
   it("projects a passage of a node's text as a comment on that node, at its corner", () => {
-    const projected = canvasCommentFromThread(
+    const projected = projectOne(
       opened({ kind: 'text', nodeId: 'n1', quote: { exact: 'here' }, start: 5, end: 9 }),
-      nodeById,
+      board,
     )
     expect(projected).toMatchObject({ x: 150, y: 200, targetNodeId: 'n1' })
   })
 
   it('projects nothing for a passage whose node is gone, or a passage of a note', () => {
     const gone = opened({ kind: 'text', nodeId: 'n-gone', quote: { exact: 'x' }, start: 0, end: 1 })
-    expect(canvasCommentFromThread(gone, nodeById)).toBeUndefined()
+    expect(projectOne(gone, board)).toBeUndefined()
     // Without a lookup a node passage is unplaceable too — not a wrong place.
     expect(
-      canvasCommentFromThread(
-        opened({ kind: 'text', nodeId: 'n1', quote: { exact: 'x' }, start: 0, end: 1 }),
-      ),
+      projectOne(opened({ kind: 'text', nodeId: 'n1', quote: { exact: 'x' }, start: 0, end: 1 })),
     ).toBeUndefined()
     expect(
-      canvasCommentFromThread(
-        opened({ kind: 'text', quote: { exact: 'x' }, start: 0, end: 1 }),
-        nodeById,
-      ),
+      projectOne(opened({ kind: 'text', quote: { exact: 'x' }, start: 0, end: 1 }), board),
     ).toBeUndefined()
   })
 
@@ -435,7 +447,7 @@ describe('canvasCommentFromThread', () => {
         // project to a corner and come back as a point, by construction.
         if (anchor.kind !== 'spatial' || anchor.nodeIds !== undefined || anchor.width !== undefined)
           return true
-        const back = canvasCommentFromThread(opened(anchor))
+        const back = projectOne(opened(anchor))
         return (
           back !== undefined &&
           threadFromCanvasComment(back).anchor.kind === 'spatial' &&
@@ -443,53 +455,6 @@ describe('canvasCommentFromThread', () => {
         )
       }),
     )
-  })
-})
-
-describe('spatialAnchorRect', () => {
-  const nodes = new Map([
-    ['a', { id: 'a', x: 0, y: 0, width: 10, height: 10 }],
-    ['b', { id: 'b', x: 50, y: 30, width: 20, height: 5 }],
-  ])
-  const nodeById = (id: string) => nodes.get(id)
-
-  it('is the union of the live nodes for a set, whatever rect was stored', () => {
-    const anchor: SpatialAnchor = {
-      kind: 'spatial',
-      nodeIds: ['a', 'b'],
-      x: 9,
-      y: 9,
-      width: 1,
-      height: 1,
-    }
-    expect(spatialAnchorRect(anchor, nodeById)).toEqual({ x: 0, y: 0, width: 70, height: 35 })
-  })
-
-  it('falls back to the stored rect once every node of a set is gone, and for a bare region', () => {
-    const gone: SpatialAnchor = {
-      kind: 'spatial',
-      nodeIds: ['x', 'y'],
-      x: 1,
-      y: 2,
-      width: 3,
-      height: 4,
-    }
-    expect(spatialAnchorRect(gone, nodeById)).toEqual({ x: 1, y: 2, width: 3, height: 4 })
-    expect(spatialAnchorRect({ kind: 'spatial', x: 1, y: 2, width: 3, height: 4 })).toEqual({
-      x: 1,
-      y: 2,
-      width: 3,
-      height: 4,
-    })
-  })
-
-  it('is undefined for a point, a node and an edge: they stand for no area', () => {
-    expect(spatialAnchorRect({ kind: 'spatial', x: 1, y: 2 })).toBeUndefined()
-    expect(
-      spatialAnchorRect({ kind: 'spatial', nodeId: 'a', x: 1, y: 2 }, nodeById),
-    ).toBeUndefined()
-    // A set with no rect stored and no node alive has nowhere to be drawn.
-    expect(spatialAnchorRect({ kind: 'spatial', nodeIds: ['x', 'y'], x: 1, y: 2 })).toBeUndefined()
   })
 })
 
@@ -502,15 +467,103 @@ describe('commentCornerOf', () => {
 
   it('is where a node comment projects to, so the pin and the projection agree', () => {
     const node = { id: 'n', x: 12, y: 7, width: 100, height: 40 }
-    const projected = canvasCommentFromThread(
+    const projected = projectOne(
       {
         id: 't',
         anchor: { kind: 'text', nodeId: 'n', quote: { exact: 'q' }, start: 0, end: 1 },
         status: 'open',
         messages: [{ id: 'm', body: 'b' }],
       },
-      (id) => (id === 'n' ? node : undefined),
+      [node],
     )
     expect(projected && { x: projected.x, y: projected.y }).toEqual(commentCornerOf(node))
+  })
+})
+
+describe('canvasCommentsOf', () => {
+  const node = { id: 'n1', x: 10, y: 20, width: 100, height: 40 }
+  const thread = (id: string, anchor: CommentThread['anchor']): CommentThread => ({
+    id,
+    anchor,
+    status: 'open',
+    messages: [{ id: `${id}-m1`, body: id }],
+  })
+
+  it('draws a pin for every thread with a place on the board, in the order given', () => {
+    const threads = [
+      thread('b', { kind: 'spatial', x: 1, y: 2 }),
+      thread('whole', { kind: 'document' }),
+      thread('a', { kind: 'spatial', x: 0, y: 0, nodeId: 'n1' }),
+      thread('passage', { kind: 'text', nodeId: 'n1', quote: { exact: 'x' }, start: 0, end: 1 }),
+      thread('gone', { kind: 'text', nodeId: 'ghost', quote: { exact: 'x' }, start: 0, end: 1 }),
+    ]
+    expect(canvasCommentsOf(threads, [node]).map((comment) => comment.id)).toEqual([
+      'b',
+      'a',
+      'passage',
+    ])
+    expect(canvasCommentsOf(threads, [node])[2]).toMatchObject({
+      x: 110,
+      y: 20,
+      targetNodeId: 'n1',
+    })
+  })
+
+  it('answers the first node holding an id, as a scan from the front would', () => {
+    const passage = thread('p', {
+      kind: 'text',
+      nodeId: 'n1',
+      quote: { exact: 'x' },
+      start: 0,
+      end: 1,
+    })
+    const [comment] = canvasCommentsOf([passage], [node, { ...node, x: 900 }])
+    expect(comment?.x).toBe(110)
+  })
+})
+
+describe('movedAnchor', () => {
+  const to = { x: 40, y: 50 }
+  it('makes a pin dropped on nothing a point, whatever it was about', () => {
+    for (const held of [
+      { kind: 'spatial', x: 1, y: 2 },
+      { kind: 'spatial', x: 1, y: 2, nodeId: 'n1' },
+      { kind: 'spatial', x: 1, y: 2, edgeId: 'e1' },
+    ] satisfies AnnotationAnchor[]) {
+      expect(movedAnchor(held, to)).toEqual({ kind: 'spatial', x: 40, y: 50 })
+    }
+  })
+  it('re-anchors a pin dropped on a node or an edge to it, keeping the point as its fallback', () => {
+    const node: AnnotationAnchor = { kind: 'spatial', x: 1, y: 2, nodeId: 'n1' }
+    expect(movedAnchor(node, { ...to, nodeId: 'n2' })).toEqual({
+      kind: 'spatial',
+      x: 40,
+      y: 50,
+      nodeId: 'n2',
+    })
+    expect(movedAnchor(node, { ...to, edgeId: 'e1' })).toEqual({
+      kind: 'spatial',
+      x: 40,
+      y: 50,
+      edgeId: 'e1',
+    })
+    expect(movedAnchor({ kind: 'spatial', x: 1, y: 2 }, { ...to, nodeId: 'n1' })).toEqual({
+      kind: 'spatial',
+      x: 40,
+      y: 50,
+      nodeId: 'n1',
+    })
+  })
+  it('answers the same anchor for a drop that changes nothing', () => {
+    const node: AnnotationAnchor = { kind: 'spatial', x: 40, y: 50, nodeId: 'n1' }
+    expect(movedAnchor(node, { ...to, nodeId: 'n1' })).toBe(node)
+  })
+  it('leaves a node set, a region and a non-spatial anchor where they are', () => {
+    const set: AnnotationAnchor = { kind: 'spatial', x: 1, y: 2, nodeIds: ['n1', 'n2'] }
+    const region: AnnotationAnchor = { kind: 'spatial', x: 1, y: 2, width: 10, height: 10 }
+    const document: AnnotationAnchor = { kind: 'document' }
+    expect(movedAnchor(set, to)).toBe(set)
+    expect(movedAnchor(region, to)).toBe(region)
+    expect(movedAnchor(document, to)).toBe(document)
   })
 })

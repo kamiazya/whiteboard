@@ -6,6 +6,8 @@ import {
   canvasLineSchema,
   findDuplicateId,
   MAX_BENDS,
+  nodePositionSchema,
+  nodeSizeSchema,
   spatialCanvasSchema,
   spatialNodeSchema,
 } from './spatial.js'
@@ -252,9 +254,35 @@ describe('canvasEdgeSchema', () => {
   })
 })
 
+describe('node geometry', () => {
+  it('takes a fraction and refuses what JSON cannot carry', () => {
+    for (const schema of [nodePositionSchema, nodeSizeSchema]) {
+      expect(schema.safeParse(1.5).success).toBe(true)
+      for (const value of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+        expect(schema.safeParse(value).success).toBe(false)
+      }
+    }
+  })
+
+  it('refuses a negative size and takes zero, and takes a negative position', () => {
+    expect(nodeSizeSchema.safeParse(-1).success).toBe(false)
+    expect(nodeSizeSchema.safeParse(0).success).toBe(true)
+    expect(nodePositionSchema.safeParse(-1).success).toBe(true)
+  })
+})
+
 describe('spatialCanvasSchema', () => {
   const node1 = { ...baseGeometry, id: 'n1', ...text('a') }
   const node2 = { ...baseGeometry, id: 'n2', ...text('b') }
+
+  it('refuses a comments key: a conversation is the annotation layer, not part of the canvas', () => {
+    const result = spatialCanvasSchema.safeParse({
+      nodes: [node1],
+      edges: [],
+      comments: [{ id: 'c1', x: 0, y: 0, text: 'hi' }],
+    })
+    expect(result.success).toBe(false)
+  })
 
   it('accepts distinct node and edge ids', () => {
     const result = spatialCanvasSchema.safeParse({

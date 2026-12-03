@@ -1,29 +1,26 @@
 import type {
-  MdastLayoutOptions,
+  LayoutRefusal,
   MeasureText,
   ReferenceSeams,
   Scene,
 } from '@kamiazya/whiteboard-canvas-render'
 import {
   type KeyedSvgRender,
-  layoutMdastBlocks,
-  MARKDOWN_THEME_DOCUMENT,
-  renderSceneToKeyedSvg,
-  SPATIAL_THEME_FONT_FAMILY,
+  layoutMarkdownDocumentBlocks,
+  layoutMarkdownDocumentKeyedPicture,
+  type MarkdownDocumentOptions,
   sceneBounds,
 } from '@kamiazya/whiteboard-canvas-render'
 import { hasLoadedFace } from '@kamiazya/whiteboard-canvas-viewer/font-loading'
-import {
-  parseMarkdownBlockLines,
-  parseMarkdownBody,
-  resolveReferences,
-} from '@kamiazya/whiteboard-codec'
 import type { TagLibrary } from '@kamiazya/whiteboard-plugin-visual'
+import { getAppLogger } from './app-logger.js'
 import { outlineBlocks } from './document-outline.js'
+import type { FragmentTable } from './fragment-requests.js'
 import { PREVIEW_PADDING_PX } from './preview-padding.js'
 import type { RailBlock } from './rail-geometry.js'
-import { createEditorAppearance } from './spatial/editor-appearance.js'
+import { requireLayoutCore } from './spatial/require-layout-core.js'
 import type { ResolvedTheme } from './theme.js'
+import { undrawnRefusal } from './undrawn-refusal.js'
 
 export interface RenderMarkdownPreviewOptions {
   readonly measure: MeasureText
@@ -43,10 +40,14 @@ export interface RenderMarkdownPreviewOptions {
    * inherited fill, not here; absent, a miniature takes the light theme.
    */
   readonly theme?: ResolvedTheme
-  /** Renders math blocks (canvas-render's layout seam, threaded verbatim). */
-  readonly renderMath?: MdastLayoutOptions['renderMath']
-  /** Renders diagram fences (canvas-render's layout seam, threaded verbatim). */
-  readonly renderDiagram?: MdastLayoutOptions['renderDiagram']
+  /**
+   * The rendered math blocks and diagram fences, as the table the Rust core
+   * can be handed (`useMarkdownFragments().table`); a source it lacks is
+   * drawn as its fallback and reported to the table's listener. Absent, math
+   * keeps canvas-render's escaped-source placeholder and a diagram fence is a
+   * plain code block, and nothing is reported.
+   */
+  readonly fragments?: FragmentTable
   /**
    * The workspace's tag library, so a board embedded in the note is coloured
    * by intent exactly as the editor colours it (ADR-0040 decision 5).
@@ -54,6 +55,9 @@ export interface RenderMarkdownPreviewOptions {
   readonly tagLibrary?: TagLibrary
 }
 
+// A failed layout still answers an empty scene, but says so: a core that
+// failed to load or threw lands in that catch, and a silent blank would hide it.
+const log = getAppLogger('render-preview')
 /**
  * One top-level block's scroll-sync anchor: its 1-based source start line
  * paired with its top edge in the emitted SVG's own pixel space (viewBox
@@ -70,6 +74,8 @@ export interface RenderedMarkdownPreview {
    * byte-identical document for string consumers (the worker protocol); the groups feed the pane's DOM patcher. */
   readonly keyed: KeyedSvgRender
   readonly anchors: readonly PreviewBlockAnchor[]
+  /** A refusal the picture could not draw (`undrawnRefusal`), for the pane to say in words. */
+  readonly undrawn?: LayoutRefusal
   /**
    * Each top-level block's box, in the SVG's own pixel space — the same
    * origin the anchors use, and from the SAME layout pass, so the rail that
@@ -81,30 +87,28 @@ export interface RenderedMarkdownPreview {
 export { PREVIEW_PADDING_PX }
 
 /**
- * Parse -> layout -> serialize, backing the preview pane. This is the ONLY
- * renderer for markdown in this component: it goes through codec's
- * `parseMarkdownBody` and canvas-render's `layoutMdastBlocks` /
- * `renderSceneToSvg`, the same path CanvasViewer uses for spatial text nodes
- * and export. There is no markdown-to-HTML fallback anywhere in this file —
+ * Parse -> layout -> picture, backing the preview pane. This is the ONLY
+ * renderer for markdown in this component: the Rust core lays the note out
+ * and draws its keyed projection in the same call
+ * (`layoutMarkdownDocumentKeyedPicture`, ADR-0054 A3.4), the backend every
+ * other surface's picture comes from. There is no markdown-to-HTML fallback anywhere in this file —
  * that would be a second renderer and would reintroduce the preview/export
  * drift this migration exists to remove.
  *
- * Total by construction: `parseMarkdownBody` ends in a Zod `.parse()` call
- * and can throw on a tree shape the schema rejects, so a malformed body
- * (e.g. mid-edit) degrades to an empty scene instead of crashing the editor
- * on a keystroke.
+ * Total by construction: a layout that throws (a core that is not there, an
+ * answer the shim refuses) degrades to an empty scene instead of crashing the
+ * editor on a keystroke.
  *
- * `renderMath` / `renderDiagram` come from the host (useMarkdownFragments'
- * cache-backed sync resolvers over the async MathJax/mermaid engines);
- * absent, math keeps canvas-render's documented escaped-source placeholder
- * and a diagram fence renders as a plain code block.
+ * `fragments` comes from the host (useMarkdownFragments' table over the
+ * async MathJax/mermaid engines), as data rather than as the
+ * `renderMath`/`renderDiagram` function seams, which the core cannot be
+ * handed.
  *
  * The SVG plus per-block scroll-sync anchors from the SAME layout pass —
  * anchors derived from a second layout could disagree with what is
- * painted (fragment seams change block heights). Source lines come from
- * codec's position sidecar, index-aligned with the scene's
- * top-level nodes (both map `root.children` 1:1). Empty anchors (an
- * unparseable mid-edit body) tell the caller to keep its proportional
+ * painted (fragment seams change block heights). Source lines come from the
+ * same core answer as the scene, index-aligned with its top-level nodes. Empty
+ * anchors (a layout that failed) tell the caller to keep its proportional
  * fallback.
  */
 export function renderMarkdownPreview(
@@ -115,22 +119,55 @@ export function renderMarkdownPreview(
     background,
     references,
     theme,
-    renderMath,
-    renderDiagram,
+    fragments,
     tagLibrary,
   }: RenderMarkdownPreviewOptions,
 ): RenderedMarkdownPreview {
-  const scene = layoutMarkdownScene(value, {
-    measure,
-    maxWidth,
-    references,
-    theme,
-    renderMath,
-    renderDiagram,
-    tagLibrary,
-  })
-  const keyed = renderSceneToKeyedSvg(scene, { padding: PREVIEW_PADDING_PX, background })
-  return { keyed, anchors: blockAnchors(value, scene), blocks: blockBoxes(scene) }
+  const options = { measure, maxWidth, references, theme, fragments, tagLibrary }
+  const ask = { padding: PREVIEW_PADDING_PX, ...(background === undefined ? {} : { background }) }
+  try {
+    const drawn = layoutMarkdownDocumentKeyedPicture(value, noteOptions(options), ask)
+    // Undefined only for a `section`, which the preview never asks for.
+    if (drawn !== undefined) {
+      const { scene, keyed, blockLines } = drawn
+      const undrawn = undrawnRefusal(scene)
+      return {
+        keyed,
+        anchors: blockAnchors(blockLines, scene),
+        blocks: blockBoxes(scene),
+        ...(undrawn === undefined ? {} : { undrawn }),
+      }
+    }
+  } catch (error) {
+    log.warn('markdown preview layout failed; rendering an empty scene', error)
+  }
+  return { keyed: emptyPage(options, ask), anchors: [], blocks: [] }
+}
+
+/**
+ * The pane's document when the note's layout failed: an empty note in the
+ * pane's own envelope (its padding and paper), so the pane shows a blank
+ * page rather than the last one. Drawn by the core like every other picture;
+ * when no core answers at all, nothing was drawn and the pane gets
+ * `NOTHING_DRAWN`.
+ */
+function emptyPage(
+  options: Parameters<typeof noteOptions>[0],
+  ask: { readonly padding: number; readonly background?: string },
+): KeyedSvgRender {
+  try {
+    return layoutMarkdownDocumentKeyedPicture('', noteOptions(options), ask)?.keyed ?? NOTHING_DRAWN
+  } catch {
+    return NOTHING_DRAWN
+  }
+}
+
+/** The pane's document when no core answered: a constant, not a picture of anything. */
+const NOTHING_DRAWN: KeyedSvgRender = {
+  svg: '<svg xmlns="http://www.w3.org/2000/svg"></svg>',
+  rootOpen: '<svg xmlns="http://www.w3.org/2000/svg">',
+  rootAttrs: { xmlns: 'http://www.w3.org/2000/svg' },
+  groups: [],
 }
 
 /**
@@ -146,8 +183,8 @@ export function layoutMarkdownOutline(
   value: string,
   options: Omit<RenderMarkdownPreviewOptions, 'background'>,
 ): Pick<RenderedMarkdownPreview, 'anchors' | 'blocks'> {
-  const scene = layoutMarkdownScene(value, options)
-  return { anchors: blockAnchors(value, scene), blocks: blockBoxes(scene) }
+  const { scene, blockLines } = layoutMarkdownScene(value, options)
+  return { anchors: blockAnchors(blockLines, scene), blocks: blockBoxes(scene) }
 }
 
 /** Top-level block boxes, shifted onto the SVG's pixel origin like anchors. */
@@ -165,15 +202,9 @@ function blockBoxes(scene: Scene): readonly RailBlock[] {
   }))
 }
 
-function blockAnchors(value: string, scene: Scene): readonly PreviewBlockAnchor[] {
+function blockAnchors(lines: readonly number[], scene: Scene): readonly PreviewBlockAnchor[] {
   if (scene.nodes.length === 0) return []
-  let lines: readonly number[]
-  try {
-    lines = parseMarkdownBlockLines(value)
-  } catch {
-    return []
-  }
-  // The SVG's pixel origin is the padded viewBox top (renderSceneToSvg
+  // The SVG's pixel origin is the padded viewBox top (the core
   // derives viewBox = bounds expanded by padding).
   const originY = sceneBounds(scene).y - PREVIEW_PADDING_PX
   const anchors: PreviewBlockAnchor[] = []
@@ -186,52 +217,56 @@ function blockAnchors(value: string, scene: Scene): readonly PreviewBlockAnchor[
   return anchors
 }
 
-/** The note's scene itself, before the pane pads and keys it. */
-function layoutMarkdownScene(
-  value: string,
-  {
+/**
+ * How a note is laid out for the pane and its rail alike. A page, not an
+ * object: the document theme and the bundled family are the markdown entry's
+ * own, so the minimap rail, which maps THESE blocks, is laid out from the same
+ * metrics as the pane beside it.
+ */
+function noteOptions({
+  measure,
+  maxWidth,
+  references,
+  theme,
+  fragments,
+  tagLibrary,
+}: Omit<RenderMarkdownPreviewOptions, 'background'>): MarkdownDocumentOptions {
+  return {
     measure,
     maxWidth,
-    references,
-    theme,
-    renderMath,
-    renderDiagram,
-    tagLibrary,
-  }: Omit<RenderMarkdownPreviewOptions, 'background'>,
-): Scene {
+    // The app theme an embedded board is painted in, so its miniature
+    // matches the page around it.
+    mode: theme ?? 'light',
+    // A human surface draws the document (ADR-0030 decision 6), so a
+    // board embedded in a note is pencilled or glowing here exactly as
+    // it is on the canvas — the same default the spatial surfaces take.
+    style: 'document',
+    // The note's own prose is measured in the bundled family. A board
+    // EMBEDDED in it declares its theme's family only where a face for it
+    // is held, exactly as `editorLayoutBase` answers for the canvas
+    // surfaces (ADR-0011's invariant).
+    fontAvailable: hasLoadedFace,
+    core: requireLayoutCore(),
+    ...(references !== undefined ? { references } : {}),
+    ...(fragments !== undefined
+      ? { fragments: fragments.fragments, onFragmentsAsked: fragments.onFragmentsAsked }
+      : {}),
+    ...(tagLibrary !== undefined ? { tagLibrary } : {}),
+  }
+}
+
+const EMPTY_NOTE = { scene: { nodes: [] }, blockLines: [] } as const
+
+/** The note's scene and block lines alone, for the rail, which draws no picture. */
+function layoutMarkdownScene(
+  value: string,
+  options: Omit<RenderMarkdownPreviewOptions, 'background'>,
+): { readonly scene: Scene; readonly blockLines: readonly number[] } {
   try {
-    return layoutMdastBlocks(
-      resolveReferences(parseMarkdownBody(value), references?.resolveAlias),
-      {
-        measure,
-        maxWidth,
-        canvasAppearance: createEditorAppearance(theme ?? 'light'),
-        // A human surface draws the document (ADR-0030 decision 6), so a
-        // board embedded in a note is pencilled or glowing here exactly as
-        // it is on the canvas — the same default the spatial surfaces take.
-        style: 'document',
-        fontFamily: SPATIAL_THEME_FONT_FAMILY,
-        // The markdown itself is measured and declared in the bundled
-        // family — no theme names one for a note's own prose. A board
-        // EMBEDDED in it does, and the family it declares must be the
-        // family this realm measured: the theme's only where a face for it
-        // is held, exactly as `editorLayoutBase` answers for the canvas
-        // surfaces (ADR-0011's invariant).
-        fontAvailable: hasLoadedFace,
-        // A page, not an object. This pane runs to a readable measure, where the
-        // node scale — cut so a heading cannot eat a third of a 280px box —
-        // reads timid. Set on `layoutMarkdownScene` rather than at the preview's own
-        // call so the minimap rail, which maps THESE blocks, is laid out from
-        // the same metrics; two scales here would have the rail marking a
-        // document the reader is not looking at.
-        theme: MARKDOWN_THEME_DOCUMENT,
-        ...(references !== undefined ? { references } : {}),
-        ...(renderMath !== undefined ? { renderMath } : {}),
-        ...(renderDiagram !== undefined ? { renderDiagram } : {}),
-        ...(tagLibrary !== undefined ? { tagLibrary } : {}),
-      },
-    )
-  } catch {
-    return { nodes: [] }
+    // Undefined only for a `section`, which the rail never asks for.
+    return layoutMarkdownDocumentBlocks(value, noteOptions(options)) ?? EMPTY_NOTE
+  } catch (error) {
+    log.warn('markdown preview layout failed; rendering an empty scene', error)
+    return EMPTY_NOTE
   }
 }

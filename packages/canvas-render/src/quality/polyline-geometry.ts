@@ -1,3 +1,4 @@
+import { hypot } from '../det-math.js'
 /**
  * The polyline geometry every instrument in this package reads a drawing
  * with: ink inside a box, corners, length, proper crossings, a path that
@@ -9,10 +10,10 @@
  * What it must never be used by is the thing those instruments judge. An
  * oracle that shared a primitive with the router would agree with the
  * router's mistakes by construction — the whole reason the oracles exist
- * is to disagree — so nothing under `layout/` imports this module, and
- * `polyline-geometry.independence.test.ts` fails the first import that
- * does. The router keeps its own `edge-geometry.ts`, `edge-rules.ts`'s
- * `interiorInkThrough` and the crossing sweep; the duplication between
+ * is to disagree — so no production module outside the instruments imports
+ * this module, and `polyline-geometry.independence.test.ts` fails the first
+ * import that does. The router, the Rust core's now, keeps its own geometry
+ * (`edge_geometry.rs`), ink terms and crossing sweep; the duplication between
  * those and this file is the independence, not an oversight.
  */
 
@@ -24,7 +25,7 @@ export type Rect = {
   readonly h: number
 }
 
-export const segmentLength = (a: Point, b: Point): number => Math.hypot(b.x - a.x, b.y - a.y)
+export const segmentLength = (a: Point, b: Point): number => hypot(b.x - a.x, b.y - a.y)
 
 /**
  * One Liang–Barsky slab applied to the open interval `[t0, t1]`: the part of

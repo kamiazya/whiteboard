@@ -11,6 +11,7 @@ import {
   serializeSpatial,
 } from '@kamiazya/whiteboard-codec'
 import type { ExtensionFacets, SpatialCanvas, StoredCoreFacets } from '@kamiazya/whiteboard-model'
+import { codecsReady } from './codec-cores.js'
 
 /** What a markdown document with no declared type is taken to be. */
 const BARE_BODY_TYPE = 'note'
@@ -27,16 +28,19 @@ export interface MarkdownDocumentFileInput {
  * The title is a projection of the workspace name, never stored content, so
  * an unnamed document writes none rather than borrowing its path.
  */
-export function markdownDocumentFile(input: MarkdownDocumentFileInput): Blob {
+export async function markdownDocumentFile(input: MarkdownDocumentFileInput): Promise<Blob> {
   const frontmatter: OkfMarkdownFrontmatter = {
     ...(input.coreFacets ?? { type: BARE_BODY_TYPE }),
     ...(input.name ? { title: input.name } : {}),
     facets: input.facets,
   }
-  return new Blob([serializeOkf({ frontmatter, body: input.body })], { type: 'text/markdown' })
+  await codecsReady()
+  const markdown = serializeOkf({ frontmatter, body: input.body })
+  return new Blob([markdown], { type: 'text/markdown' })
 }
 
 /** An image is written as an `asset:` reference to the workspace's file, not as bytes. */
-export function spatialDocumentFile(canvas: SpatialCanvas): Blob {
+export async function spatialDocumentFile(canvas: SpatialCanvas): Promise<Blob> {
+  await codecsReady()
   return new Blob([serializeSpatial(canvas, 'extended')], { type: 'application/json' })
 }

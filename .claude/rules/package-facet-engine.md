@@ -11,7 +11,9 @@ paths:
   `FacetPlugin` shapes (definition-time grammar checks throw — programmer
   error, not data).
 - `createFacetRegistry`: per-plugin-id collision check, `targetsOf`,
-  write-side validation (`validateFacetWrite`, ADR-0013 decision 6) and
+  write-side validation (`validateFacetWrite`, ADR-0013 decision 6; a refusal
+  carries its stage as data in `refusal` beside the message; the daemon no longer
+  judges through it, the Rust core does, and the browser keeps this one, q47) and
   read-side compat resolution (`resolveFacetPayload`, decision 7 — stepwise
   chain, drop-not-fail, newer-than-registered preserved). `facetForm(key)`
   answers the derived editor form, and lives here rather than at each
@@ -121,6 +123,37 @@ paths:
   ADR-0013 decision 8: when views and slots land, neither the type nor any
   asset moves.
 
+- The asset schemas are GENERATED: `themeTokensSchema`, `iconAssetSchema`,
+  `stencilAssetSchema` and `namespacedIdSchema` come from
+  `contracts/facets/engine/engine.schema.json` through `cargo xtask codegen`,
+  into `src/generated/engine.zod.ts` beside the Rust types of
+  `crates/core/facet-engine`. Edit the contract, not the output;
+  `theme-tokens.ts` and `stencil.ts` keep their public names and the
+  `z.input` types. `engine.contract.test.ts` pins every observable of them:
+  accepted and stripped payloads, each refusal's code, message, path and order
+  (the fill and icon unions' branches included), the JSON Schema each
+  publishes, and the inferred types. The facet patterns are the engine's spelled
+  again by the generator, held equal by that test; `plugin-visual`'s contract
+  restates the stencil as `LibraryStencil`, since a contract cannot yet name
+  another's definition.
+
+## The manifest: a plugin as data
+
+`contracts/plugin/plugin-manifest.schema.json` (Zod in
+`src/generated/plugin-manifest.zod.ts`, Rust in `crates/core/facet-engine`)
+describes a plugin as data: id, facets, editor declarations, compat entries,
+and the NAMES of what only code can be (a payload schema, a catalog loader, an
+asset table, a migration). `src/manifest.ts`'s `pluginFromManifest(manifest,
+host)` parses the manifest, then calls `defineFacet` / `definePlugin`, so every
+definition-time check runs; a name the host does not supply throws at load.
+Every object refuses unknown keys. `SegmentedOption.value` is a string here
+though the engine type also admits `null`: no bundled plugin clears a facet from
+a segment, and a manifest does not declare one. The contract restates the
+segment, version and namespaced-id grammars and the glyph silhouettes;
+`manifest.test.ts` holds them equal to `facet-grammar.ts`, `defineFacet` and
+`FACET_GLYPH_SHAPES`, and the Rust matchers (`facet_segment`, `version_tag`,
+`schema_ref`) are in `checks.rs`.
+
 ## What does NOT belong here
 
 - The `facets` bucket schemas — those are model's (`extensionFacetsSchema`).
@@ -179,3 +212,59 @@ paths:
   editor's derived form depends on that (its draft keeps a previous
   variant's field). An agent writer that must refuse one asks
   `firstUnrecognizedKey(sent, parsed)`, as server-core's `facet-write.ts` does.
+
+## The Rust twin of the write path (ADR-0054, step 6, S6)
+
+`crates/core/facet-engine`'s `schema` and `registry` modules answer what
+`validateFacetWrite`, `targetsOf` and `assetRefsOf` answer, and read the same
+contract files the generated Zod comes from: a plugin's payload schemas are
+data (owner decision q41), judged by an interpreter of the contract dialect, in
+the issues' path and code and order and not in their message (q43). The export is
+`facet_bucket_check` (S8, below), which server-core's `facetWriterFor` asks through the core a realm installs (`installFacetWriteCore`); no switch is left (stage 4).
+
+- **The oracle is Zod's own behaviour, not the contract's text.** Two recordings
+  hold it, both regenerated with `WHITEBOARD_RECORD_ORACLE=1` and both asked again
+  by a test that fails when today's TypeScript stops equalling them:
+  `src/oracle/contract-schemas.jsonl` (written through `src/test-utils/contract-schemas-oracle.ts`,
+  the engine contract's asset schemas and the plugin manifest) and, in
+  `plugin-visual`, `src/oracle/facet-write.jsonl`. The encoding and the damaged-input
+  generator are `packages/model/src/test-utils/schema-oracle.ts` and `broken-variants.ts`.
+- **A change to a contract's constructs moves three things**: the dialect's parse in
+  `crates/xtask`, the emitters, and the interpreter in `crates/core/facet-engine/src/schema`,
+  which refuses a keyword it does not know by name, so a new keyword fails
+  `crates/core/plugin-visual/tests/contract_drift.rs` rather than being judged with
+  a rule quietly missing.
+- Findings about Zod 4.6.7 that the first draft got wrong (a list past its bound is
+  refused alone, length checks run on any value with a `length`, ...) are in
+  `docs/contributing/parity/facet-engine.md`.
+
+### Loading a plugin from its files (S7)
+
+`plugin::build` is the Rust counterpart of `pluginFromManifest` plus
+`createFacetRegistry`, for ONE plugin, over JSON text: `manifest::read` judges
+the manifest by the `PluginManifest` definition and decodes it (editor and
+compat stay `None`), every asset entry is judged by `ThemeTokens`, `IconAsset`
+or `StencilAsset` under its registered id (`<plugin>.<name>`), and each bundled
+stencil's facet payloads are checked against the facet they name, as
+`assertStencilPayloadsValid` does. `ENGINE_HOST` and `engine_contracts()` are
+what the engine's own contracts need; the plugin's `Host` rides beside them. The
+JSON is read by `whiteboard_model::json` (`serde_json` sorts keys), so an asset's
+order is the file's. Not built yet: compat (`resolve_facet_payload`), the derived
+form, several plugins and the specimen-icon check.
+
+### The bucket, and a workspace's library (S8)
+
+`partition::partition` is `partitionFacetWrites` in Rust: the bucket key by key in
+the order it is given, the facet's targets (`targets_of`, for any version of a
+registered key), the registry's own write check, then `first_unrecognized_key`;
+the first refusal wins, a null payload deletes and is judged by nothing. The walk
+for a stripped key keeps the TypeScript's `key in parsed`, so a key spelt like an
+`Object.prototype` member (`constructor`, `toString`, ...) is never reported, which
+`OBJECT_PROTOTYPE` records and `crates/core/facet-engine/tests/partition.rs` holds; `__proto__` is refused
+before a payload is judged, in the shim. `Registry::validate_facet_write_with`
+registers asset ids for one call after the registry's own, which is how a
+workspace's stencils (`workspace.<name>`) are known without the registry being
+rebuilt, and `judge_workspace_stencil` / `compose_library` judge a library a
+stencil at a time (name, the engine's shape, each facet payload), the refused ones
+dropped, as `composeWorkspaceStencils` does. Which facet carries the library
+(`visual.stencils/v0`) is a plugin's declaration and is named by the wasm export,

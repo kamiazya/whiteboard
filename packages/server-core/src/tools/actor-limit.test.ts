@@ -2,8 +2,8 @@ import { OKF_ACTOR_MAX_CHARS, okfActorInputSchema } from '@kamiazya/whiteboard-m
 import { describe, expect, it } from 'vitest'
 import { apiErrorReason } from '../api-errors.js'
 import { createServer } from '../create-server.js'
-import { loadDocument } from '../document-io.js'
 import { makeTestDeps } from '../test-utils/make-test-deps.js'
+import { readStoredDocument } from '../test-utils/stored-document.js'
 import { inMemoryDocumentTeardown } from '../test-utils/unused-document-teardown.js'
 import { bodyEditInputSchema } from './body-edit.js'
 import { canvasEditInputSchema } from './canvas-edit-ops.js'
@@ -12,7 +12,7 @@ import { documentSetInputSchema } from './document-set.js'
 import { createThreadEditTool } from './thread-edit.js'
 import { createWorkspaceEditTool, workspaceEditInputSchema } from './workspace-edit.js'
 
-const WS = 'ws-actors'
+const WS = '01AYWE9XE9P0ZNZBTT9Q4RE1HH'
 const DOC = '01H8XJZ9K5N4M3P2Q1R0S9T8V8'
 /**
  * Characters a snapshot cannot compress away, so what is stored measures the
@@ -83,16 +83,6 @@ const WRITERS: ReadonlyArray<readonly [string, (actor: string) => unknown]> = [
         mode: 'propose',
         author,
         ops: [{ op: 'node.remove', id: 'n1' }],
-      }),
-  ],
-  [
-    'wb_canvas_edit comment.add author',
-    (author) =>
-      canvasEditInputSchema.safeParse({
-        workspaceId: WS,
-        documentId: DOC,
-        mode: 'apply',
-        ops: [{ op: 'comment.add', comment: { text: 'hi', x: 0, y: 0, author } }],
       }),
   ],
   [
@@ -171,7 +161,7 @@ describe('a batch actor stamped on every op', () => {
     let total = 0
     for (const result of out.results) {
       if (!('documentId' in result) || typeof result.documentId !== 'string') continue
-      const { doc } = await loadDocument(deps, WS, result.documentId)
+      const { doc } = await readStoredDocument(deps, WS, result.documentId)
       total += doc.export({ mode: 'snapshot' }).byteLength
     }
     // The subject is present: every op wrote a document carrying the stamp.

@@ -13,7 +13,7 @@
 // jsdom + fake-indexeddb: this suite drives page wiring over IndexedDB
 // persistence with the spatial editor mocked — no browser layout or input
 // fidelity at stake. The real-IDB contract stays pinned by the four
-// browser-mode keeper suites (see loro-store.browser.test.tsx).
+// browser-mode keeper suites (see idb-document-store.browser.test.tsx).
 import 'fake-indexeddb/auto'
 import type { SpatialCanvas } from '@kamiazya/whiteboard-model'
 import {
@@ -26,13 +26,12 @@ import {
 } from '@testing-library/react'
 import { createMemoryRouter, RouterProvider } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { BrowserDocumentIndex } from '../lib/browser-document-index.js'
 import {
   IdbDefaultDocumentPointer,
   idbContentClock,
   listBrowserDocuments,
 } from '../lib/browser-document-summary.js'
-import { FoldingBrowserIndex } from '../lib/folding-browser-index.js'
-import { LoroStore } from '../lib/loro-store.js'
 import type { EditorCommand } from '../lib/spatial/commands.js'
 import {
   clearWhiteboardDb,
@@ -71,7 +70,7 @@ const { BrowserDocumentPage } = await import('./BrowserDocumentPage.js')
 // The address bar names a document by PATH; the store's default pointer names
 // it by id. Every URL assertion below goes through this so the two are never
 // silently conflated.
-async function pathOf(store: FoldingBrowserIndex, documentId: string): Promise<string> {
+async function pathOf(store: BrowserDocumentIndex, documentId: string): Promise<string> {
   const found = (await listBrowserDocuments(store)).find((row) => row.documentId === documentId)
   if (found === undefined) throw new Error(`no document ${documentId}`)
   return found.path
@@ -102,15 +101,14 @@ describe('BrowserDocumentPage browser Back/Forward (browser — real IndexedDB)'
   })
 
   it('Back returns to the first canvas and Forward returns to the second', async () => {
-    const store = new FoldingBrowserIndex()
+    const store = new BrowserDocumentIndex()
     // Seeded before mount, the way the document browser creates them: the
     // editor creates nothing itself any more, and an in-place switch resolves
     // the URL against the documents the controller has already listed.
     const { createSeededDocument } = await import('../lib/create-seeded-document.js')
-    const loro = new LoroStore()
     const clock = idbContentClock()
-    const seededA = await createSeededDocument(store, loro, clock)
-    const seededB = await createSeededDocument(store, loro, clock)
+    const seededA = await createSeededDocument(store, clock)
+    const seededB = await createSeededDocument(store, clock)
     await new IdbDefaultDocumentPointer().set(seededA.documentId)
     const router = createMemoryRouter(
       [

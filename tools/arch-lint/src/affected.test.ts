@@ -274,6 +274,7 @@ describe('the Cargo workspace is scoped by path, not by the pnpm graph', () => {
     expect(result.everything, result.reasons.join('\n')).toBe(false)
     expect(result.jobs.rust?.run).toBe(true)
     expect(result.jobs['rust-fuzz-pr']?.run).toBe(true)
+    expect(result.jobs['rust-cross-target']?.run).toBe(true)
     expect(result.jobs.rust?.reason).toContain(path)
     for (const id of ['test-unit', 'test-jsdom', 'test-browser']) {
       expect(result.jobs[id]?.run, id).toBe(false)
@@ -282,7 +283,7 @@ describe('the Cargo workspace is scoped by path, not by the pnpm graph', () => {
 
   it('skips the Rust jobs for a change that reaches no Rust path, and says why', () => {
     const result = plan(['apps/web/src/App.tsx', 'docs/reference/x.md'])
-    for (const id of ['rust', 'rust-fuzz-pr']) {
+    for (const id of ['rust', 'rust-cross-target', 'rust-fuzz-pr']) {
       expect(result.jobs[id]?.run, id).toBe(false)
       expect(result.jobs[id]?.projects).toBeNull()
       expect(result.jobs[id]?.reason).toMatch(/none of .*crates.* changed/)
@@ -453,7 +454,9 @@ describe('every package, project and job is reachable by some rule', () => {
     const jobIds = new Set(ciJobs.map((job) => job.id))
     for (const p of real.projects) {
       expect(jobIds.has(p.job), `${p.name} -> ${p.job}`).toBe(true)
-      expect([...affected.PROJECT_JOBS, 'verify']).toContain(p.job)
+      // `verify` runs mcp-smoke after a build; `rust` runs the wasm
+      // differential after the wasm build, scoped by path like the job.
+      expect([...affected.PROJECT_JOBS, 'verify', 'rust']).toContain(p.job)
     }
   })
 
@@ -518,6 +521,21 @@ describe('every package, project and job is reachable by some rule', () => {
     for (const id of ['test-unit', 'test-jsdom', 'test-browser', 'widget-smoke']) {
       expect(result.jobs[id]?.run, id).toBe(false)
     }
+  })
+
+  it.each([
+    'packages/canvas-render/src/layout/canvas-switch.ts',
+    'packages/canvas-render/src/references/wire.ts',
+    'packages/canvas-render/src/theme/spatial-theme.ts',
+    'packages/canvas-render/src/measure.ts',
+  ])('runs the Rust jobs, where the scoreboards run, for request-building %s', (path) => {
+    const result = affected.planScope({
+      changes: [{ path, status: 'M' }],
+      event: 'pull_request',
+      ...real,
+    })
+    expect(result.everything, result.reasons.join('\n')).toBe(false)
+    expect(result.jobs.rust?.run).toBe(true)
   })
 
   it("still has apps/web's test-file inventory, the reason TEST_INVENTORY_READERS exists", () => {

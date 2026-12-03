@@ -1,6 +1,7 @@
 import type { CanvasEdge, SpatialCanvas, SpatialNode } from '@kamiazya/whiteboard-model'
 import { isFrame, nodeAtEnd } from '@kamiazya/whiteboard-model'
 import type { ResolvedEdgeNode, Scene, TextRunNode } from '@kamiazya/whiteboard-scene'
+import { compareNumbers } from '../det-math.js'
 import { sceneBounds } from '../scene-bounds.js'
 import {
   bends,
@@ -21,11 +22,11 @@ import { area, contains, overlapArea, type Rect, rectOf, round2 } from './rect.j
  * "can a model draw an architecture diagram" from a verdict on the store
  * into a distance from a drawing someone would put in a report.
  *
- * Read from geometry only. The layout's own scorers (`edge-rules.ts`'s
+ * Read from geometry only. The layout's own scorers (`edge_rules.rs`'s
  * penalties, tidy's overlap test) are never consulted, so a rule that is
  * wrong cannot pass by agreeing with itself. The polyline geometry is
  * `polyline-geometry.ts`, shared with the scoreboards' oracles and, by a
- * guarded contract, with nothing under `layout/`.
+ * guarded contract, with no production module outside the instruments.
  *
  * DEBT metrics target zero and each names a thing a reader would call a
  * mistake. PRICE metrics have no target: an edge that goes around a box
@@ -253,7 +254,7 @@ function unevenGapsAlong(
   start: (r: Rect) => number,
   extent: (r: Rect) => number,
 ): number {
-  const sorted = [...boxes].sort((a, b) => band(a) - band(b))
+  const sorted = [...boxes].sort((a, b) => compareNumbers(band(a), band(b)))
   const bands: Rect[][] = []
   for (const r of sorted) {
     const current = bands[bands.length - 1]
@@ -266,7 +267,7 @@ function unevenGapsAlong(
   }
   let uneven = 0
   for (const members of bands) {
-    const along = [...members].sort((a, b) => start(a) - start(b))
+    const along = [...members].sort((a, b) => compareNumbers(start(a), start(b)))
     const gaps: number[] = []
     for (let i = 1; i < along.length; i++) {
       const prev = along[i - 1] as Rect

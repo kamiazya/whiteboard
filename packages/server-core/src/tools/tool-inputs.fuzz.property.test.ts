@@ -32,7 +32,7 @@ import {
   extensionFacetsSchema,
   nodeIdSchema,
   workspaceAddressInputSchema,
-  workspaceIdSchema,
+  workspaceCanonicalIdSchema,
 } from '@kamiazya/whiteboard-model'
 import {
   afterAllFloor,
@@ -104,7 +104,10 @@ type Passage = (typeof PASSAGES)[number]
 const passages = fc.constantFrom(...PASSAGES)
 const OKF_NOTE = '---\ntype: note\ntags: [a]\n---\n# Title\n\nA body.\n'
 const override = (path: string, schema: z.ZodTypeAny): fc.Arbitrary<unknown> | undefined => {
-  if (sameSchema(schema, workspaceIdSchema) || sameSchema(schema, workspaceAddressInputSchema)) {
+  if (
+    sameSchema(schema, workspaceCanonicalIdSchema) ||
+    sameSchema(schema, workspaceAddressInputSchema)
+  ) {
     return fc.constantFrom(WORKSPACE_ID, WORKSPACE_ID, WORKSPACE_ID, 'nowhere', 'me/nowhere')
   }
   if (sameSchema(schema, documentIdSchema)) {
@@ -245,12 +248,25 @@ const shapeFor: Record<string, (input: fc.Arbitrary<unknown>) => fc.Arbitrary<un
       fc.record({ node: facetsByTarget.node, edge: facetsByTarget.edge }),
     ),
   wb_version_restore: (inputs) =>
-    // The one saved version is the board's.
-    mostly(inputs, (input: object) => ({
-      ...inSeededWorkspace(input),
-      documentId: SPATIAL_ID,
-      versionId: 'v1',
-    })),
+    // The one saved version is the board's, restored onto a path of its own.
+    // An in-place restore writes through the workspace record, which this
+    // seeding holds only as a refusing double, and a subtree rollback needs a
+    // workspace-scoped version it does not save: steered at neither, the row
+    // answered 9 to 22 draws in 100 and fell under the floor on a CI seed.
+    // The path is fresh per draw because the live documents outlive a draw:
+    // a second restore onto one path overwrites through the record too.
+    // The unshaped quarter keeps both refusals reachable.
+    mostly(
+      inputs,
+      (input: object, fresh) => ({
+        ...inSeededWorkspace(input),
+        documentId: SPATIAL_ID,
+        versionId: 'v1',
+        targetPath: `restored-${fresh}`,
+        subtree: undefined,
+      }),
+      fc.nat(),
+    ),
   // Every document named is one the workspace holds.
   wb_version_save: (inputs) =>
     mostly(inputs, (input: { documentIds: string[] }) => {
@@ -306,14 +322,7 @@ shapeFor.wb_thread_edit = (inputs) =>
   }))
 
 /** What `wb_canvas_edit` refuses under `mode: 'propose'`: verbs with no single anchor to follow. */
-const UNPROPOSABLE = new Set([
-  'tidy',
-  'region.set',
-  'comment.add',
-  'comment.resolve',
-  'node.lock',
-  'edge.lock',
-])
+const UNPROPOSABLE = new Set(['tidy', 'region.set', 'node.lock', 'edge.lock'])
 const TEXT_NODE_PATCH_FIELDS = new Set(['x', 'y', 'width', 'height', 'color', 'text'])
 const SEEDED_NODES = new Set(['n1', 'n2', 'g1'])
 
@@ -380,13 +389,6 @@ function fitCanvasOp(op: Fields, facets: { node: Fields; edge: Fields }): Fields
     case 'node.remove':
     case 'node.lock':
       return { ...targeted, id: 'n1' }
-    case 'comment.resolve':
-      return { ...targeted, id: 'c1' }
-    case 'comment.add': {
-      // About a node the board has, so the server anchors it there.
-      const { targetEdgeId: _edge, ...comment } = op.comment as Fields
-      return { ...op, comment: { ...comment, targetNodeId: 'n1' } }
-    }
     case 'edge.patch':
       return { ...targeted, id: 'e1', patch: fitElement(op.patch, edgeEnd, facets.edge) }
     case 'edge.remove':
@@ -502,8 +504,6 @@ const OP_REACH: Record<string, OpReach> = {
   'wb_canvas_edit/node.lock': 'answers',
   'wb_canvas_edit/edge.lock': 'answers',
   'wb_canvas_edit/tidy': 'answers',
-  'wb_canvas_edit/comment.add': 'answers',
-  'wb_canvas_edit/comment.resolve': 'answers',
   'wb_canvas_edit/region.set': 'answers',
   'wb_thread_edit/thread.add': 'answers',
   'wb_thread_edit/message.add': 'answers',

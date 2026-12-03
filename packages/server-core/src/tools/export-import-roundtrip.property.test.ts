@@ -16,7 +16,7 @@ import { createDocumentSetOperation } from './document-set.js'
 import { exportOkf } from './export-okf.js'
 
 const DOCUMENT_ID = '01H8XJZ9K5N4M3P2Q1R0S9T8V7'
-const WORKSPACE_ID = 'ws-1'
+const WORKSPACE_ID = '01ZVM89A4A1V9FS03Z9J64KEK1'
 
 /**
  * YAML has no distinct `-0` literal (it round-trips through the parser as
@@ -56,8 +56,8 @@ function containsProtoKey(value: unknown): boolean {
   return false
 }
 
-// Extension facet payloads must stay yaml-safe (see codec's
-// yaml-safe.ts) — jsonValue() already excludes undefined/NaN/bigint/
+// Extension facet payloads must stay yaml-safe (the core's
+// writer refuses anything else) — jsonValue() already excludes undefined/NaN/bigint/
 // function/symbol, so extensionFacetsArbitrary is already a yaml-safe
 // generator; no separate "yaml-safe" arbitrary is needed here.
 //

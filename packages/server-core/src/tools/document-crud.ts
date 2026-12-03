@@ -1,12 +1,11 @@
 import { hasOkfFrontmatter } from '@kamiazya/whiteboard-codec'
-import { writeDocumentKind } from '@kamiazya/whiteboard-loro-adapter'
 import {
   generateDocumentId,
   messageOf,
   namespaceHandleSchema,
   parseWorkspaceAddress,
   SINGLE_PERSON_NAMESPACE,
-  workspaceIdSchema,
+  workspaceCanonicalIdSchema,
   workspaceSegmentSchema,
 } from '@kamiazya/whiteboard-model'
 import {
@@ -15,9 +14,8 @@ import {
   isWorkspaceSegmentTakenError,
   WorkspaceNotFoundError,
 } from '@kamiazya/whiteboard-ports'
-import { LoroDoc } from 'loro-crdt'
 import type { z } from 'zod'
-import { saveDocumentSnapshot } from '../document-io.js'
+import { withNewDocument } from '../document-session.js'
 import { getLogger } from '../log.js'
 import type { ServerDeps } from '../server-deps.js'
 import { callerNamespaceOf } from './caller-namespace.js'
@@ -95,8 +93,7 @@ function segmentToMint(handle: string, namespace: string): string {
  * chooses, and the handle the caller sent is filed as its `segment`.
  *
  * A handle that cannot BE a segment is refused rather than minted with none
- * — see `WorkspaceSegmentUnusableError` for why that is not the same choice
- * migration 0019 makes when backfilling workspaces that already exist.
+ * — see `WorkspaceSegmentUnusableError`.
  */
 async function mintWorkspace(deps: ServerDeps, handle: string): Promise<string> {
   // The flag has always been an IDEMPOTENT bootstrap — a no-op when the
@@ -217,9 +214,10 @@ async function fillCreatedDocument(
     // the document to be conjured on first write, and nothing could then say
     // what a document is: there is no document yet to ask. The kind is
     // written once, at birth.
-    const doc = new LoroDoc()
-    writeDocumentKind(doc, input.kind)
-    await saveDocumentSnapshot(deps, workspaceId, documentId, doc)
+    await withNewDocument(deps, workspaceId, documentId, async (session) => {
+      session.write([{ op: 'writeDocumentKind', args: { kind: input.kind } }])
+      await session.save()
+    })
 
     // A body is written by DELEGATING to `document.set` rather than by
     // repeating what it does. Its write is not a one-liner — it parses OKF,
@@ -255,10 +253,14 @@ export async function wbDocumentCreate(
   // dropped. A schema only guarantees what something actually runs.
   const input = wbDocumentCreateInputSchema.parse(rawInput)
 
-  // Without `createWorkspace` the address must already name a workspace, and
-  // one that is not even an id (an unresolved `<namespace>/<segment>`) names
-  // none: refused here as unknown, before the keeper's own id parse sees it.
-  if (input.createWorkspace !== true && !workspaceIdSchema.safeParse(input.workspaceId).success) {
+  // Without `createWorkspace` the address must already name a workspace, so
+  // it arrives here resolved to its canonical id; anything else (a segment or
+  // `<namespace>/<segment>` nothing answered to) names none and is refused
+  // here as unknown, before the keeper's own id parse sees it.
+  if (
+    input.createWorkspace !== true &&
+    !workspaceCanonicalIdSchema.safeParse(input.workspaceId).success
+  ) {
     throw new WorkspaceNotFoundForCallerError(
       input.workspaceId,
       'create',

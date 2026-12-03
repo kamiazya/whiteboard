@@ -29,7 +29,7 @@ describe('ExtensionConnectOption', () => {
       <ExtensionConnectOption settingsStore={createUserSettingsStore()} hello={async () => null} />,
     )
     const link = await screen.findByRole('link', { name: 'How to connect a daemon' })
-    expect(link.getAttribute('href')).toContain('docs/how-to/connect-to-local-daemon.md')
+    expect(link.getAttribute('href')).toContain('docs/how-to-guides/connect-to-local-daemon.md')
     expect(screen.getByText(/install the whiteboard extension/i)).toBeTruthy()
     expect(screen.queryByRole('button')).toBeNull()
   })

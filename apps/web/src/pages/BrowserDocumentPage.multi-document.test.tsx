@@ -18,7 +18,7 @@
 // jsdom + fake-indexeddb: this suite drives page wiring over IndexedDB
 // persistence with the spatial editor mocked — no browser layout or input
 // fidelity at stake. The real-IDB contract stays pinned by the four
-// browser-mode keeper suites (see loro-store.browser.test.tsx).
+// browser-mode keeper suites (see idb-document-store.browser.test.tsx).
 import { textNode } from '@kamiazya/whiteboard-model/test-utils'
 import 'fake-indexeddb/auto'
 import type { SpatialCanvas } from '@kamiazya/whiteboard-model'
@@ -26,13 +26,12 @@ import { act, cleanup, configure, screen, waitFor } from '@testing-library/react
 import type { ReactElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { documentPath } from '../lib/app-routes.js'
+import { BrowserDocumentIndex } from '../lib/browser-document-index.js'
 import {
   IdbDefaultDocumentPointer,
   idbContentClock,
   listBrowserDocuments,
 } from '../lib/browser-document-summary.js'
-import { FoldingBrowserIndex } from '../lib/folding-browser-index.js'
-import { LoroStore } from '../lib/loro-store.js'
 import type { EditorCommand } from '../lib/spatial/commands.js'
 import { BROWSER_DEFAULT_ADDRESS } from '../test-utils/browser-default-address.js'
 import {
@@ -68,12 +67,11 @@ const render = (ui: ReactElement) => renderPage(ui, { probe: true })
  * a [[reference]]). A document created behind the controller's back is not
  * in that list and the navigation would be a no-op.
  */
-async function seedTwoDocuments(store: FoldingBrowserIndex): Promise<[string, string]> {
+async function seedTwoDocuments(store: BrowserDocumentIndex): Promise<[string, string]> {
   const { createSeededDocument } = await import('../lib/create-seeded-document.js')
-  const loro = new LoroStore()
   const clock = idbContentClock()
-  const a = await createSeededDocument(store, loro, clock)
-  const b = await createSeededDocument(store, loro, clock)
+  const a = await createSeededDocument(store, clock)
+  const b = await createSeededDocument(store, clock)
   await new IdbDefaultDocumentPointer().set(a.documentId)
   return [a.path, b.path]
 }
@@ -101,7 +99,7 @@ const { BrowserDocumentPage } = await import('./BrowserDocumentPage.js')
 
 // The switcher addresses a document by PATH; the store's default pointer and
 // every persistence helper here address it by id. This is the one conversion.
-async function pathOf(store: FoldingBrowserIndex, documentId: string): Promise<string> {
+async function pathOf(store: BrowserDocumentIndex, documentId: string): Promise<string> {
   const found = (await listBrowserDocuments(store)).find((row) => row.documentId === documentId)
   if (found === undefined) throw new Error(`no document ${documentId}`)
   return found.path
@@ -133,7 +131,7 @@ describe('BrowserDocumentPage multi-canvas UI (real IndexedDB)', () => {
   })
 
   it('edits A, switching to empty B and back to A restores the edited node', async () => {
-    const store = new FoldingBrowserIndex()
+    const store = new BrowserDocumentIndex()
     const [pathA, pathB] = await seedTwoDocuments(store)
     render(<BrowserDocumentPage store={store} />)
     await waitFor(() => expect(screen.getByTestId('spatial-editor-container')).toBeTruthy())
@@ -205,7 +203,7 @@ describe('BrowserDocumentPage multi-canvas UI (real IndexedDB)', () => {
   })
 
   it('persists an edit made inside the 300ms debounce before switching canvas', async () => {
-    const store = new FoldingBrowserIndex()
+    const store = new BrowserDocumentIndex()
     const [, pathB] = await seedTwoDocuments(store)
     render(<BrowserDocumentPage store={store} />)
     await waitFor(() => expect(screen.getByTestId('spatial-editor-container')).toBeTruthy())

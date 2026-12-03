@@ -9,7 +9,7 @@ Docs, code, and tests stay in sync **within the same change**. A user-visible be
 
 ## Audience split & language (project rules)
 
-- **`./docs/**` = USER-facing only**, Diátaxis (tutorials / how-to / reference / explanation).
+- **`./docs/**` = USER-facing only**, Diátaxis (tutorials / how-to-guides / reference / explanation).
 - **Developer/contributor docs = OSS convention at repo root**: `README.md`, `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `.github/` templates, etc. Never put contributor guides under `./docs`.
 - **Language: English** for everything under `docs/`, `README`, `SECURITY`, `CONTRIBUTING`, `.github` (local `tmp/` notes may differ).
 

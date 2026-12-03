@@ -4,28 +4,27 @@ import { describe, expect, it } from 'vitest'
  * Every production module of this package sits in one rank, and a module
  * imports its own rank or one below it:
  *
- *   theme < highlight < leaf < quality < legend < engines < ink
- *     < scene-bounds < layout < svg < surface
+ *   theme < highlight < leaf < quality < engines < ink
+ *     < scene-bounds < layout < surface
  *
  * `theme/` decides appearance and geometry tokens and reads nothing else;
  * `highlight/` tokenises a code fence; `leaf` is everything that reads no
- * other stage (references, tags, the vendored line-breaker, the small root
- * helpers, the legend's measurements); `quality/` scores a drawing;
- * `legend/` lays out the legend panel; `engines` are `layout/edges/` and
- * `layout/nodes/`, which `layout/layer-boundary.test.ts` keeps free of each
- * other; `ink` is `layout/ink/`, which draws on both; `scene-bounds` is the
+ * other stage (references, tags, the generated
+ * contract types, the small root helpers, the legend's measurements, a
+ * drawn edge's path in `edge-path/`);
+ * `quality/` scores a drawing;
+ * `engines` is the core's contract — the request and answer types of each
+ * entry and the `LayoutCore` that names them, root files all, since the
+ * routing TypeScript that was `layout/edges/` is deleted; `ink` is `ink/`; `scene-bounds` is the
  * root module that knows how far a drawn node or edge reaches, so it sits
- * above the ink it measures and below the composers and the SVG backend that
- * ask it; `layout` composes the scene; `svg` draws it; `surface` is what a
- * consumer calls on a finished scene and nothing in the pipeline reads.
+ * above the ink it measures and below the layout that asks it; `layout` asks
+ * the Rust core for the scene and its picture (ADR-0054 step 7); `surface` is
+ * what a consumer calls on a finished scene and nothing in the pipeline reads.
  *
- * Ranking is by role, not only by directory, because three files sit in a
- * directory whose rank is not theirs: `legend/legend-geometry.ts` reads
- * nothing and `scene-bounds` reads it, while `quality/drawing-score.ts` reads
- * `scene-bounds`. Left at directory grain that is a loop
- * legend -> quality -> scene-bounds -> legend no per-file check sees.
- * `layout/seed.ts` is the id-keyed random primitive: it reads nothing, and
- * `layout/ink` and `layout/node-box.ts` both draw from it.
+ * Ranking is by role, not only by directory, because two files sit in a
+ * directory whose rank is not theirs: `quality/drawing-score.ts` reads
+ * `scene-bounds`, which reads `legend/legend-geometry.ts`; and `ink/seed.ts`
+ * is the id-keyed random primitive, which reads nothing.
  *
  * A file in a ranked directory inherits its rank. A root file must be named
  * in `ROOT_FILES`, so a new one is placed on purpose: one in none fails
@@ -48,38 +47,36 @@ const LAYERS = [
   'highlight',
   'leaf',
   'quality',
-  'legend',
   'engines',
   'ink',
   'scene-bounds',
   'layout',
-  'svg',
   'surface',
 ] as const
 type Layer = (typeof LAYERS)[number]
 
 const rank = (layer: Layer): number => LAYERS.indexOf(layer)
 
-/** Longest prefix wins, so `layout/edges/` is resolved before `layout/`. */
+/** Longest prefix wins, so a subdirectory is resolved before its parent. */
 const DIRECTORY_LAYERS: Readonly<Record<string, Layer>> = {
   theme: 'theme',
   highlight: 'highlight',
   references: 'leaf',
   tags: 'leaf',
-  vendor: 'leaf',
+  generated: 'leaf',
   quality: 'quality',
-  legend: 'legend',
-  'layout/edges': 'engines',
-  'layout/nodes': 'engines',
-  'layout/ink': 'ink',
+  legend: 'leaf',
+  ink: 'ink',
+  'edge-path': 'leaf',
   layout: 'layout',
-  svg: 'svg',
+  // The MCP Apps widget's picture contract: what a consumer receives once a
+  // scene is drawn, read by nothing in the pipeline.
+  picture: 'surface',
 }
 
 /** A file whose role differs from its directory's; each reason is in the header. */
 const FILE_LAYERS: Readonly<Record<string, Layer>> = {
-  'legend/legend-geometry.ts': 'leaf',
-  'layout/seed.ts': 'leaf',
+  'ink/seed.ts': 'leaf',
   'quality/drawing-score.ts': 'surface',
 }
 
@@ -88,21 +85,48 @@ const FILE_LAYERS: Readonly<Record<string, Layer>> = {
  * to be placed.
  */
 const ROOT_FILES: Readonly<Record<string, Layer>> = {
+  // The whole layout's request and answer, which `LayoutCore` names: an
+  // engine's own rank, reading the routing contract.
+  'canvas-core.ts': 'engines',
+  // The core as a root hands it, naming every entry's contract, and the one
+  // call that routes an edge set outside a layout.
+  'layout-core.ts': 'engines',
+  // What a caller hands the core's routing and reads back: sides, anchors,
+  // the budget. Reads nothing of this package but the generated geometry.
+  'edge-routing.ts': 'leaf',
+  // How many times the theme's line weight each named pen weight draws at.
+  'stroke-weight.ts': 'leaf',
   'canvas-fragment.ts': 'leaf',
+  // What a comment points at and the bubble constants the editor shares.
+  'comment-geometry.ts': 'leaf',
+  // A rendered math block or diagram as data, which the core's requests carry.
+  'fragment-ask.ts': 'leaf',
+  'paint-order.ts': 'leaf',
+  // A markdown note's request and answer, which `LayoutCore` names beside the
+  // whole layout's: the same rank as `canvas-core.ts`.
+  'markdown-core.ts': 'engines',
+  // A query's request and answer (S18d), which `LayoutCore` names beside both.
+  'query-core.ts': 'engines',
+  'det-math.ts': 'leaf',
+  // How a drawn scene's document link is read back: the id grammar alone.
+  'document-href.ts': 'leaf',
   'edge-arrows.ts': 'leaf',
+  'hit-boxes.ts': 'leaf',
   'hit-test.ts': 'surface',
-  'finite-box.ts': 'leaf',
   'measure.ts': 'leaf',
+  // The refusal's words: read by the answers that carry a refusal and by the
+  // switches that draw one.
+  'refusal.ts': 'leaf',
   'scene-children.ts': 'leaf',
-  'scene-entry-keys.ts': 'leaf',
   'xml-escape.ts': 'leaf',
   'scene-bounds.ts': 'scene-bounds',
-  'scene-digest.ts': 'surface',
+  // The digest's schema, which a query's answer names and a root's tool output spreads.
+  'scene-digest-schema.ts': 'leaf',
+  // A server picture: the layout's scene and its SVG from one core call, a
+  // refusal's notice drawn by the core the same way, so it sits above both.
+  'core-picture.ts': 'surface',
   'scoring.ts': 'surface',
   'tidy.ts': 'surface',
-  'tidy-axis.ts': 'surface',
-  'tidy-bands.ts': 'surface',
-  'tidy-units.ts': 'surface',
   'index.ts': 'surface',
 }
 
@@ -177,7 +201,7 @@ describe('render pipeline layers', () => {
         return to !== undefined && to !== layerOf(path)
       }),
     )
-    expect(crossLayer.length, 'no cross-layer import resolved').toBeGreaterThan(30)
+    expect(crossLayer.length, 'no cross-layer import resolved').toBeGreaterThan(20)
   })
 
   it('names only files and directories that exist', () => {
@@ -207,16 +231,16 @@ describe('render pipeline layers', () => {
 
   it('reports a planted back edge, in a value import, a type import and a dynamic import', () => {
     const planted = {
-      './theme/a.ts': "import type { X } from '../layout/nodes/spatial-appearance.js'",
-      './highlight/b.ts': "export type { Y } from '../layout/nodes/mdast-layout-options.js'",
-      './layout/nodes/c.ts': "export const m = () => import('../../svg/format.js')",
-      './layout/nodes/ok.ts': "import { z } from '../../theme/z.js'",
-      './svg/ok.ts': "import { w } from '../layout/w.js'",
+      './theme/a.ts': "import type { X } from '../layout-core.js'",
+      './highlight/b.ts': "export type { Y } from '../canvas-core.js'",
+      './ink/c.ts': "export const m = () => import('../layout/format.js')",
+      './ink/ok.ts': "import { z } from '../theme/z.js'",
+      './picture/ok.ts': "import { w } from '../layout/w.js'",
     }
     expect(backEdges(planted)).toEqual([
-      './theme/a.ts (theme) imports ../layout/nodes/spatial-appearance.js (engines)',
-      './highlight/b.ts (highlight) imports ../layout/nodes/mdast-layout-options.js (engines)',
-      './layout/nodes/c.ts (engines) imports ../../svg/format.js (svg)',
+      './theme/a.ts (theme) imports ../layout-core.js (engines)',
+      './highlight/b.ts (highlight) imports ../canvas-core.js (engines)',
+      './ink/c.ts (ink) imports ../layout/format.js (layout)',
     ])
   })
 
@@ -235,11 +259,11 @@ describe('render pipeline layers', () => {
 
   it('reads double-quoted, side-effect, dynamic and multi-line specifiers', () => {
     const planted = {
-      './theme/q1.ts': 'import { a } from "../svg/format.js"',
-      './theme/q2.ts': 'import "../svg/format.js"',
-      './theme/q3.ts': 'export const m = () => import("../svg/format.js")',
-      './theme/q4.ts': "import {\n  a,\n  b,\n} from '../svg/format.js'",
-      './theme/q5.ts': 'export * from "../svg/format.js"',
+      './theme/q1.ts': 'import { a } from "../layout/format.js"',
+      './theme/q2.ts': 'import "../layout/format.js"',
+      './theme/q3.ts': 'export const m = () => import("../layout/format.js")',
+      './theme/q4.ts': "import {\n  a,\n  b,\n} from '../layout/format.js'",
+      './theme/q5.ts': 'export * from "../layout/format.js"',
     }
     expect(backEdges(planted)).toHaveLength(5)
   })

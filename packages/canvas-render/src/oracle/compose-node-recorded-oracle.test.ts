@@ -1,0 +1,59 @@
+import { readFileSync } from 'node:fs'
+import { describe, expect, it } from 'vitest'
+import type { ComposeNodeRecord } from '../test-utils/compose-node-oracle/oracle.js'
+
+/**
+ * The committed recording of what `composeNode` answered, taken from the
+ * TypeScript before it was deleted (ADR-0054 step 7, S18h) and frozen. The
+ * Rust port replays it exactly (`tests/compose_node_oracle.rs` in
+ * `crates/core/canvas-render`). This test holds the recording to the kinds of
+ * node and the outcomes it must reach.
+ */
+const FILE = new URL('./compose-node.jsonl', import.meta.url)
+
+const records = readFileSync(FILE, 'utf8')
+  .trimEnd()
+  .split('\n')
+  .map((line) => JSON.parse(line) as ComposeNodeRecord)
+
+const cases = records.flatMap((r) => (r.kind === 'case' ? [r] : []))
+
+describe('the recorded compose-node oracle', () => {
+  it('reaches every kind of node and every outcome', () => {
+    expect(records[0]?.kind, 'the meta line first').toBe('meta')
+    expect(cases.length, 'cases').toBeGreaterThan(150)
+    const answers = cases.map((c) => c.answer)
+    const has = (what: string, test: (a: (typeof answers)[number]) => boolean) =>
+      expect(answers.some(test), what).toBe(true)
+    has('a body that failed to parse', (a) => a.events.some((e) => e.kind === 'body-parse-failed'))
+    has('a tiled background', (a) =>
+      a.events.some((e) => e.kind === 'unsupported-background-style'),
+    )
+    has('an unclaimed resource', (a) => a.events.some((e) => e.detail === 'image/png'))
+    has('a lock', (a) => a.scene.includes('"lock"'))
+    has('a background', (a) => a.scene.includes('blob:bg'))
+    has('a contained background', (a) => a.scene.includes('"contain"'))
+    has('an empty frame tinted', (a) => a.scene.includes('"fillOpacity"'))
+    has('a body kept in the cache', (a) => a.kept.length > 0)
+    has('a body the spent budget kept out', (a) => a.asked.length > 0 && a.kept.length === 0)
+    has('a placeholder for the budget', (a) => a.scene.includes('"budget"'))
+    has('an embed laid out', (a) => a.scene.includes('Embedded'))
+    has('a first line kept', (a) => a.scene.includes('"truncated":true'))
+    has('a file drawn', (a) => a.scene.includes('Notes A'))
+    has('a file drawn as its picture', (a) => a.scene.includes('blob:pic'))
+    has('a file drawn as its body', (a) => a.scene.includes('referenced document'))
+    has('a file drawn as its card', (a) => a.scene.includes('Spec'))
+    has('a card that fell back from an empty body', (a) => a.scene.includes('Fallback card'))
+    has('a card row the trim keeps', (a) => a.scene.includes('\u0085'))
+    has('a canvas the spent budget refused', (a) => a.scene.includes('Board notes'))
+    has('a file whose subpath follows its name', (a) => a.scene.includes('Doc MD#Heading'))
+    has('a canvas the element account refused', (a) => a.scene.includes('Board E'))
+    const badges = records.flatMap((r) => (r.kind === 'decoration' ? [r] : []))
+    expect(badges.filter((d) => d.scene.includes('"icon"')).length, 'badges drawn').toBeGreaterThan(
+      5,
+    )
+    expect(
+      badges.filter((d) => d.stencil !== null && !d.scene.includes('"icon"')).length,
+    ).toBeGreaterThan(5)
+  })
+})

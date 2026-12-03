@@ -7,8 +7,8 @@
  * IndexedDB open has ever gated boot (every browser-workspace call site
  * already isolates a failed open locally — see e.g. workspace-content.ts's
  * `.open(...).catch(() => null)`), and a daemon-only route must not
- * white-screen because THIS tab's browser storage is unavailable (a stale
- * tab blocking the v14 upgrade, a quota failure, Safari private browsing).
+ * white-screen because THIS tab's browser storage is unavailable (a
+ * database older than the baseline, a quota failure, Safari private browsing).
  * `resolveBrowserWorkspaceId()` caches the rejection's cause itself, so
  * swallowing it here for boot purposes only still lets every later
  * `getBrowserWorkspaceId()` read throw that cause into whichever browser-
@@ -17,7 +17,7 @@
  */
 // Deliberately the narrow subpath, not the package barrel: the barrel
 // re-exports CanvasViewer and the scene codec, which drag canvas-render and
-// codec's remark pipeline onto the critical path for a module that only needs
+// codec onto the critical path for a module that only needs
 // the font loader. The bundle-size gate fails if this regresses.
 import { ensureViewerFontLoaded } from '@kamiazya/whiteboard-canvas-viewer/font-loading'
 import type { RuntimeConfig } from '@kamiazya/whiteboard-daemon-client/api-client'
@@ -32,6 +32,7 @@ import { getAppLogger } from './lib/app-logger.js'
 import { parseWorkspaceRoute } from './lib/app-routes.js'
 import { resolveBrowserWorkspaceId } from './lib/browser-workspace-id.js'
 import { scheduleFileSweep } from './lib/file-sweep-schedule.js'
+import { startLayoutCore } from './lib/page-layout-core.js'
 
 const log = getAppLogger('boot')
 
@@ -46,6 +47,12 @@ export interface BootSequenceOptions {
   rootEl: HTMLElement
   resolveWorkspaceId?: () => Promise<string>
   loadFont?: () => Promise<unknown>
+  /**
+   * Loads this realm's Rust core, which every layout is answered by. It
+   * settles whether or not the load succeeded (`startLayoutCore`), so the
+   * splash never waits on a failure.
+   */
+  loadCore?: () => Promise<unknown>
   dismissSplash?: () => Promise<void>
   render?: (root: HTMLElement) => void
 }
@@ -152,6 +159,7 @@ export async function startBootSequence({
   resolveWorkspaceId = () =>
     resolveBrowserWorkspaceId(undefined, parseWorkspaceRoute(window.location.pathname)?.workspace),
   loadFont = ensureViewerFontLoaded,
+  loadCore = startLayoutCore,
   dismissSplash = () => dismissBootSplash(),
   render = renderApp,
 }: BootSequenceOptions): Promise<void> {
@@ -159,6 +167,12 @@ export async function startBootSequence({
   // keeper's own uploads are this page's to reclaim. Armed before the awaits
   // below, so its delay counts from page load rather than from first paint.
   if (!servedByServerKeeper()) scheduleFileSweep()
+  // The Rust core loads beside the font, and is awaited before the first
+  // render: every layout is the core's, so a page that rendered before it
+  // loaded would have nothing to draw with. The wait is bounded like the
+  // others here: a load that has not settled within CORE_LOAD_TIMEOUT_MS is
+  // abandoned as a failure, and the page renders with the missing-core notice.
+  const coreLoaded = loadCore()
   // Bounded await: every on-screen text measurement (SpatialEditor,
   // MarkdownEditor's preview pane, useDocumentSync) must use the same vendored
   // Roboto face the Node export pipeline measures, or wrapped-line counts and
@@ -171,6 +185,7 @@ export async function startBootSequence({
   // and self-corrects once the font finishes loading in the background (see
   // CanvasViewer's useViewerFontReady for that path).
   await loadFont()
+  await coreLoaded
   await resolveWorkspaceIdWithinBound(resolveWorkspaceId)
   // Paces the index.html splash: the app is ready at this point, but the
   // splash stays up until its draw animation lands plus a beat, and fades out

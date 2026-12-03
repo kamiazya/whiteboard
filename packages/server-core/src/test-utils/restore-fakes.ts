@@ -3,7 +3,18 @@
  * that split them: a live store that records the write-lock depth of every
  * call, and a version history keyed by id.
  */
-import { readSpatialCanvas, writeSpatialCanvas } from '@kamiazya/whiteboard-loro-adapter'
+import {
+  bindRecordOps,
+  createWorkspaceDocumentAtPath,
+  documentFromSnapshot,
+  legacyRecordOps,
+  projectWorkspaceDocument,
+  type RecordView,
+  readSpatialCanvas,
+  readWorkspaceDocuments,
+  writeSpatialCanvas,
+  writeWorkspaceDocumentContent,
+} from '@kamiazya/whiteboard-loro-adapter'
 import type { DocumentKind } from '@kamiazya/whiteboard-model'
 import { generateDocumentId } from '@kamiazya/whiteboard-model'
 import { textNode } from '@kamiazya/whiteboard-model/test-utils'
@@ -11,10 +22,16 @@ import { DocumentPathTakenError } from '@kamiazya/whiteboard-ports'
 import { LoroDoc } from 'loro-crdt'
 import { expect } from 'vitest'
 import { type RestoreVersionResult, restoreVersion } from '../operations/restore-version.js'
-import type { LiveDocuments, RestoreProgressEvent, VersionHistory } from '../server-deps.js'
+import type {
+  LiveDocuments,
+  RestoreProgressEvent,
+  VersionHistory,
+  WorkspaceDocuments,
+} from '../server-deps.js'
 import type { VersionEntry } from '../versions/version-entry.js'
+import { unusedWorkspaceDocuments } from './unused-workspace-documents.js'
 
-export const WS = 'ws-1'
+export const WS = '01ZVM89A4A1V9FS03Z9J64KEK1'
 // Joins a workspace id and a path into one map key. NUL cannot occur in
 // either, so the join is unambiguous — but it is spelled as an escape, not
 // typed into the source: a literal NUL byte makes grep, `file` and diff
@@ -53,10 +70,15 @@ interface StoredDoc {
  */
 export class FakeLive implements LiveDocuments {
   readonly docs = new Map<string, StoredDoc>()
-  readonly evicted: string[] = []
+  /** The workspaces whose record was dropped unsaved. */
+  readonly recordsDropped: string[] = []
+  /** The documents the write observer was told of. */
+  readonly written: string[] = []
   readonly calls: { method: string; lockDepth: number }[] = []
   failNextSave: Error | null = null
   private lockDepth = 0
+  /** The record `open` hands out, until it is dropped. */
+  private keptRecord: LoroDoc | null = null
 
   private key(workspaceId: string, path: string) {
     return `${workspaceId}${KEY_SEPARATOR}${path}`
@@ -65,8 +87,112 @@ export class FakeLive implements LiveDocuments {
     this.calls.push({ method, lockDepth: this.lockDepth })
   }
 
+  /**
+   * The record restore writes into, as the daemon holds one: opened over what
+   * these documents hold, saved back into them, and dropped unsaved on
+   * failure, with every call logged at the lock depth it ran at.
+   */
+  workspaceDocuments(): WorkspaceDocuments {
+    return {
+      ...unusedWorkspaceDocuments(),
+      withRecord: async (_workspaceId, fn) => {
+        this.record('open')
+        const record = this.heldRecord()
+        const session = bindRecordOps(legacyRecordOps, record, () => this.saveRecord(record))
+        try {
+          return await fn(session)
+        } finally {
+          session.release()
+        }
+      },
+      evict: (workspaceId) => {
+        this.record('evictRecord')
+        this.recordsDropped.push(workspaceId)
+        this.keptRecord = null
+      },
+    }
+  }
+
+  /**
+   * The node ids the record holds for the canvas at `path`, read as the next
+   * operation to open the record would read them: through the kept record, so
+   * a write that was dropped is absent and one that was not is there. Not a
+   * logged call: it is the test looking, not the operation.
+   */
+  async nodeIdsInRecord(path: string): Promise<string[]> {
+    const record = this.heldRecord()
+    const session = bindRecordOps(legacyRecordOps, record, async () => {})
+    const asserted = <T>() => ({ parse: (value: unknown) => value as T })
+    const entry = await session.read(
+      { query: 'workspaceDocumentEntry', args: { path } },
+      asserted<{ documentId: string } | null>(),
+    )
+    if (entry === null) return []
+    const canvas = await session.read(
+      { query: 'spatialCanvas', args: { documentId: entry.documentId } },
+      asserted<{ canvas: { nodes: Array<{ id: string }> } }>(),
+    )
+    return canvas.canvas.nodes.map((node) => node.id)
+  }
+
+  private heldRecord(): LoroDoc {
+    this.keptRecord ??= this.recordOfDocuments()
+    return this.keptRecord
+  }
+
+  /** A workspace record holding the documents its path grammar admits; a restore never writes to the rest. */
+  private recordOfDocuments(): LoroDoc {
+    const record = new LoroDoc()
+    for (const [key, stored] of this.docs) {
+      const path = key.split(KEY_SEPARATOR)[1] as string
+      // The live store here takes any path a generator names (a sibling whose
+      // path extends another's); the record refuses the ones the grammar does.
+      try {
+        createWorkspaceDocumentAtPath(record, { path, documentId: stored.id, kind: stored.kind })
+      } catch {
+        continue
+      }
+      writeWorkspaceDocumentContent(record, stored.id, stored.doc)
+    }
+    return record
+  }
+
+  /** The save of an opened record: what it holds is what these documents hold afterwards. */
+  private async saveRecord(record: LoroDoc): Promise<void> {
+    this.record('save')
+    if (this.failNextSave !== null) {
+      const err = this.failNextSave
+      this.failNextSave = null
+      throw err
+    }
+    for (const entry of readWorkspaceDocuments(record)) {
+      const stored = this.docs.get(this.key(WS, entry.path))
+      const projected = projectWorkspaceDocument(record, entry.documentId)
+      if (stored !== undefined && projected !== null) {
+        this.docs.set(this.key(WS, entry.path), { ...stored, doc: projected, kind: entry.kind })
+      }
+    }
+  }
+
+  /** What restore is handed over these documents and a history. */
+  deps(versions: VersionHistory) {
+    return {
+      versions,
+      liveDocuments: this,
+      workspaceDocuments: this.workspaceDocuments(),
+      documentWritten: this.documentWritten,
+    }
+  }
+
+  /** The observer a composition root hands restore, noting each document it is told of. */
+  readonly documentWritten = async ({ path }: { path?: string }) => {
+    this.record('documentWritten')
+    if (path !== undefined) this.written.push(path)
+  }
+
   seed(path: string, doc: LoroDoc, kind: DocumentKind = 'spatial', id = generateDocumentId()) {
     this.docs.set(this.key(WS, path), { doc, kind, id })
+    this.keptRecord = null
     return id
   }
   stored(path: string): StoredDoc | undefined {
@@ -97,6 +223,9 @@ export class FakeLive implements LiveDocuments {
       this.failNextSave = null
       throw err
     }
+    // The daemon's store writes through the record it keeps; this fake builds
+    // the record from the documents, so it is rebuilt after one changes.
+    this.keptRecord = null
     const existing = this.docs.get(this.key(workspaceId, path))
     if (existing !== undefined && existing.doc !== doc && options?.overwrite !== true) {
       throw new DocumentPathTakenError(workspaceId, path)
@@ -106,6 +235,14 @@ export class FakeLive implements LiveDocuments {
       kind: options?.kind ?? existing?.kind ?? 'spatial',
       id: existing?.id ?? generateDocumentId(),
     })
+  }
+  async create(
+    workspaceId: string,
+    path: string,
+    snapshot: Uint8Array,
+    options?: { overwrite?: boolean; kind?: DocumentKind },
+  ): Promise<void> {
+    await this.save(workspaceId, path, documentFromSnapshot(snapshot), options)
   }
   async exists(workspaceId: string, path: string): Promise<boolean> {
     this.record('exists')
@@ -126,6 +263,7 @@ export class FakeLive implements LiveDocuments {
   }
   async rename(workspaceId: string, oldPath: string, newPath: string): Promise<void> {
     this.record('rename')
+    this.keptRecord = null
     const entry = this.docs.get(this.key(workspaceId, oldPath))
     if (entry === undefined) return
     this.docs.delete(this.key(workspaceId, oldPath))
@@ -133,14 +271,14 @@ export class FakeLive implements LiveDocuments {
   }
   async delete(workspaceId: string, path: string): Promise<void> {
     this.record('delete')
+    this.keptRecord = null
     this.docs.delete(this.key(workspaceId, path))
-  }
-  evict(_workspaceId: string, path: string): void {
-    this.record('evict')
-    this.evicted.push(path)
   }
   async withWriteLock<T>(_workspaceId: string, fn: () => Promise<T>): Promise<T> {
     this.lockDepth += 1
+    // The hold itself is a call, so a restore that reaches nothing before it
+    // answers (a version that does not exist) still shows it ran inside one.
+    this.record('withWriteLock')
     try {
       return await fn()
     } finally {
@@ -163,7 +301,6 @@ export class FakeVersions implements VersionHistory {
   async save(
     _workspaceId: string,
     path: string,
-    _doc: LoroDoc,
     options: { auto: boolean; label?: string; restoredFrom?: string },
   ): Promise<VersionEntry> {
     this.saved.push({ path, options })
@@ -176,11 +313,22 @@ export class FakeVersions implements VersionHistory {
       ...(options.restoredFrom === undefined ? {} : { restoredFrom: options.restoredFrom }),
     }
   }
-  async load(_workspaceId: string, id: string): Promise<LoroDoc | null> {
-    return this.byId.get(id)?.doc ?? null
+  async saveAll(
+    workspaceId: string,
+    documents: readonly { documentId: string; path: string }[],
+    options: { auto: boolean },
+  ): Promise<readonly string[]> {
+    for (const { path } of documents) await this.save(workspaceId, path, options)
+    return documents.map(({ documentId }) => documentId)
   }
-  async loadWorkspaceAt(_workspaceId: string, id: string): Promise<LoroDoc | null> {
-    return this.byId.get(id)?.workspace ?? null
+  async load(_workspaceId: string, id: string): Promise<Uint8Array | null> {
+    return this.byId.get(id)?.doc?.export({ mode: 'snapshot' }) ?? null
+  }
+  async loadWorkspaceAt(_workspaceId: string, id: string): Promise<RecordView | null> {
+    const workspace = this.byId.get(id)?.workspace
+    if (workspace === undefined || workspace === null) return null
+    const session = bindRecordOps(legacyRecordOps, workspace, async () => {})
+    return session.view(session.version().encodedFrontiers)
   }
   async list(_workspaceId: string, path: string): Promise<readonly VersionEntry[]> {
     return [...this.byId.entries()]
@@ -227,7 +375,7 @@ export function run(
   progress?: (event: RestoreProgressEvent) => void,
 ): Promise<RestoreVersionResult> {
   return restoreVersion(
-    { versions, liveDocuments: live },
+    live.deps(versions),
     { workspaceId: WS, path: 'canvas-a', versionId: 'v1', ...input },
     progress,
   )

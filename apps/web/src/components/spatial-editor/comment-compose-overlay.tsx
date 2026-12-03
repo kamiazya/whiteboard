@@ -5,7 +5,7 @@ import {
   COMMENT_BUBBLE_PADDING_PX,
   COMMENT_BUBBLE_RADIUS_PX,
   commentAnchor,
-  placeCommentBubble,
+  queryCommentBubble,
   SPATIAL_THEME_FONT_FAMILY,
   type SpatialPalette,
 } from '@kamiazya/whiteboard-canvas-render'
@@ -15,6 +15,7 @@ import { announceOnCanvas } from '../../lib/canvas-announcer.js'
 import { COMMENT_ANNOUNCEMENTS } from '../../lib/comment-announcements.js'
 import { commentMessageLengthLimit } from '../../lib/comment-message-limit.js'
 import { defaultCreateId } from '../../lib/spatial/element-id.js'
+import { requireLayoutCore } from '../../lib/spatial/require-layout-core.js'
 import type { Point } from '../../lib/spatial/viewport.js'
 import type { CommentComposeState } from './canvas-commands.js'
 import type { reduceGesture } from './gestures.js'
@@ -57,7 +58,8 @@ function commentDraftBox(
   anchor: Point,
   obstacles: readonly BoundingBox[],
 ): { x: number; y: number; width: number; height: number } {
-  const placed = placeCommentBubble(
+  const placed = queryCommentBubble(
+    requireLayoutCore(),
     anchor,
     { w: COMMENT_COMPOSE_WIDTH_PX, h: COMMENT_COMPOSE_HEIGHT_PX },
     obstacles,
@@ -196,22 +198,28 @@ export function CommentComposeOverlay({
             })
           } else if (text.length > 0) {
             const { point, targetNodeId, targetEdgeId } = compose
+            const id = (createId ?? defaultCreateId)()
+            const createdAt = new Date().toISOString()
             applyResult({
               state: { kind: 'idle' },
               commands: [
                 {
-                  kind: 'create-comment',
-                  comment: {
-                    id: (createId ?? defaultCreateId)(),
-                    // Rounded for the same reason the pin drag rounds:
-                    // an integer by schema, and a fractional anchor
-                    // is dropped on read rather than rejected here.
-                    x: Math.round(point.x),
-                    y: Math.round(point.y),
-                    text,
-                    createdAt: new Date().toISOString(),
-                    ...(targetNodeId === undefined ? {} : { targetNodeId }),
-                    ...(targetEdgeId === undefined ? {} : { targetEdgeId }),
+                  kind: 'create-thread',
+                  thread: {
+                    id,
+                    anchor: {
+                      kind: 'spatial',
+                      // Rounded for the same reason the pin drag rounds:
+                      // an integer by schema, and a fractional anchor
+                      // is dropped on read rather than rejected here.
+                      x: Math.round(point.x),
+                      y: Math.round(point.y),
+                      ...(targetNodeId === undefined ? {} : { nodeId: targetNodeId }),
+                      ...(targetEdgeId === undefined ? {} : { edgeId: targetEdgeId }),
+                    },
+                    status: 'open',
+                    createdAt,
+                    messages: [{ id: `${id}-m1`, body: text, createdAt }],
                   },
                 } as const,
               ],

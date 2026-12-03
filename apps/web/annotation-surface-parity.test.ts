@@ -142,7 +142,7 @@ const PARITY = {
     'static-scene': { absent: PICTURE },
     widget: {
       pinnedBy:
-        'packages/canvas-viewer/src/widget-entry.test.tsx#submitting a comment sends comment.add with the clicked anchor, clears, and refreshes',
+        'packages/canvas-viewer/src/widget-entry.test.tsx#submitting a comment opens a thread at the clicked anchor, clears, and refreshes',
       gap: `a spot only — a node, an edge or a selection cannot be named from the widget: ${ONE_WRITE}`,
     },
     mcp: {
@@ -210,7 +210,7 @@ const PARITY = {
   'resolve-reopen': {
     canvas: {
       pinnedBy:
-        'apps/web/src/components/spatial-editor/comment-resolve.browser.test.tsx#"Resolve" on a comment writes set-comment-resolved and the comment leaves the canvas',
+        'apps/web/src/components/spatial-editor/comment-resolve.browser.test.tsx#"Resolve" on a comment writes set-thread-status and the comment leaves the canvas',
     },
     rail: {
       pinnedBy:
@@ -261,7 +261,7 @@ const PARITY = {
     'markdown-preview': {
       pinnedBy:
         'apps/web/src/components/markdown-editor/preview-comment-markers.browser.test.tsx#marks each conversation beside its block in Read mode, lower passages lower',
-      gap: 'a marker beside the block, not a wash over the words: the preview SVG is laid out by canvas-render from the body alone, and drawing a note’s passages there means composeMarkdownScene taking threads — the same step the canvas took, undecided for a note (ADR-0026 1b says an export carries content)',
+      gap: 'a marker beside the block, not a wash over the words: the preview SVG is laid out by canvas-render from the body alone, and drawing a note’s passages there means composeMarkdownPicture taking threads — the same step the canvas took, undecided for a note (ADR-0026 1b says an export carries content)',
     },
     'static-scene': {
       pinnedBy:
@@ -341,7 +341,7 @@ const PARITY = {
     },
     widget: {
       pinnedBy:
-        'packages/mcp-server/scripts/smoke/mcp-e2e-smoke.mjs#wb_canvas_edit → comment.add reaches canvas_view, comment.resolve marks it',
+        "packages/mcp-server/scripts/smoke/mcp-e2e-smoke.mjs#wb_thread_edit ← the widget's comment box, read back by canvas_view",
     },
     mcp: { absent: WRITES_ONLY },
   },

@@ -14,12 +14,18 @@
  */
 export type DocumentReadFailure =
   | 'unsupported-version'
+  | 'retired-comment-plane'
+  | 'retired-stored-shape'
   | 'corrupt-snapshot'
   | 'corrupt-delta'
   | 'read-unavailable'
 
 const MESSAGES: Record<DocumentReadFailure, string> = {
   'unsupported-version': 'This canvas was saved by a newer version of the app. Update to open it.',
+  'retired-comment-plane':
+    'This canvas holds comments saved by an older version, in a form this version no longer reads. Its data has not been changed.',
+  'retired-stored-shape':
+    'This document holds content saved by an older version, in a form this version no longer reads. Its data has not been changed.',
   'corrupt-snapshot': 'This canvas’s data could not be read.',
   'corrupt-delta': 'This canvas’s edit history could not be read.',
   // The fourth is the one that is NOT about the bytes: storage did not answer,
@@ -44,6 +50,11 @@ export function documentReadFailureMessage(kind: DocumentReadFailure): string {
  * which the header's save status already reports, and it says nothing about
  * whether the stored document is readable.
  */
-export function isDocumentReadFailure(reason: string | null): reason is DocumentReadFailure {
+function isDocumentReadFailure(reason: string | null): reason is DocumentReadFailure {
   return reason !== null && reason in MESSAGES
+}
+
+/** The read failure a backend reason names, or null when it is not one (a write that did not land, nothing). */
+export function documentReadFailureOf(reason: string | null): DocumentReadFailure | null {
+  return isDocumentReadFailure(reason) ? reason : null
 }

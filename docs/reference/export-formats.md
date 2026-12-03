@@ -132,7 +132,18 @@ not:
   workspace document's `update` and `promote` refuse, with
   `400 {"error":"reserved_map_key"}`, an update or record that writes a key
   named `__proto__` — a map entry, a root container, or a key inside a stored
-  value; deleting one a record already holds lands. The workspace document's `update` also refuses, with
+  value; deleting one a record already holds lands. The workspace document's
+  `update` and `promote` refuse, with `400 {"error":"retired_stored_shape"}`, an
+  update or record that newly writes a shape an older version stored and this
+  one no longer reads — a node, edge or canvas setting under `x-whiteboard`, a
+  node in the node-kind union before `file`, `link` and `group` were reworked,
+  a markdown body stored as an `okf-body` text node, or entries in the
+  Excalidraw `elements` list — and, with `400 {"error":"retired_comment_plane"}`,
+  a row in the flat `comments` plane. Deleting one a record already holds
+  lands, so does an edit to a document that already holds one and adds none,
+  and a promote into a workspace with no documents yet is refused naming the
+  document, since there every shape the record holds is new. The workspace
+  document's `update` also refuses, with
   `400 {"error":"document_name_too_long"}`, an update that gives a document a
   name longer than 200 characters. A name stored longer before that bound can
   still be kept or shortened. It refuses, with
@@ -235,8 +246,7 @@ A label — of an edge, a line or a group — carries at most **1,024
 characters**, and one comment message at most **4,096**. Each is laid out
 again on every render of its board, at a cost that grows with its length.
 `wb_canvas_edit` refuses a longer `label` on `node.add`, `node.patch`,
-`edge.add`, `edge.patch`, `line.add` and `line.patch`, and a longer `text` on
-`comment.add`; `wb_thread_edit` refuses a longer `body` on `thread.add` and
+`edge.add`, `edge.patch`, `line.add` and `line.patch`; `wb_thread_edit` refuses a longer `body` on `thread.add` and
 `message.add`. The editor's label and comment boxes refuse a longer edit and
 say why. The daemon's sync routes refuse an update that adds or grows one past
 its bound with `413` and `{"error":"label_too_large"}` or
@@ -304,7 +314,7 @@ A document's display name carries at most **200 characters**, as a workspace
 name does, however it is written: the `name` of `wb_workspace_edit`
 `document.create` and `document.move` and of
 `POST /api/v1/workspaces/{id}/documents`,
-`PUT /api/workspaces/{id}/documents/{path}/name`, the web app's Name field
+`PUT /api/workspaces/{id}/documents/{documentId}/name`, the web app's Name field
 in the new-document and rename dialogs and its title box above an open
 document — both stop taking characters at the limit, and the title box says
 beside itself why a rename was refused — and a markdown document's
@@ -361,7 +371,7 @@ not judged against it, and a longer list arriving that way reads the same way.
 
 An id a caller chooses for something it creates carries at most **256
 characters**: a node's, an edge's or a line's `id` on `wb_canvas_edit`'s
-`node.add`, `edge.add` and `line.add`, a comment's `id` on `comment.add`, a
+`node.add`, `edge.add` and `line.add`, a
 `threadId` on `wb_thread_edit`'s `thread.add`, a change's `id` on
 `wb_body_edit`'s `body.replace`, and the `proposalId` either tool takes. A
 longer one is refused with "an id is longer than the 256-character limit for
@@ -457,6 +467,39 @@ that reference with its id and name but no body or canvas. A later reference
 to a document loaded before the bound was reached still answers with its
 content, since it costs nothing more to read.
 
+## What one picture can hold
+
+A picture of a board or a note — the editor, the preview pane, a row's
+picture, version history, `wb_scene_render`, `canvas_view`'s picture and the
+PNG and SVG export — is laid out in one pass, and that pass holds:
+
+- at most **4,096 boxes, edges and lines** on the board itself (one canvas
+  holds 4,000 at most, so a board written through the tools never reaches it);
+- at most **4,096** more across the boards it shows inside file nodes or
+  `![[…]]` embeds, counted whether or not each is drawn open. A board shown
+  inside another is drawn only up to **4,000** of its own, one maximal
+  board's worth; past that, its file node shows its card;
+- at most **3 MiB of text** — every box's text, every note it shows and each
+  comment thread's opening message together;
+- at most **8 MiB** of everything it is asked to draw, together.
+
+Past any of them, the picture is a **notice** in place of the board or the
+note: a box that says what was too large and what to do about it (split the
+board, show fewer boards or notes inside it). `wb_scene_render` answers the
+notice as its SVG, with the same width and height fields as any render, and
+adds a second text item with the notice's own words and the reason it was
+refused, in the form `The SVG shows a notice in place of the document:
+<title>. <what to do> (reason: <reason>)`. The reason for a limit is
+`too-many-elements`, `referenced-elements`, `bodies`, `too-large`,
+`comments`, `proposals` or `fragments`. Nothing is lost: the document is
+unchanged and draws again once it is back within the limits.
+
+Two other things draw the same notice: a position or a size too large to
+draw (no board written through the tools holds one; `wb_scene_render`'s
+reason is `non-finite`), and, in the browser, a page that could not measure
+its text or did not finish loading what it draws with, which reload
+answers.
+
 ## How many open comment threads and proposed changes one document may hold
 
 One document holds at most **500 open comment threads** and at most **1,000
@@ -468,8 +511,8 @@ than the count: at 2,000 nodes, 500 open threads add about two seconds and
 adopted or dismissed change, stay in the document and are never deleted, so
 resolving or deciding is how a document at a limit takes another.
 
-`wb_thread_edit` (a `thread.add`, or a `thread.resolve` that reopens) and
-`wb_canvas_edit`'s `comment.add` refuse the op that would pass the thread
+`wb_thread_edit` (a `thread.add`, or a `thread.resolve` that reopens) refuses
+the op that would pass the thread
 limit — "the document would hold 501 open comment threads, past the limit of
 500 open comment threads for one document" — and write nothing. A proposal
 from `wb_canvas_edit` or `wb_body_edit` is refused when it would leave the
@@ -570,6 +613,32 @@ nested hundreds deep exports as hundreds of times its size. A document stored
 with deeper frontmatter before this limit still reads and exports in full; it
 is re-importing that export which is refused.
 
+**Frontmatter is a restricted subset of YAML 1.2.** What this server writes is
+always inside it, and a frontmatter outside it is refused with a message naming
+the construct (`document.set`, `document.create` and `POST
+/api/v1/workspaces/{id}/documents` answer `400 {"error":"okf_parse_failed"}`). Block and
+flow mappings and lists, plain, single- and double-quoted scalars, `|` and `>`
+block scalars, comments and a long key written as `? key` are read. Refused:
+
+- tags (`!x`, `!!str`, `!!set`, `!!binary`), `%` directives, and `---` or `...`
+  document markers inside the frontmatter;
+- a byte-order mark anywhere, a carriage return that is not part of a CRLF line
+  ending, raw control characters below U+0020 other than tab and line feed, and
+  the control characters U+007F to U+009F outside double quotes (inside double
+  quotes they are read);
+- a tab used as indentation, in any construct, including continuation lines;
+- a list or mapping used as a key (`[a, b]: 1`, `? {a: 1}`), a pair inside a
+  flow list (`[a: 1]`), `?` inside a flow mapping, an empty key (`: x`), and an
+  explicit `? key` for a key short enough to write inline (the explicit form is
+  read only for a key written in more than 1,024 characters);
+- a lone UTF-16 surrogate in a key or value, whether written raw or as an
+  escape such as `"\uD800"`. The write side refuses it too, and a byte-order
+  mark in a value, with `okf_not_yaml_safe`: a document stored with either before
+  these limits still reads, but its export is reported as a per-document failure.
+
+Tags in particular were read before and are refused now, so `x: !!set {a, b}`
+is no longer a value this server stores.
+
 ## Who wrote a document
 
 `wb_workspace_edit` takes an optional `actor` for the whole batch, and records
@@ -608,16 +677,13 @@ Two consequences worth knowing:
   refused with a typed error rather than stored as something else — a write
   over `/api/v1` answers `400 okf_not_yaml_safe`, naming the key:
   - `NaN`, `Infinity` and `undefined`, which YAML cannot carry;
-  - a YAML type that is not a plain list or mapping — `!!set`, `!!omap` — and
-    `!!binary`, which the store would flatten to an empty mapping or a list of
-    byte values; write a plain list or mapping, or a string;
+  - a lone UTF-16 surrogate or a byte-order mark in a key or value;
   - an integer a double cannot hold exactly, in practice one past 2^53
     (9007199254740992), which would be rounded to the nearest double and read
     back as a different number; write it as a quoted string.
 - A spelling that means the same number is normalised, not refused: `0x10`
   reads back as `16`, `0o17` as `15`, `1e3` as `1000`, `1.0` as `1`. A value
-  written as `012` reads back as `12`, as YAML 1.2 defines it. A mapping key
-  that is a list or mapping, not a string, is stored under its text (`? [a, b]` becomes the key `"[ a, b ]"`), and a number
+  written as `012` reads back as `12`, as YAML 1.2 defines it. A number
   used as a key becomes a string.
 
 Values are not validated against the OKF spec: a malformed `verified` block is
@@ -698,7 +764,7 @@ Empty is the normal answer. What the report means differs by format:
 | SVG | Nothing yet — the file still carries them as `<text>`, and any viewer whose own system has the face renders them correctly. The report is what a PNG of this file would lose. |
 
 Fix it by installing a font for the script:
-[install-fonts-for-export](../how-to/install-fonts-for-export.md).
+[install-fonts-for-export](../how-to-guides/install-fonts-for-export.md).
 
 **The web editor's own exports are a separate question.** They are rendered in
 the browser, not by the daemon, so they use the browser's fonts and the report
@@ -711,8 +777,8 @@ doing even when the on-screen canvas looks fine.
 A board whose boxes or edges carry scoped tags exports with its **legend** under the
 drawing, at its left edge, whenever the board's colours follow a key, exactly as the editor
 shows it (see
-[organize with tags](../how-to/organize-with-tags.md#read-the-legend)). When the workspace
-declares a [tag library](../how-to/organize-with-tags.md#declare-the-vocabulary) — the document
+[organize with tags](../how-to-guides/organize-with-tags.md#read-the-legend)). When the workspace
+declares a [tag library](../how-to-guides/organize-with-tags.md#declare-the-vocabulary) — the document
 at `tags` — a box or an edge carrying a value the library colours, and having no colour of its
 own, is drawn in the declared colour by `wb_scene_render` and by the daemon's `POST …/export`
 and `POST …/export-svg` alike, so the legend lists the key by declaration rather than by
@@ -722,7 +788,7 @@ library, and a workspace without one exports as stored.
 ## Themes and `style`
 
 A canvas may name a theme in its `visual.theme/v0` facet (bundled: `visual.sketch`,
-`visual.neon`; see [choose-a-theme](../how-to/choose-a-theme.md)). Whether a render honours it
+`visual.neon`; see [choose-a-theme](../how-to-guides/choose-a-theme.md)). Whether a render honours it
 is the caller's choice, through one `style` field with one meaning everywhere it appears:
 
 | `style` | draws |
@@ -840,7 +906,7 @@ the last part of its path (`gaiyo.md` for `notes/gaiyo`).
 
 **Import** reads the same two sources back: `.md`/`.markdown` through the OKF parser
 (frontmatter optional) and `.canvas`/`.json` through the JSON Canvas parser, creating one
-document per file; see [Export and import a document](../how-to/export-and-import-a-document.md#bring-a-file-in).
+document per file; see [Export and import a document](../how-to-guides/export-and-import-a-document.md#bring-a-file-in).
 
 **Copy as JSON Canvas** (same menu) puts the extended-mode JSON Canvas
 document on the clipboard as plain text — the quickest way to hand the exact

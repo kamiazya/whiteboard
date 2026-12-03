@@ -117,7 +117,11 @@ export interface DocsJudgedQuery {
  */
 export const DOCS_JUDGED_QUERIES: readonly DocsJudgedQuery[] = [
   // ---------------- lexical: the words are in the document ----------------
-  { query: 'pairing code', category: 'lexical', relevant: { 'how-to/connect-to-local-daemon': 3 } },
+  {
+    query: 'pairing code',
+    category: 'lexical',
+    relevant: { 'how-to-guides/connect-to-local-daemon': 3 },
+  },
   {
     query: 'keyboard shortcuts',
     category: 'lexical',
@@ -132,7 +136,7 @@ export const DOCS_JUDGED_QUERIES: readonly DocsJudgedQuery[] = [
   {
     query: 'docker compose self host',
     category: 'lexical',
-    relevant: { 'how-to/self-host-with-docker': 3 },
+    relevant: { 'how-to-guides/self-host-with-docker': 3 },
   },
   { query: 'export formats', category: 'lexical', relevant: { 'reference/export-formats': 3 } },
   { query: 'release publishing', category: 'lexical', relevant: { 'contributing/releasing': 3 } },
@@ -163,7 +167,7 @@ export const DOCS_JUDGED_QUERIES: readonly DocsJudgedQuery[] = [
     query: 'my picture exports show squares where the letters should be',
     category: 'paraphrase',
     relevant: {
-      'how-to/install-fonts-for-export': 3,
+      'how-to-guides/install-fonts-for-export': 3,
       'contributing/adr/0011-font-distribution': 1,
     },
   },
@@ -175,24 +179,24 @@ export const DOCS_JUDGED_QUERIES: readonly DocsJudgedQuery[] = [
   {
     query: 'see which notes point at this one',
     category: 'paraphrase',
-    relevant: { 'how-to/link-documents': 3, 'contributing/adr/0014-reference-index': 1 },
+    relevant: { 'how-to-guides/link-documents': 3, 'contributing/adr/0014-reference-index': 1 },
   },
   {
     query: 'group my notes by subject without folders',
     category: 'paraphrase',
-    relevant: { 'how-to/organize-with-tags': 3 },
+    relevant: { 'how-to-guides/organize-with-tags': 3 },
   },
   {
     query: 'run everything on my own machine behind my own firewall',
     category: 'paraphrase',
-    relevant: { 'how-to/self-host-with-docker': 3 },
+    relevant: { 'how-to-guides/self-host-with-docker': 3 },
   },
   {
     query: 'let a page on the internet talk to software on my computer',
     category: 'paraphrase',
     relevant: {
       'contributing/adr/0005-hosted-origin-authorization': 3,
-      'how-to/connect-to-local-daemon': 2,
+      'how-to-guides/connect-to-local-daemon': 2,
     },
   },
   {
@@ -208,12 +212,12 @@ export const DOCS_JUDGED_QUERIES: readonly DocsJudgedQuery[] = [
   {
     query: 'how do I look at a drawing without leaving the conversation',
     category: 'paraphrase',
-    relevant: { 'how-to/view-canvas-in-chat': 3 },
+    relevant: { 'how-to-guides/view-canvas-in-chat': 3 },
   },
   {
     query: 'find a note when I cannot remember its title',
     category: 'paraphrase',
-    relevant: { 'how-to/find-documents-from-chat': 3 },
+    relevant: { 'how-to-guides/find-documents-from-chat': 3 },
   },
   {
     query: 'what gets recorded when something goes wrong in production',
@@ -231,29 +235,29 @@ export const DOCS_JUDGED_QUERIES: readonly DocsJudgedQuery[] = [
     query: 'エクスポートした画像の文字が四角になる',
     category: 'cross-lingual',
     relevant: {
-      'how-to/install-fonts-for-export': 3,
+      'how-to-guides/install-fonts-for-export': 3,
       'contributing/adr/0011-font-distribution': 1,
     },
   },
   {
     query: 'ブラウザからローカルのデーモンに接続したい',
     category: 'cross-lingual',
-    relevant: { 'how-to/connect-to-local-daemon': 3 },
+    relevant: { 'how-to-guides/connect-to-local-daemon': 3 },
   },
   {
     query: 'タグで文書を整理する方法',
     category: 'cross-lingual',
-    relevant: { 'how-to/organize-with-tags': 3 },
+    relevant: { 'how-to-guides/organize-with-tags': 3 },
   },
   {
     query: '被リンクを確認したい',
     category: 'cross-lingual',
-    relevant: { 'how-to/link-documents': 3, 'contributing/adr/0014-reference-index': 1 },
+    relevant: { 'how-to-guides/link-documents': 3, 'contributing/adr/0014-reference-index': 1 },
   },
   {
     query: '自分のサーバーで動かす手順',
     category: 'cross-lingual',
-    relevant: { 'how-to/self-host-with-docker': 3 },
+    relevant: { 'how-to-guides/self-host-with-docker': 3 },
   },
   {
     query: 'キーボード操作の一覧',
@@ -298,12 +302,12 @@ export const DOCS_JUDGED_QUERIES: readonly DocsJudgedQuery[] = [
   {
     query: 'チャットの中で図を表示する',
     category: 'cross-lingual',
-    relevant: { 'how-to/view-canvas-in-chat': 3 },
+    relevant: { 'how-to-guides/view-canvas-in-chat': 3 },
   },
   {
     query: '文書の中身から探したい',
     category: 'cross-lingual',
-    relevant: { 'how-to/find-documents-from-chat': 3 },
+    relevant: { 'how-to-guides/find-documents-from-chat': 3 },
   },
   {
     query: '監視とログの取り方',

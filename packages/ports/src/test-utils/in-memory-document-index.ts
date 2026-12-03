@@ -9,7 +9,7 @@ import {
   shownName,
   siblingDisplayNameTaken,
 } from '@kamiazya/whiteboard-model'
-import { findDescendantPath, planSubtreeMove } from '../document-path-tree.js'
+import { planSubtreeMove } from '../document-path-tree.js'
 import type {
   CreateDocumentInput,
   CreateWorkspaceInput,
@@ -49,6 +49,17 @@ import {
   WorkspaceNotHeldError,
   WorkspaceSegmentTakenError,
 } from '../index.js'
+
+/**
+ * The first path strictly below `path`, or `undefined`. A delete of a
+ * document that still has one is refused, as the tree index refuses it.
+ */
+function findDescendantPath(
+  rows: Parameters<typeof planSubtreeMove>[0],
+  path: string,
+): string | undefined {
+  return rows.find((row) => row.path !== path && isSelfOrDescendant(row.path, path))?.path
+}
 
 /**
  * `DocumentIndex` with no persistence, for the DI module the tests compose
@@ -264,16 +275,15 @@ export class InMemoryDocumentIndex implements DocumentIndex, DocumentPins {
 
   async moveDocument(input: MoveDocumentInput): Promise<void> {
     const { workspaceId, from, to } = moveDocumentInputSchema.parse(input)
-    if (isSelfOrDescendant(to, from)) {
-      throw new DocumentMoveIntoSelfError(from, to)
-    }
     const documents = this.#inWorkspace(workspaceId)
     const rows = [...documents.values()].map((entry) => ({ id: entry.path, path: entry.path }))
     const plan = planSubtreeMove(rows, from, to)
-    if (!plan.ok) {
-      if (plan.reason === 'not-found') throw new DocumentNotFoundError(workspaceId, from)
-      throw new DocumentPathTakenError(workspaceId, plan.path)
+    // Not-found, then into-self, then taken: the tree-backed index's order.
+    if (!plan.ok && plan.reason === 'not-found') throw new DocumentNotFoundError(workspaceId, from)
+    if (isSelfOrDescendant(to, from)) {
+      throw new DocumentMoveIntoSelfError(from, to)
     }
+    if (!plan.ok) throw new DocumentPathTakenError(workspaceId, plan.path)
     const root = documents.get(from)
     if (root !== undefined) {
       const staying = [...documents.values()].filter(

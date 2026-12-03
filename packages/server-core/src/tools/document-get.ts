@@ -1,5 +1,5 @@
 import { okfMarkdownFrontmatterSchema } from '@kamiazya/whiteboard-codec'
-import { readAnnotations, readDocumentKind, readProposals } from '@kamiazya/whiteboard-loro-adapter'
+import { RetiredStoredShapeError } from '@kamiazya/whiteboard-loro-adapter'
 import {
   commentThreadSchema,
   type DocumentKind,
@@ -9,7 +9,8 @@ import {
   proposalSchema,
 } from '@kamiazya/whiteboard-model'
 import { z } from 'zod'
-import { loadOrCreateDocument } from '../document-io.js'
+import { withDocument } from '../document-session.js'
+import { annotationsOf, kindOf, proposalsOf } from '../document-session-reads.js'
 import type { ServerDeps } from '../server-deps.js'
 import { DocumentSerializeError, reportedFaultText } from './errors.js'
 import { exportJsonCanvas } from './export-json-canvas.js'
@@ -183,7 +184,7 @@ async function readOrFail(
   input: DocumentGetInput,
   documentId: string,
 ): Promise<ReadDocument | FailedRead> {
-  // Placement first: `loadOrCreateDocument` conjures an empty document
+  // Placement first: a session that may create conjures an empty document
   // for any id, so without this an id that never existed reads as a
   // document that lost its kind — the wrong cause, with a repair that
   // does not apply to it.
@@ -201,9 +202,16 @@ async function readOrFail(
     return await readOne(deps, input, documentId, entry.kind)
   } catch (error) {
     // Only the failures that are genuinely ABOUT this document: it has
-    // no kind to read it by, or its content has no representation in
-    // that format. Everything else propagates.
-    if (!(error instanceof DocumentKindUnknownError || error instanceof DocumentSerializeError)) {
+    // no kind to read it by, its content has no representation in that
+    // format, or it holds a shape this version no longer reads. Everything
+    // else propagates.
+    if (
+      !(
+        error instanceof DocumentKindUnknownError ||
+        error instanceof DocumentSerializeError ||
+        error instanceof RetiredStoredShapeError
+      )
+    ) {
       throw error
     }
     return { documentId, reason: reportedFaultText(deps, 'wb_document_get', error) }
@@ -262,17 +270,24 @@ async function readOne(
   documentId: string,
   indexedKind: DocumentKind | undefined,
 ): Promise<ReadDocument> {
-  const doc = await loadOrCreateDocument(deps, input.workspaceId, documentId)
-  // A document created before kinds existed carries none on its own Loro
-  // doc. Its index row, written at creation time, may still have one —
-  // consult it before refusing. This is a read-only fallback: the kind
-  // is never written back onto the doc or the row.
-  const kind = readDocumentKind(doc) ?? indexedKind
+  const { kind, threads, proposals } = await withDocument(
+    deps,
+    input.workspaceId,
+    documentId,
+    async (session) => ({
+      // A document created before kinds existed carries none on its own Loro
+      // doc. Its index row, written at creation time, may still have one —
+      // consult it before refusing. This is a read-only fallback: the kind
+      // is never written back onto the doc or the row.
+      kind: (await kindOf(session)) ?? indexedKind,
+      threads: await annotationsOf(session),
+      proposals: await proposalsOf(session),
+    }),
+    { create: true },
+  )
   if (kind === undefined) {
     throw new DocumentKindUnknownError(documentId)
   }
-  const threads = readAnnotations(doc)
-  const proposals = readProposals(doc)
   const annotated = {
     ...(threads.length === 0 ? {} : { threads }),
     ...(proposals.length === 0 ? {} : { proposals }),

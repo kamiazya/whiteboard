@@ -46,7 +46,7 @@ const LEDGER: Readonly<Record<string, { readonly count: number; readonly why: Wh
     count: 1,
     why: 'says the flow is gone, or what a migration drops',
   },
-  'apps/web/src/components/markdown-editor/editor-verbs.property.test.ts': {
+  'apps/web/src/components/markdown-editor/editor-verbs.property.rust.test.ts': {
     count: 1,
     why: 'ordinary English',
   },
@@ -72,8 +72,6 @@ const LEDGER: Readonly<Record<string, { readonly count: number; readonly why: Wh
     count: 1,
     why: 'says the flow is gone, or what a migration drops',
   },
-  'apps/web/src/lib/browser-idb-upgrades.ts': { count: 1, why: 'ordinary English' },
-  'apps/web/src/lib/browser-idb.ts': { count: 2, why: 'ordinary English' },
   'apps/web/src/lib/document-outline.ts': { count: 2, why: 'ordinary English' },
   'apps/web/src/lib/document-sync-session.test.ts': { count: 1, why: 'ordinary English' },
   'apps/web/src/lib/document-sync-session.ts': { count: 1, why: 'ordinary English' },
@@ -82,26 +80,10 @@ const LEDGER: Readonly<Record<string, { readonly count: number; readonly why: Wh
     why: 'says the flow is gone, or what a migration drops',
   },
   'apps/web/src/lib/render-preview.ts': { count: 1, why: 'ordinary English' },
-  'apps/web/src/lib/user-settings-store.property.test.ts': {
-    count: 1,
-    why: 'says the flow is gone, or what a migration drops',
-  },
-  'apps/web/src/lib/user-settings-store.test.ts': {
-    count: 2,
-    why: 'says the flow is gone, or what a migration drops',
-  },
-  'apps/web/src/lib/user-settings-store.ts': {
-    count: 2,
-    why: 'says the flow is gone, or what a migration drops',
-  },
-  'packages/canvas-render/src/layout/edges/edge-anchors.ts': { count: 1, why: 'ordinary English' },
-  'packages/canvas-render/src/layout/edges/grid-route.ts': { count: 1, why: 'ordinary English' },
-  'packages/canvas-render/src/layout/edges/spatial-edges.ts': { count: 2, why: 'ordinary English' },
   'packages/canvas-render/src/layout/spatial-canvas.bench.ts': {
     count: 1,
     why: 'ordinary English',
   },
-  'packages/canvas-render/src/svg/vnode.ts': { count: 1, why: 'ordinary English' },
   'packages/daemon-client/src/sync-frames.ts': { count: 1, why: 'ordinary English' },
   'packages/loro-adapter/src/workspace-tree.convergence.property.test.ts': {
     count: 1,
@@ -118,7 +100,6 @@ const LEDGER: Readonly<Record<string, { readonly count: number; readonly why: Wh
   },
   'packages/mcp-server/src/server/store/version-store.ts': { count: 1, why: 'ordinary English' },
   'packages/ports/src/document-store.ts': { count: 1, why: 'ordinary English' },
-  'packages/search/src/snippet.ts': { count: 1, why: 'ordinary English' },
   'packages/server-core/src/search/eval.test.ts': { count: 1, why: 'ordinary English' },
   'packages/server-core/src/search/eval.ts': { count: 3, why: 'ordinary English' },
   'packages/server-core/src/tools/body-edit.ts': { count: 1, why: 'ordinary English' },

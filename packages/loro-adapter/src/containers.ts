@@ -5,7 +5,7 @@
  * key here and never for each other, which is what keeps them from forming a
  * value cycle `cycle-check.ts` would fail on.
  */
-import type { LoroMap, LoroText } from 'loro-crdt'
+import type { LoroList, LoroMap, LoroMovableList, LoroText } from 'loro-crdt'
 
 /**
  * Where one document's containers live.
@@ -24,6 +24,19 @@ export interface DocumentContainers {
   getMap(key: string): LoroMap
   getText(key: string): LoroText
   /**
+   * The map at `key` if one is there, opening none. Only a host where opening
+   * a container is a WRITE needs it (a tree node); a document's roots are
+   * implicit, so a `LoroDoc` leaves it out and `getMap` answers the same.
+   */
+  peekMap?(key: string): LoroMap | undefined
+  /**
+   * The sequence (`LoroMovableList` or `LoroList`) at `key` if one is there,
+   * opening none; `peekMap`'s contract for the one root shape that is a list.
+   */
+  peekList?(key: string): LoroMovableList | LoroList | undefined
+  /** The text at `key` if one is there, opening none; `peekMap`'s contract for a text root. */
+  peekText?(key: string): LoroText | undefined
+  /**
    * Part of the seam because the bridge decides where a write ENDS, and that
    * is not something to leave each caller to remember. A tree-node host
    * delegates to the document its node belongs to.
@@ -33,12 +46,17 @@ export interface DocumentContainers {
 
 /**
  * The comment plane as it was BEFORE threads (ADR-0024): one flat entry per
- * comment. Nothing writes here — `migrateCanvasCommentsToThreads`
- * empties it and `readSpatialCanvas` reads it only as a fallback for a
- * document no writer has touched since. Retire the key once nothing needs
- * that fallback.
+ * comment. Nothing reads or writes it; a document still holding rows there is
+ * refused (`RetiredCommentPlaneError`) rather than read as having none.
  */
-export const COMMENTS_KEY = 'comments'
+export const RETIRED_COMMENTS_KEY = 'comments'
+/**
+ * The canvas's elements as the Excalidraw-era clients stored them: a sequence
+ * root. Nothing reads or writes it and content-sync still carries it by kind;
+ * a document holding entries there is refused (`retired-stored-shape.ts`)
+ * rather than read as an empty canvas.
+ */
+export const RETIRED_ELEMENTS_KEY = 'elements'
 /**
  * The annotation layer's thread plane (ADR-0026), one level deeper than the
  * comments map above: a map of thread containers, each holding its anchor and
@@ -76,7 +94,9 @@ export const LINES_KEY = 'lines'
 
 /**
  * The canvas ENVELOPE — properties of the canvas rather than of anything on
- * it (today: the `x-whiteboard` rendering preferences).
+ * it. Its one live field is `CANVAS_TAGS_FIELD`; the pre-ADR-0037 facets
+ * stored here under `x-whiteboard` are a retired shape, refused on read and
+ * on write (`retired-stored-shape.ts`).
  *
  * A third top-level map rather than a field beside the node entries, because
  * the merge story is different in kind. Nodes and edges are keyed per object
@@ -123,3 +143,16 @@ export type Fields = Record<string, unknown>
  * apps/web side would be a contract duplicated across a package boundary.
  */
 export const MARKDOWN_BODY_KEY = 'body'
+
+/**
+ * The map at `key` for a READ. A tree node opens a container by writing it,
+ * which a read must not do (it would add an op to a record the keeper shares and
+ * caches), so a host that can look without opening does; a document root is
+ * implicit and free to look at. `undefined` is a container that is not there.
+ */
+export const peekMapOf = (doc: DocumentContainers, key: string): LoroMap | undefined =>
+  doc.peekMap === undefined ? doc.getMap(key) : doc.peekMap(key)
+
+/** The text at `key` for a READ; `peekMapOf`'s contract for a text root. */
+export const peekTextOf = (doc: DocumentContainers, key: string): LoroText | undefined =>
+  doc.peekText === undefined ? doc.getText(key) : doc.peekText(key)

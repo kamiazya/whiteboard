@@ -46,9 +46,10 @@ import {
 import { clientCountResponseSchema } from '../shared/api-contracts/document-runtime.js'
 import { exportRequestSchema, exportResponseSchema } from '../shared/api-contracts/export.js'
 import { exportSvgRequestSchema } from '../shared/api-contracts/export-svg.js'
+import { fc } from '../shared/test-utils/fast-check.js'
 import type { Rule } from './_test-route-fuzz-lane.js'
 
-export const RULES: Record<string, Rule> = {
+const DAEMON_RULES: Record<string, Rule> = {
   'GET /api/workspaces': { answers: 'json', response: listWorkspacesResponseSchema },
   'POST /api/workspaces': {
     answers: 'json',
@@ -91,30 +92,30 @@ export const RULES: Record<string, Rule> = {
     answers: 'json',
     response: purgeResultSchema,
   },
-  'GET /api/workspaces/:workspaceId/documents/*/versions': {
+  'GET /api/workspaces/:workspaceId/documents/:documentId/versions': {
     answers: 'json',
     response: listVersionsResponseSchema,
   },
-  'GET /api/workspaces/:workspaceId/documents/*/versions/:id/document': {
+  'GET /api/workspaces/:workspaceId/documents/:documentId/versions/:id/document': {
     answers: 'json',
     response: versionDocumentResponseSchema,
   },
-  'POST /api/workspaces/:workspaceId/documents/*/versions': {
+  'POST /api/workspaces/:workspaceId/documents/:documentId/versions': {
     answers: 'json',
     body: saveVersionRequestSchema,
     response: saveVersionResponseSchema,
   },
-  'POST /api/workspaces/:workspaceId/documents/*/versions/:id/restore': {
+  'POST /api/workspaces/:workspaceId/documents/:documentId/versions/:id/restore': {
     answers: 'json',
     body: restoreVersionRequestSchema,
     response: restoreVersionResponseSchema,
   },
-  'PUT /api/workspaces/:workspaceId/documents/*/name': {
+  'PUT /api/workspaces/:workspaceId/documents/:documentId/name': {
     answers: 'json',
     body: setNameRequestSchema,
     response: workspaceNamesSchema,
   },
-  'POST /api/workspaces/:workspaceId/documents/*/duplicate': {
+  'POST /api/workspaces/:workspaceId/documents/:documentId/duplicate': {
     answers: 'json',
     body: duplicateDocumentRequestSchema,
     response: duplicateDocumentResponseSchema,
@@ -123,49 +124,57 @@ export const RULES: Record<string, Rule> = {
     answers: 'json',
     body: setFolderNameRequestSchema,
     response: setFolderNameResponseSchema,
+    // Only `notes` names a folder the seed holds; the shared draw gives it
+    // one draw in five, and with the workspace and body arms on top the row
+    // answered 1 to 9 of its 40 requests over ten runs — a starved ledger
+    // one CI run in sixty. Weighted so the folder is the usual draw and a
+    // document path or an unknown folder still refuses often enough to be
+    // judged: 8 to 15 of 40 answered over eight runs afterwards.
+    override: (path) =>
+      path === 'path' || path.endsWith('.path')
+        ? fc.oneof(
+            { weight: 3, arbitrary: fc.constant('notes') },
+            { weight: 1, arbitrary: fc.constantFrom('notes/other', 'board', 'fresh') },
+          )
+        : undefined,
   },
-  'PUT /api/workspaces/:workspaceId/documents/*/pin': {
+  'PUT /api/workspaces/:workspaceId/documents/:documentId/pin': {
     answers: 'json',
     body: setPinnedRequestSchema,
     response: workspaceNamesSchema,
   },
-  'PUT /api/workspaces/:workspaceId/documents/*/path': {
+  'PUT /api/workspaces/:workspaceId/documents/:documentId/path': {
     answers: 'json',
     body: renameDocumentPathRequestSchema,
     response: renameDocumentPathResponseSchema,
   },
-  'DELETE /api/workspaces/:workspaceId/documents/*': {
+  'DELETE /api/workspaces/:workspaceId/documents/:documentId': {
     answers: 'json',
     response: deleteDocumentResponseSchema,
   },
-  'GET /api/w/:workspaceId/document/*/snapshot': { answers: 'bytes' },
-  'GET /api/w/:workspaceId/document/*/client-count': {
+  'GET /api/workspaces/:workspaceId/documents/:documentId/snapshot': { answers: 'bytes' },
+  'GET /api/workspaces/:workspaceId/documents/:documentId/client-count': {
     answers: 'json',
     response: clientCountResponseSchema,
   },
-  'POST /api/w/:workspaceId/document/*/update': {
-    answers: 'json',
-    raw: true,
-    response: updateDocumentResponseSchema,
-  },
-  'POST /api/w/:workspaceId/document/*/export': {
+  'POST /api/workspaces/:workspaceId/documents/:documentId/export': {
     answers: 'json',
     body: exportRequestSchema,
     runs: 24,
     response: exportResponseSchema,
   },
-  'POST /api/w/:workspaceId/document/*/export-svg': {
+  'POST /api/workspaces/:workspaceId/documents/:documentId/export-svg': {
     answers: 'json',
     body: exportSvgRequestSchema,
     runs: 24,
     response: exportResponseSchema,
   },
-  'PUT /api/w/:workspaceId/document/*/file/:fileId': {
+  'PUT /api/workspaces/:workspaceId/documents/:documentId/files/:fileId': {
     answers: 'none',
     raw: true,
     contentType: 'image/png',
   },
-  'GET /api/w/:workspaceId/document/*/file/:fileId': { answers: 'bytes' },
+  'GET /api/workspaces/:workspaceId/documents/:documentId/files/:fileId': { answers: 'bytes' },
   'GET /api/w/:workspaceId/workspace-document/snapshot': { answers: 'bytes' },
   'POST /api/w/:workspaceId/workspace-document/update': {
     answers: 'json',
@@ -197,3 +206,5 @@ export const RULES: Record<string, Rule> = {
   'GET /api/fonts/:id/file': { refusesOnly: 'a fresh data dir has no installed font' },
   'POST /api/fonts/:id/install': { skip: 'downloads the font from the network' },
 }
+
+export const RULES: Record<string, Rule> = DAEMON_RULES

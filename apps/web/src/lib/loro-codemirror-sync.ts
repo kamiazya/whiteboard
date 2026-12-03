@@ -33,7 +33,7 @@
 import { Annotation, type Extension, Transaction } from '@codemirror/state'
 import { type EditorView, type PluginValue, ViewPlugin, type ViewUpdate } from '@codemirror/view'
 import { minimalChange } from '@kamiazya/whiteboard-loro-adapter'
-import type { LoroDoc, LoroText, Subscription } from 'loro-crdt'
+import type { BodyDocPort, ReadBoundText } from './body-text-port.js'
 
 /**
  * Marks a transaction this binding dispatched, so `update()` does not write it
@@ -41,54 +41,22 @@ import type { LoroDoc, LoroText, Subscription } from 'loro-crdt'
  */
 const fromContainer = Annotation.define<true>()
 
-/**
- * Reads the container this view is bound to.
- *
- * Called per operation rather than captured once: in workspace mode the body
- * lives on the document's tree node, and `documentContainers` re-resolves it,
- * so a handle stays valid across a move. `null` once the document has left
- * the record: there is nothing to bind, and the binding leaves the view alone.
- */
-export type ReadBoundText = (doc: LoroDoc) => LoroText | null
-
-class LoroTextSync implements PluginValue {
-  private readonly unsubscribe: Subscription
+class LoroTextSync<D extends BodyDocPort> implements PluginValue {
+  private readonly unsubscribe: () => void
   private disposed = false
 
   constructor(
     private readonly view: EditorView,
-    private readonly doc: LoroDoc,
-    private readonly readText: ReadBoundText,
+    private readonly doc: D,
+    private readonly readText: ReadBoundText<D>,
     private readonly commit: () => void,
-    private readonly adoptInitial: ((text: string) => void) | undefined,
   ) {
     this.unsubscribe = doc.subscribe(() => this.reconcile())
     // Deferred because a ViewPlugin is constructed DURING a state update, and
     // CodeMirror refuses a dispatch from inside one. A microtask is the first
     // moment the view will accept the seeding — and a view can be destroyed
     // before it arrives, which is what `disposed` below is for.
-    queueMicrotask(() => this.seed())
-  }
-
-  /**
-   * The first reconcile, with one case of its own: an EMPTY container under a
-   * view that already shows text. The view was opened on the document's body
-   * as read (`readMarkdownBody`), which falls back to a pre-unification body
-   * stored as a canvas text node — so this is that document, and reconciling
-   * would empty the editor and let the next keystroke write a one-character
-   * container that hides the prose (the container wins on read). The owner
-   * adopts the text into the container instead.
-   */
-  private seed(): void {
-    if (this.disposed) return
-    const current = this.view.state.doc.toString()
-    if (this.adoptInitial !== undefined && current.length > 0) {
-      if (this.readText(this.doc)?.length === 0) {
-        this.adoptInitial(current)
-        return
-      }
-    }
-    this.reconcile()
+    queueMicrotask(() => this.reconcile())
   }
 
   /** Make the view say what the container says, in one minimal splice. */
@@ -188,24 +156,15 @@ export interface LoroTextSyncOptions {
    * before the commit lands.
    */
   readonly commit?: () => void
-  /**
-   * Writes a pre-unification body — the text the view opened on while the
-   * container was still empty — into the container, the owner's way (see
-   * `LoroTextSync.seed`). Absent, the view is reconciled to the container as
-   * it stands.
-   */
-  readonly adoptInitial?: (text: string) => void
 }
 
-export function loroTextSync(
-  doc: LoroDoc,
-  readText: ReadBoundText,
+export function loroTextSync<D extends BodyDocPort>(
+  doc: D,
+  readText: ReadBoundText<D>,
   options: LoroTextSyncOptions = {},
 ): Extension {
-  const commit = options.commit ?? (() => doc.commit())
-  return ViewPlugin.define(
-    (view) => new LoroTextSync(view, doc, readText, commit, options.adoptInitial),
-  )
+  const commit = options.commit ?? (() => void doc.commit())
+  return ViewPlugin.define((view) => new LoroTextSync(view, doc, readText, commit))
 }
 
 /**
@@ -213,20 +172,14 @@ export function loroTextSync(
  * the session holds a doc. Memoise on the binding: the editor is keyed on
  * the array's identity and remounts when it changes.
  */
-export function sessionBodyBinding(
+export function sessionBodyBinding<D extends BodyDocPort>(
   binding: {
-    doc: LoroDoc
-    readText: ReadBoundText
+    doc: D
+    readText: ReadBoundText<D>
     commit: () => void
-    adopt: (text: string) => void
   } | null,
 ): Extension[] | undefined {
   return binding === null
     ? undefined
-    : [
-        loroTextSync(binding.doc, binding.readText, {
-          commit: binding.commit,
-          adoptInitial: binding.adopt,
-        }),
-      ]
+    : [loroTextSync(binding.doc, binding.readText, { commit: binding.commit })]
 }

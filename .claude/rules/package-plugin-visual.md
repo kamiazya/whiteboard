@@ -17,6 +17,100 @@ Nothing about being bundled is load-bearing. The engine does not import this
 package, and `bundledFacetRegistry` here is a convenience for the compositions
 that want the shipped set, not a privileged registry.
 
+## The facets' payloads are generated
+
+`shape`, `text`, `edges`, `ink`, `stroke`, `theme`, `stencil`, `axes`, `symbol`, `tags` and `stencils` have
+their Zod in `src/generated/visual.zod.ts`, emitted by `cargo xtask codegen`
+from `contracts/facets/visual/visual.schema.json` beside the Rust types of
+`crates/core/plugin-visual`. Edit the contract, not the output. `data.ts`
+keeps what each facet MEANS (keys, resolvers); targets and editors are in the manifest.
+`visual.contract.test.ts` pins every observable of those schemas: accepted
+and stripped payloads, each refusal's code, message and path, the JSON Schema
+`wb_facet_list` serves, and the form `deriveFacetForm` derives.
+
+The edge vocabularies come from `model` through `src/model-vocabulary.ts`
+(an `x-wb-external` module must be a sibling of the output), and the facet-key
+patterns are the engine's spelled again, held equal by that test. So are the
+tag identifier and stencil name grammars (the model's `TAG_IDENTIFIER_PATTERN`
+and the engine's `FACET_SEGMENT_PATTERN`), and a library's colours: a tag
+value's is the model's `canvasColorSchema` itself, and a stencil's is a string
+checked by the named check `canvas_color`, which words its refusal for the
+author and is `canvas_color` in `checks.rs` too. `library.contract.test.ts`
+pins the two library facets the way `visual.contract.test.ts` pins the rest,
+including the order of issues across a record's entries and that a stencil
+library over 256 is refused by its count alone (a pipe, so no entry is judged).
+`tag-library.ts` and `stencil-library.ts` keep what a library MEANS (the readers,
+the objection judgement, the paths) and re-export the generated facet schemas.
+
+`symbol` is a union whose published description is the contract's
+`x-wb-describe` on the union definition (the rest of the contract publishes
+none). Its one-grapheme rule is the named check `single_grapheme`:
+`src/contract-checks.ts` counts with `Intl.Segmenter`, and the crate's
+`checks.rs` with `unicode-segmentation`, pinned exactly because its tables are
+a determinism input (QR-20b). Both follow Unicode 17.0 (Node 24's ICU, which
+`.node-version` pins); a test asserts the crate's release. Measured when it
+landed, with no difference: all 1,914 catalog characters and 30,000 random
+sequences of combining, joining, regional, Hangul and Indic code points agreed
+on cluster count. A crate bump is its own change, with that comparison re-run.
+
+## The definition is a manifest instance
+
+`src/visual.manifest.json` IS the plugin definition: id, the 11 facets with
+their targets, asset refs and editor declarations (picker options, the symbol
+catalog's label and free-entry template, the edge routing and line jump
+segments, the theme picker's specimen icon), and the names of the three asset
+tables. `data.ts` builds `visualPlugin` with `pluginFromManifest(manifest,
+VISUAL_HOST)`, where `VISUAL_HOST` supplies what a document cannot hold: each
+facet's schema by the pointer at its contract definition, the symbol catalog
+loader as `visual.symbols`, and the theme, icon and stencil tables (still
+TypeScript) as `visual.themes`, `visual.icons`, `visual.stencils`. The manifest
+names them rather than holding them. Hand-written facet definitions are gone, so
+the rationale that sat beside each lives here:
+
+- `axes` is canvas only: an axis says something about a whole drawing and means
+  nothing on one node. It has no editor, since a derived form over a free list
+  of facet keys would write keys nobody can verify.
+- `edges` attaches to a canvas and an edge as one facet, because the question is
+  the same asked of either; its two axes are FIELDS, not a picker, so a pick
+  never restates the other axis. Neither row offers an absent value: the way back
+  to the theme's default is picking the value the theme already has.
+- `ink` and `stroke` attach to an edge, where a line's facets live; a group id
+  is an identity, so ink has no editor, and stroke width is chosen by the draw
+  tool and a drawing's own menu.
+- `shape`: rectangle is the ABSENT facet, the picker's `null` option.
+- `theme` is a card picker whose options come from the registry, one per
+  registered theme drawn with `visual.signature`; `stencil` declares only the
+  widget, and `assetRefs` makes the registry fill the choices, so a pack this
+  repo did not ship is selectable.
+- `stencils` and `tags` are document facets with no editor: a library is
+  authored as a document.
+- `symbol` attaches to all three targets; its picker lists absence inline and
+  everything else comes from the catalog.
+
+`src/manifest.test.ts` pins the registration as a JSON projection by snapshot,
+holds the manifest and `bundledFacetRegistry` to the same facets and asset
+kinds, and holds every `VISUAL_HOST.schemas` pointer to the generated schema of
+a definition of the contract; `crates/core/plugin-visual/tests/manifest.rs`
+reads the instance and the contract as the Rust core would and checks every
+pointer names an existing definition. `editors.ts` is only the catalog loader
+(the icon band, then the emoji sections by dynamic import), so the lazy chunk
+is unchanged.
+
+## The asset tables are JSON files, and the Rust core embeds them
+
+`src/assets/{themes,stencils,icons-lucide,icons-glyphs}.json` are the ONLY place
+the bundled assets' values are written (owner decision q45); the design
+reasoning that sat in the old TypeScript is `src/assets/README.md`. `themes.ts`,
+`stencils.ts` and `icons/icons.ts` import them through `asset-table.ts`, which
+judges each entry by the engine's schema and returns the ORIGINAL objects (key
+order and every number as the file wrote them), and `crates/core/plugin-visual`'s
+`host.rs` `include_str!`s the same bytes into `visual_registry()`. Edit the JSON,
+never a copy. Registration order is the files' order, vendored lucide icons
+(sorted, held by `assets/assets.test.ts`) and then the glyphs (edge, category,
+signature); the oracle replay asserts the Rust registry's asset ids equal the
+recorded ones. Do not let a formatter sort the files. The emoji and shortcode
+tables are not here yet.
+
 ## There is no second plugin, and there was one
 
 `bundledPlugins` is `[visualPlugin]`, pinned as the exact list. It was
@@ -45,7 +139,7 @@ and a file row alike, and a second reader is how one surface comes to draw a
 fallback the others do not. The document wrapper takes the
 facets BUCKET rather than a document — this package cannot open stored
 content, and every caller has already parsed the frontmatter it holds.
-| `./render` (`src/render.ts`) | the whole rendering contribution: silhouettes, the readers that select them, text placement | React; anything that cannot run where a document is read |
+| `./render` (`src/render.ts`) | what the TypeScript renderer still reads of this plugin: the silhouettes the SVG backend paints, the theme assets and the canvas-theme reader | React; anything that cannot run where a document is read |
 | `./ui` (`src/ui.tsx`) | the settings declaration and the one hand-written editor | anything the renderer needs |
 
 The default entry is react-free because it runs wherever a document is read —
@@ -67,9 +161,14 @@ facet-engine ← facet-ui ← plugin-visual ← canvas-render
 ```
 
 **There is no edge back into `canvas-render` at all.** `/render` names the
-contract — `RenderContribution`, `ShapeContribution`, the scene-node union a
-decoration returns, the edge-router types — and that contract is
-`@kamiazya/whiteboard-scene`, a package below both this one and the renderer.
+contract — `RenderContribution`, `ShapeContribution`, `BoundingBox` — and that
+contract is `@kamiazya/whiteboard-scene`, a package below both this one and the
+renderer. `/render` is now the silhouettes the SVG backend paints plus the
+theme assets and canvas-theme reader palette resolution asks: the shape and
+text-placement readers and the stencil badge left it with the TypeScript
+layout (ADR-0054 step 7, S18i), and `resolveNodeTextAlign`, which only that
+layout called, lives in `test-utils/facet-read-oracle.ts` as the statement the
+Rust reader is held to.
 
 It used to come from the renderer itself, which made this a package CYCLE
 held open by every import back being type-only: a property no manifest can
@@ -201,7 +300,7 @@ before the term is a term, and a kana reading index is a different data set.
 ## The emoji catalog — reached by dynamic import, not a subpath
 
 `emojiSections()` (the picker's rows) lives in `emoji/sections.ts` and is
-reached only through `editors.ts`'s dynamic import (`SYMBOL_CATALOG.load`);
+reached only through `editors.ts`'s dynamic import (`symbolCatalogLoad`);
 there is no `/emoji` subpath. `emojiSlug()` (the shortcode vocabulary) lives
 in `emoji/slug.ts`, read by the `/emoji/*` subpaths. The tables are 190KB
 and the default entry is loaded wherever a document is READ, which is why
@@ -304,16 +403,9 @@ GitHub name in full still gets literal text.
 ## Vendored icons
 
 `src/icons/` carries lucide geometry with its LICENSE and provenance README,
-and `VISUAL_ICONS` is that geometry plus the two things geometry is
-meaningless without: the **coordinate space** it is drawn in and the **paint**
-it is authored for. Both are declared HERE rather than defaulted in the
-renderer, because they are properties of this icon set and not of drawing
-icons in general — a contributed set in a different space, or one that fills
-rather than strokes, is equally valid and says so the same way.
-
-They were hard-coded in `canvas-render` until measured: a contributed 100x100
-icon rendered into lucide's 24x24 box, and a fill-authored one rendered as
-nothing at all.
+and `iconGeometry` answers it by name. The core's SVG backend draws from its own
+copy of the table, in lucide's 24x24 box and outline-only paint, so a contributed
+set in another space would declare both; nothing here does.
 
 Geometry rather than the `lucide-react` package because the renderer has no
 React: lucide-react ships components, and only the symbol picker can use them.
@@ -324,7 +416,8 @@ Follow the README's recipe when adding one, and keep the table alphabetical.
 `visual.path/v0` and this package's own edge-router module are GONE
 ([ADR-0037](../../docs/contributing/adr/0037-model-and-format.md) slice 4).
 An edge's bends are `edge.bends`, a field of the model, and the route through
-them is `canvas-render`'s `layout/edges/bend-route.ts`. Do not re-add a bend
+them is the Rust core's (`bend_route.rs`; canvas-render's TypeScript bend route
+went with the router, ADR-0054 step 7). Do not re-add a bend
 facet here.
 
 **Why they existed and why they left, because the reasoning is what stops
@@ -340,27 +433,15 @@ core field that only a plugin could draw would DROP authored geometry the
 record still holds — silently, which is the failure this repo has already
 corrected once, in `lowlight`.
 
-**The seam itself stays, and it now has no bundled consumer — SETTLED, not
-open.** `RenderContribution.routers` / `readRouting` are a published contract
-and were the right seam; what they carried turned out to be core. Do not
-delete the seam to close it, and do not invent a router to justify it.
-
-That was recorded as a backlog issue and kept being rediscovered anyway,
-which is what a note in a rule file three packages from the code buys. So the
-reasoning now lives at the two places a reader actually arrives at: the
-`routers` declaration in `packages/scene/src/contribution.ts`, and
-`canvas-render`'s `contributed-router.test.ts`, which says in its header that
-it is the seam's only consumer BY DESIGN.
-
-What makes leaving it safe rather than merely tolerated is that the contract
-is exercised end to end: that test drives a fake plugin's router through
-`layoutSpatialCanvas` — not through `resolveRouterTable` directly — and pins both
-fallbacks, so a break in the wiring fails a test rather than only a type.
-`pnpm knip` reports nothing here, so no mechanical rung calls it dead either.
+**The contributed edge-router seam is deleted (2026-11-06).**
+`RenderContribution.routers` / the routing-facet reader had no consumer after
+`visual.path/v0` left; keeping it would have committed the renderer's
+reimplementation to a router-plugin ABI nothing exercised. Edge routing —
+computed routes and stored bends — is canvas-render's alone.
 
 What DID stay here, because it is a property of where a bend lives rather
 than of any facet: the midpoint of an edge run is already spoken for.
-`edgeLabelPlacement` draws an edge's label there and double-pressing there opens
+The core's label placement draws an edge's label there and double-pressing there opens
 its editor, so the add-a-bend ghosts sit at a third and two thirds of each
 run instead. Placed at the midpoint they swallowed the second press and
 failed every case in `edge-label-edit.browser.test.tsx` while the bend tests
@@ -418,3 +499,15 @@ stayed green — two affordances aiming at the same pixel.
   the data half, because apps/web may import this package and not
   server-core, and one judgement is what keeps a row and a tool from
   admitting different things.
+
+## The write path is recorded for the Rust registry
+
+`src/oracle/facet-write.jsonl` is the bundled registry's write path (declarations,
+and writes at the key, version, schema and asset stages, with each refusal's issues
+in path, code and order) as `src/test-utils/facet-write-oracle.ts` draws it from the
+facets' own schemas, and `facet-write-recorded-oracle.test.ts` asks today's registry
+every recorded question again. `crates/core/plugin-visual/tests/facet_write_oracle.rs`
+replays it through the Rust registry, with this plugin's matchers, checks and the
+model's `CanvasColor` as the host; re-record with `WHITEBOARD_RECORD_ORACLE=1` after
+a deliberate change to a facet's schema or a plugin asset table.
+

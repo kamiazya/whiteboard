@@ -1,14 +1,11 @@
 import type { WorkspaceNames } from '@kamiazya/whiteboard-daemon-client/api-contracts/document'
-import { readWorkspaceDocuments } from '@kamiazya/whiteboard-loro-adapter'
+import type { WorkspaceDocumentEntry } from '@kamiazya/whiteboard-loro-adapter'
 import { isDocumentNotFoundError } from '@kamiazya/whiteboard-ports'
 import { validateDocumentPath, validateWorkspaceId } from '../validators.js'
 import { upsertWorkspaceRow } from './db/upsert-workspace.js'
-import {
-  openWorkspaceDocIfStored,
-  requireDocumentAtPath,
-  workspaceTreeIndex,
-} from './document-store.js'
+import { requireDocumentAtPath, workspaceTreeIndex } from './document-store.js'
 import { globalStoreScope, type StoreScope } from './store-scope.js'
+import { withStoredWorkspaceRecord } from './workspace-doc-cache.js'
 
 export type { WorkspaceNames }
 
@@ -39,15 +36,21 @@ export async function loadWorkspaceNames(
   // pre-fold row-only state into it before this can be asked.
   const documents: Record<string, string> = {}
   const pinned: string[] = []
-  const workspaceDoc = await openWorkspaceDocIfStored(workspaceId, scope)
-  if (workspaceDoc !== null) {
-    const entries = readWorkspaceDocuments(workspaceDoc)
+  const entries = await withStoredWorkspaceRecord(workspaceId, scope, async (record) =>
+    record === null
+      ? null
+      : record.read(
+          { query: 'documents' },
+          { parse: (value) => value as WorkspaceDocumentEntry[] },
+        ),
+  )
+  if (entries !== null) {
     const pathById = new Map<string, string>()
     for (const entry of entries) {
       pathById.set(entry.documentId, entry.path)
       if (entry.name !== undefined) documents[entry.path] = entry.name
     }
-    const index = await workspaceTreeIndex(scope)
+    const index = workspaceTreeIndex(scope)
     for (const documentId of await index.listPinnedDocuments({ workspaceId })) {
       const path = pathById.get(documentId)
       if (path !== undefined) pinned.push(path)
@@ -96,7 +99,7 @@ export async function setDocumentDisplayName(
   // (`DisplayNameTakenError`), so this route refuses what every other name
   // write refuses.
   try {
-    await (await workspaceTreeIndex(scope)).setDocumentName({
+    await workspaceTreeIndex(scope).setDocumentName({
       workspaceId,
       documentId,
       ...(trimmed.length > 0 ? { name: trimmed } : {}),
@@ -123,6 +126,6 @@ export async function setDocumentPinned(
   // The workspace record's pinned list is the only home this write has: the
   // rows are not maintained, so a failure surfaces. The index takes the
   // workspace write lock itself, as every other mutator of the record does.
-  await (await workspaceTreeIndex(scope)).setDocumentPinned({ workspaceId, documentId, pinned })
+  await workspaceTreeIndex(scope).setDocumentPinned({ workspaceId, documentId, pinned })
   return loadWorkspaceNames(workspaceId, scope)
 }

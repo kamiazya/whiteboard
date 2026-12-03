@@ -67,21 +67,33 @@ const LEDGER: Record<string, { verdict: Verdict; reason: string }> = {
     verdict: 'outside-selector',
     reason: 'sdk-node pins 2.10.0, above the selector',
   },
+  '@types/node@<24 <- @types/ws *': {
+    verdict: 'in-range',
+    reason: '* admits 24, the one @types/node the workspace resolves',
+  },
   'body-parser@<2.4.0 <- express ^2.2.1': {
     verdict: 'in-range',
     reason: '^2.2.1 admits 2.4.0',
+  },
+  'cross-spawn@>=7.0.0 <7.1.2 <- @modelcontextprotocol/client ^7.0.5': {
+    verdict: 'in-range',
+    reason: '^7.0.5 admits 7.1.2',
+  },
+  'cross-spawn@>=7.0.0 <7.1.2 <- @modelcontextprotocol/sdk ^7.0.5': {
+    verdict: 'in-range',
+    reason: '^7.0.5 admits 7.1.2',
   },
   'fast-uri@<3.1.9 <- ajv ^3.0.1': {
     verdict: 'in-range',
     reason: '^3.0.1 admits 3.1.9',
   },
-  'hono@<4.13.7 <- @hono/node-server ^4': {
+  'hono@<4.13.7 <- @hono/node-server ^4 || ^5.0.0-0': {
     verdict: 'in-range',
     reason: "a peer, satisfied by the daemon's own ^4.13.7",
   },
-  'hono@<4.13.7 <- @kamiazya/whiteboard-mcp ^4.13.7': {
+  'hono@<4.13.7 <- @kamiazya/whiteboard-mcp ^4.13.16': {
     verdict: 'outside-selector',
-    reason: 'the published manifest asks for ^4.13.7 itself',
+    reason: 'the published manifest asks for ^4.13.16 itself',
   },
   'hono@<4.13.7 <- @modelcontextprotocol/sdk ^4.11.4': {
     verdict: 'in-range',
@@ -132,6 +144,10 @@ const LEDGER: Record<string, { verdict: Verdict; reason: string }> = {
   'qs@<6.16.0 <- express ^6.14.0': {
     verdict: 'in-range',
     reason: '^6.14.0 admits 6.16.0',
+  },
+  'ws@>=8.0.0 <8.23.0 <- @libsql/isomorphic-ws ^8.13.0': {
+    verdict: 'in-range',
+    reason: '^8.13.0 admits 8.23.0',
   },
 }
 

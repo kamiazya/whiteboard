@@ -84,7 +84,7 @@ async function setup(text = 'original') {
       edges: [],
     })
   })
-  const versions = new FakeVersionHistory()
+  const versions = new FakeVersionHistory(store)
   const live = new FakeLiveDocuments()
   const notifier = new RecordingNotifier()
   const deps: ServerDeps = makeTestDeps({
@@ -92,6 +92,7 @@ async function setup(text = 'original') {
     documentIndex: store.documentIndex,
     versions,
     liveDocuments: live,
+    workspaceDocuments: live.workspaceDocuments(),
     clientNotifier: notifier,
   })
   return { store, versions, live, notifier, deps }
@@ -219,7 +220,7 @@ describe('wb_version_list', () => {
 describe('wb_version_restore', () => {
   test('reconciles the LIVE document to the saved state through the operation, and answers the label', async () => {
     const { deps, versions, live } = await setup()
-    const saved = await versions.save(WORKSPACE_ID, PATH, textDoc('original'), {
+    const saved = await versions.save(WORKSPACE_ID, PATH, {
       auto: false,
       label: 'checkpoint',
     })
@@ -230,7 +231,6 @@ describe('wb_version_restore', () => {
       edges: [],
     })
     liveDoc.commit()
-    const before = liveDoc.oplogVersion()
 
     const result = await createVersionRestoreTool(deps).execute({
       workspaceId: WORKSPACE_ID,
@@ -244,19 +244,18 @@ describe('wb_version_restore', () => {
       label: 'checkpoint',
       mode: 'in-place',
     })
-    expect(textOf(liveDoc)).toBe('original')
-    // The SAME doc instance moved forward — a reconcile, not a swap — so a
-    // client holding it stays on its lineage.
-    expect(live.docs.get(PATH)).toBe(liveDoc)
-    expect(liveDoc.oplogVersion().compare(before)).toBe(1)
+    // The restore is a new edit at the document's node of the record, which
+    // the live document then reads back — not a swap of the document.
+    expect(textOf(live.docs.get(PATH) as LoroDoc)).toBe('original')
   })
 
   test('brackets a watching client with started (carrying the label) and complete', async () => {
-    const { deps, versions, notifier } = await setup()
-    const saved = await versions.save(WORKSPACE_ID, PATH, textDoc('original'), {
+    const { deps, versions, notifier, live } = await setup()
+    const saved = await versions.save(WORKSPACE_ID, PATH, {
       auto: false,
       label: 'checkpoint',
     })
+    live.docs.set(PATH, textDoc('modified'))
 
     await createVersionRestoreTool(deps).execute({
       workspaceId: WORKSPACE_ID,
@@ -272,7 +271,7 @@ describe('wb_version_restore', () => {
 
   test('restores into a NEW targetPath as a copy, reporting the mode and the element count', async () => {
     const { deps, versions, live } = await setup()
-    const saved = await versions.save(WORKSPACE_ID, PATH, textDoc('original'), {
+    const saved = await versions.save(WORKSPACE_ID, PATH, {
       auto: false,
       label: 'checkpoint',
     })
@@ -308,7 +307,7 @@ describe('wb_version_restore', () => {
 
   test('refuses an existing targetPath without overwrite, and reconciles onto it with overwrite', async () => {
     const { deps, versions, live } = await setup()
-    const saved = await versions.save(WORKSPACE_ID, PATH, textDoc('original'), {
+    const saved = await versions.save(WORKSPACE_ID, PATH, {
       auto: false,
       label: 'checkpoint',
     })
@@ -339,14 +338,13 @@ describe('wb_version_restore', () => {
       documentId: (await live.list()).find((row) => row.path === 'notes/other')?.documentId,
     })
     expect(result.documentId).not.toBe(DOCUMENT_ID)
-    // Reconciled onto the SAME instance a client may hold, not swapped.
-    expect(live.docs.get('notes/other')).toBe(occupant)
-    expect(textOf(occupant)).toBe('original')
+    // Written at the occupant's node of the record, not swapped for another document.
+    expect(textOf(live.docs.get('notes/other') as LoroDoc)).toBe('original')
   })
 
   test('refuses an overwrite onto a document of the other kind, naming the target and leaving it as it was', async () => {
     const { deps, versions, live } = await setup()
-    const saved = await versions.save(WORKSPACE_ID, PATH, textDoc('original'), {
+    const saved = await versions.save(WORKSPACE_ID, PATH, {
       auto: false,
       label: 'checkpoint',
     })
@@ -367,7 +365,7 @@ describe('wb_version_restore', () => {
 
     expect(refusal).toBeInstanceOf(DocumentKindMismatchError)
     expect((refusal as Error).message).toMatch(
-      /Document notes\/other is a spatial document\..*single text node/,
+      /Document notes\/other is a spatial document\..*a markdown body/,
     )
     expect(textOf(occupant)).toBe('occupant')
     expect(live.kinds.get('notes/other')).toBe('spatial')
@@ -375,7 +373,7 @@ describe('wb_version_restore', () => {
 
   test('refuses a subtree rollback from a version that is not workspace-scoped', async () => {
     const { deps, versions } = await setup()
-    const saved = await versions.save(WORKSPACE_ID, PATH, textDoc('original'), {
+    const saved = await versions.save(WORKSPACE_ID, PATH, {
       auto: false,
       label: 'checkpoint',
     })
@@ -391,7 +389,7 @@ describe('wb_version_restore', () => {
 
   test('refuses subtree combined with a distinct targetPath', async () => {
     const { deps, versions } = await setup()
-    const saved = await versions.save(WORKSPACE_ID, PATH, textDoc('original'), {
+    const saved = await versions.save(WORKSPACE_ID, PATH, {
       auto: false,
       label: 'checkpoint',
     })
@@ -419,7 +417,7 @@ describe('wb_version_restore', () => {
 
   test('throws WorkspaceDocumentNotFoundError when workspaceId does not own documentId', async () => {
     const { deps, versions } = await setup()
-    const saved = await versions.save(WORKSPACE_ID, PATH, textDoc('original'), {
+    const saved = await versions.save(WORKSPACE_ID, PATH, {
       auto: false,
       label: 'v1',
     })
@@ -437,7 +435,7 @@ describe('wb_version_restore', () => {
   // class for its text to reach the caller.
   test('says by name when the restored target lists no document id', async () => {
     const { deps, versions, live } = await setup()
-    const saved = await versions.save(WORKSPACE_ID, PATH, textDoc('original'), {
+    const saved = await versions.save(WORKSPACE_ID, PATH, {
       auto: false,
       label: 'v1',
     })

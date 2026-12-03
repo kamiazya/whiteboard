@@ -2,15 +2,12 @@ import type { SpatialCanvas } from '@kamiazya/whiteboard-model'
 import { textNode } from '@kamiazya/whiteboard-model/test-utils'
 import { describe, expect, it } from 'vitest'
 import { createFakeMeasure } from '../../test-utils/fake-measure.js'
+import { testLayoutCore } from '../../test-utils/test-layout-core.js'
 import type { SpatialAppearanceResolver } from '../../theme/spatial-appearance.js'
+import { createSpatialTheme } from '../../theme/spatial-theme.js'
 import { layoutSpatialCanvas } from '../spatial-canvas.js'
-import { outlineContains } from './node-outline.js'
 
-const appearance: SpatialAppearanceResolver = {
-  resolveNode: () => ({}),
-  resolveEdge: () => undefined,
-  resolveLabel: () => ({}),
-}
+const appearance: SpatialAppearanceResolver = createSpatialTheme({ mode: 'light' })
 
 const canvas: SpatialCanvas = {
   nodes: [
@@ -35,12 +32,23 @@ const canvas: SpatialCanvas = {
   ],
 }
 
-const layout = (nodeOutlines?: Readonly<Record<string, 'visual.ellipse'>>) =>
-  layoutSpatialCanvas(canvas, { measure: createFakeMeasure(), appearance, nodeOutlines })
+/** Lays the canvas out with node `a` shaped as an ellipse by its own facet, or plain. */
+const layout = (ellipse?: 'ellipse') =>
+  layoutSpatialCanvas(
+    ellipse === undefined
+      ? canvas
+      : {
+          ...canvas,
+          nodes: canvas.nodes.map((node) =>
+            node.id === 'a' ? { ...node, facets: { 'visual.shape/v0': { kind: ellipse } } } : node,
+          ),
+        },
+    { core: testLayoutCore(), measure: createFakeMeasure(), appearance },
+  )
 
-describe('nodeOutlines layout seam (plain data, worker-safe)', () => {
+describe('a node silhouette in layout', () => {
   it('threads the outline kind onto the chrome shape', () => {
-    const scene = layout({ a: 'visual.ellipse' })
+    const scene = layout('ellipse')
     const chrome = scene.nodes.find((n) => n.kind === 'shape' && n.id === 'a')
     expect(chrome).toMatchObject({ shape: 'visual.ellipse' })
     const plain = layout().nodes.find((n) => n.kind === 'shape' && n.id === 'a')
@@ -48,7 +56,7 @@ describe('nodeOutlines layout seam (plain data, worker-safe)', () => {
   })
 
   it('pulls the edge terminal onto the outline rim instead of the bbox border', () => {
-    const withOutline = layout({ a: 'visual.ellipse' })
+    const withOutline = layout('ellipse')
     const without = layout()
     const edgeOf = (scene: typeof withOutline) =>
       scene.nodes.find((n) => n.kind === 'edge' && n.id === 'e')
@@ -59,8 +67,10 @@ describe('nodeOutlines layout seam (plain data, worker-safe)', () => {
     const baselineLast = baseline.path[baseline.path.length - 1]
     // The bbox-border terminal moved…
     expect(last).not.toEqual(baselineLast)
-    // …onto the ellipse boundary (containment is boundary-inclusive).
-    expect(outlineContains('visual.ellipse', { x: 0, y: 0, w: 100, h: 60 }, last)).toBe(true)
+    // …onto the ellipse inscribed in the 100x60 box (boundary-inclusive).
+    const nx = ((last?.x ?? Number.NaN) - 50) / 50
+    const ny = ((last?.y ?? Number.NaN) - 30) / 30
+    expect(nx * nx + ny * ny).toBeLessThanOrEqual(1)
     // The source node has no outline kind, so its end stays put.
     expect(adjusted.path[0]).toEqual(baseline.path[0])
   })

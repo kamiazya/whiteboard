@@ -10,7 +10,6 @@ export type {
   Appearance,
   BlockquoteNode,
   BoundingBox,
-  CodeBlockNode,
   EmbedPlaceholderNode,
   EmbedResolvedNode,
   GlyphSceneNode,
@@ -23,15 +22,12 @@ export type {
   LinkProvenance,
   ListBlockNode,
   ListItemNode,
-  ParagraphBlockNode,
   RawHtmlNode,
   ResolvedEdgeNode,
   Scene,
   SceneInk,
   SceneLegend,
   SceneNode,
-  ShapeId,
-  ShapeSceneNode,
   SvgFragmentNode,
   TableBlockNode,
   TableCellSceneNode,
@@ -40,89 +36,111 @@ export type {
   ThematicBreakNode,
   UnresolvedReferenceNode,
 } from '@kamiazya/whiteboard-scene'
+export type {
+  CanvasLayoutCore,
+  CanvasLayoutRequest,
+  CoreDegradation,
+  CoreSvgAsk,
+  KeyedSvgGroup,
+  KeyedSvgRender,
+} from './canvas-core.js'
 export { selectCanvasFragment } from './canvas-fragment.js'
+export {
+  type CorePictureAsk,
+  type KeyedPicture,
+  layoutCommentDocumentKeyedPicture,
+  layoutMarkdownDocumentKeyedPicture,
+  layoutMarkdownDocumentPicture,
+  layoutSpatialCanvasKeyedPicture,
+  layoutSpatialCanvasPicture,
+  layoutSpatialEdgesPicture,
+  type PicturedScene,
+} from './core-picture.js'
+export { documentIdOfHref } from './document-href.js'
 export { type ArrowPolygon, edgeArrowPolygons } from './edge-arrows.js'
+export { flattenDrawnEdgePath } from './edge-path/edge-flatten.js'
+export { flattenRoundedEdgePath } from './edge-path/edge-rounding.js'
+export {
+  createRoutingBudget,
+  type EdgeAnchorOverride,
+  type EdgeAnchorPair,
+  type EdgeSides,
+} from './edge-routing.js'
+export {
+  type FragmentAsk,
+  type FragmentEntry,
+  fragmentAskKey,
+  fragmentAskSchema,
+  type RenderedSvgFragment,
+} from './fragment-ask.js'
 export type { CodeToken, CodeTokenLines, CodeTokenRole } from './highlight/code-token.js'
-export { boxContains, type HitBox, topmostHit, topmostNodeAt } from './hit-test.js'
+export { boxContains, type HitBox, hitBoxesOf, topmostHit } from './hit-test.js'
+export { GLOW_STD_DEVIATION_RATIO, glowReachPx } from './ink/glow.js'
+export { styleRandomFromSeed } from './ink/seed.js'
+export { CoreUnaskable } from './layout/canvas-switch.js'
 export {
   resolveCanvasPalette,
   resolveCanvasThemeFontFamily,
   resolveThemeTable,
 } from './layout/canvas-theme.js'
-export { placeCommentBubble } from './layout/comment-placement.js'
-export { flattenDrawnEdgePath } from './layout/edges/edge-flatten.js'
+export { fittedTextNodeHeight } from './layout/fitted-height.js'
 export {
-  edgeLabelPlacement,
-  frameTitleObstacles,
+  type CommentDocumentOptions,
+  layoutMarkdownDocument,
+  layoutMarkdownDocumentBlocks,
+  type MarkdownDocumentOptions,
+} from './layout/markdown-switch.js'
+export {
   type LabelObstacle,
-  labelObstacles,
-} from './layout/edges/edge-label-anchor.js'
-export { flattenRoundedEdgePath } from './layout/edges/edge-rounding.js'
-export { routeEdge } from './layout/edges/edge-router.js'
-export type { EdgeAnchorOverride, EdgeAnchorPair, EdgeSides } from './layout/edges/edge-sides.js'
-export { createRoutingBudget } from './layout/edges/routing-budget.js'
-export { assignEdgeAnchors } from './layout/edges/spatial-edges.js'
-export { STROKE_WEIGHT_FACTOR } from './layout/edges/stroke-weight.js'
-export { GLOW_STD_DEVIATION_RATIO, glowReachPx } from './layout/ink/glow.js'
-export {
-  SKETCH_INK_REACH_PX,
-  type SketchEdgeOptions,
-  type SketchInk,
-  sketchEdge,
-  sketchShape,
-} from './layout/ink/sketch.js'
-export { layoutMdastBlocks, type MarkdownBodyLayoutOptions } from './layout/markdown-body.js'
-export type { FittedBlocks } from './layout/nodes/mdast-blocks.js'
-export {
-  BODY_FONT_SIZE_PX,
-  BODY_LINE_HEIGHT_PX,
-  type EmbeddedCanvasBox,
-  type EmbeddedCanvasMiniature,
-  type MdastLayoutOptions,
-  type RenderedSvgFragment,
-} from './layout/nodes/mdast-layout-options.js'
-export { selectMarkdownSection } from './layout/nodes/mdast-section.js'
-export type { ShapeContribution, ShapeTable } from './layout/nodes/node-outline.js'
-export {
-  type NodeOutline,
-  nodeOutline,
-  outlineContains,
-  outlineContentBox,
-  outlineEntryPoint,
-  resolveShapeTable,
-} from './layout/nodes/node-outline.js'
-export { scaleScene } from './layout/scale-scene.js'
-export { seedFromId, styleRandomFromSeed } from './layout/seed.js'
+  queryCommentBubble,
+  queryEdgeLabelPlacement,
+  queryLabelObstacles,
+  queryOutlineContentBox,
+} from './layout/queries.js'
+export { layoutSceneDigest } from './layout/query-switch.js'
 export type {
-  DecorationContext,
-  NodeDecoration,
-  RenderContribution,
   SpatialContentCache,
   SpatialLayoutDegradation,
   SpatialLayoutOptions,
   SpatialRenderStyle,
 } from './layout/spatial-canvas.js'
 export {
-  COMMENT_BUBBLE_OFFSET_PX,
   COMMENT_BUBBLE_PADDING_PX,
   COMMENT_BUBBLE_RADIUS_PX,
   COMMENT_TEXT_MAX_WIDTH_PX,
-  type CommentBodyLayoutOptions,
   commentAnchor,
   type EdgePathLookup,
-  layoutCommentBody,
   layoutSpatialCanvas,
   layoutSpatialCanvasWithAnchors,
   layoutSpatialEdges,
   naturalNodeContentSize,
-  paintOrderOf,
   spatialRenderStyleSchema,
 } from './layout/spatial-canvas.js'
-export { translateScene } from './layout/translate-scene.js'
-export { canvasLegend } from './legend/canvas-legend.js'
+export { type LayoutCore, type RoutingCore, routeLayout } from './layout-core.js'
 export { legendValueLabel } from './legend/legend-geometry.js'
-export type { FontDescriptor, MeasureText, TextMetrics } from './measure.js'
-export { clampAdvance, constantRatioMeasureText, isFullWidthCodePoint } from './measure.js'
+export type {
+  MarkdownCommentRequest,
+  MarkdownLayoutCore,
+  MarkdownNoteRequest,
+} from './markdown-core.js'
+export type { FontDescriptor, MeasureSpec, MeasureText, TextMetrics } from './measure.js'
+export {
+  constantRatioMeasureText,
+  describeMeasure,
+  isFullWidthCodePoint,
+  measureSpecOf,
+} from './measure.js'
+export { paintOrderOf } from './paint-order.js'
+export {
+  CANVAS_VIEW_PICTURE_META_KEY,
+  type CanvasViewPicture,
+  canvasViewPictureSchema,
+} from './picture/canvas-view-picture.js'
+export type {
+  QueryAnswer,
+  QueryLayoutCore,
+  QueryRequest,
+} from './query-core.js'
 export {
   createReferenceContentAccount,
   REFERENCE_CHARS_BUDGET,
@@ -131,12 +149,10 @@ export {
 } from './references/content-budget.js'
 export type { LoadedReference, ReferenceGraph } from './references/loaded-reference.js'
 export type {
-  EmbeddedDocument,
   FacetCardData,
   ResolvedReference,
 } from './references/resolved.js'
 export {
-  overlayReferences,
   type ReferenceSeams,
   type ReferenceSeamsOptions,
   referenceSeams,
@@ -148,10 +164,13 @@ export {
   type WalkReferencesOptions,
   walkReferences,
   walkReferencesSync,
+  writtenTargets,
 } from './references/targets.js'
 export {
+  overlayReferences,
   type ReferenceExtra,
   type ReferenceWire,
+  type ReferenceWireOptions,
   referenceSeamsFromWire,
   referenceWire,
   referenceWireFor,
@@ -162,18 +181,13 @@ export {
   loadedReferenceToWire,
   loadedReferenceWireSchema,
 } from './references/wire-schema.js'
+export { type LayoutRefusal, refusalCopy } from './refusal.js'
 export { MIN_SCENE_EXTENT_PX, sceneBounds, sceneDocumentBounds } from './scene-bounds.js'
 export type { SceneWalkNode } from './scene-children.js'
 export { sceneChildrenOf } from './scene-children.js'
-export type { SceneDigest } from './scene-digest.js'
-export { sceneDigest, sceneDigestSchema } from './scene-digest.js'
-export type { SvgDocumentOptions } from './svg/backend.js'
-export { renderSceneToSvg } from './svg/backend.js'
-export { documentIdOfHref } from './svg/document-href.js'
-export { formatCoord } from './svg/format.js'
-export type { IconTable } from './svg/icon.js'
-export type { KeyedSvgGroup, KeyedSvgRender } from './svg/keyed.js'
-export { renderSceneToKeyedSvg } from './svg/keyed.js'
+export type { SceneDigest } from './scene-digest-schema.js'
+export { sceneDigestSchema } from './scene-digest-schema.js'
+export { STROKE_WEIGHT_FACTOR } from './stroke-weight.js'
 /**
  * Exported because a caller that SCORES a canvas must score the one the
  * layout would draw, not the one the store holds: `layoutSpatialCanvas`
@@ -183,13 +197,9 @@ export { renderSceneToKeyedSvg } from './svg/keyed.js'
  * boards a reader would call correct (ADR-0031's twenty-fourth reading).
  */
 export { withDeclaredColours } from './tags/declared-colours.js'
-export { SPATIAL_THEME_FONT_FAMILY } from './theme/font-family.js'
+export { SPATIAL_THEME_FONT_FAMILY, SPATIAL_THEME_FONT_STACK } from './theme/font-family.js'
 export type { MarkdownTheme } from './theme/markdown-theme.js'
-export {
-  MARKDOWN_THEME_COMPACT,
-  MARKDOWN_THEME_DOCUMENT,
-  MARKDOWN_THEME_NODE,
-} from './theme/markdown-theme.js'
+export { BODY_FONT_SIZE_PX, BODY_LINE_HEIGHT_PX } from './theme/markdown-theme.js'
 export type {
   SpatialAppearanceResolver,
   SpatialNodeAppearance,
@@ -205,9 +215,6 @@ export type {
 export { SPATIAL_DARK_PALETTE, SPATIAL_LIGHT_PALETTE } from './theme/spatial-palette.js'
 export type { SpatialThemeMode, SpatialThemeOptions } from './theme/spatial-theme.js'
 export { createSpatialTheme, spatialThemeModeSchema } from './theme/spatial-theme.js'
-export type { ThemedAppearanceOptions } from './theme/theme-asset.js'
-export { createThemedAppearance, paletteFromTokens } from './theme/theme-asset.js'
+export { paletteFromTokens } from './theme/theme-asset.js'
 export { type ThemeFont, themeFontSchema } from './theme/theme-font.js'
-export type { TidyMove, TidyNode, TidyOptions } from './tidy.js'
 export { tidyBoxes, tidyNodes } from './tidy.js'
-export { escapeXmlAttr, escapeXmlText } from './xml-escape.js'

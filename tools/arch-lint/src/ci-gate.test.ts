@@ -34,6 +34,7 @@ const {
   stillSettling,
   readSettledJobs,
   readScopePlan,
+  readMutantsPlan,
   NOT_AFFECTED_STEP,
   SCOPE_JOB,
 } = (await import(pathToFileURL(join(ROOT, 'tools/checks/src/ci-gate.mjs')).href)) as {
@@ -42,8 +43,10 @@ const {
     needed: string[]
     gateJobName: string
     plan?: ScopePlan
+    mutantsLegs?: string | null
   }) => string[]
   readScopePlan: (needs: unknown) => ScopePlan
+  readMutantsPlan: (needs: unknown) => string | null
   NOT_AFFECTED_STEP: string
   SCOPE_JOB: string
   SKIPPABLE_JOBS: Record<string, string>
@@ -135,6 +138,31 @@ describe('the extension smokes run beside verify, not inside it', () => {
   })
 })
 
+describe('the gate accepts a skipped rust-mutants only when the plan job planned no leg', () => {
+  const needed = () => gate?.needs ?? []
+  const skipped = fixture('green').map((job) =>
+    baseJobName(job.name) === 'rust-mutants' ? { ...job, conclusion: 'skipped' } : job,
+  )
+  const run = (mutantsLegs: string | null) =>
+    gateFailures({ jobs: skipped, needed: needed(), gateJobName: 'ci-gate', mutantsLegs })
+
+  it('passes when zero legs were planned', () => {
+    expect(run('0')).toEqual([])
+  })
+
+  it.each(['3', '8', '', null])('fails when the plan said %j', (legs) => {
+    expect(run(legs).length).toBeGreaterThan(0)
+    expect(run(legs)[0]).toMatch(
+      /^rust-mutants \(\d\): skipped, but the `rust-mutants-plan` job planned/,
+    )
+  })
+
+  it('reads the plan job total out of needs', () => {
+    expect(readMutantsPlan({ 'rust-mutants-plan': { outputs: { total: '0' } } })).toBe('0')
+    expect(readMutantsPlan({})).toBeNull()
+  })
+})
+
 describe('the gate allows a skip only where the workflow can produce one', () => {
   it('names only real jobs', () => {
     const ids = new Set(jobs.map((job) => job.id))
@@ -173,20 +201,47 @@ describe('the gate judges the run, and refuses everything but success', () => {
     // Captured from an actual run (36360686717, the first with `native-host-windows`),
     // so the fixture cannot drift into a shape the gate happens to like. Jobs
     // added since are appended as plain success rows (today: `rust`,
-    // `rust-fuzz-pr`), for the reason the red fixture gives below.
+    // `rust-cross-target`, `rust-fuzz-pr`, `rust-mutants`, `zizmor`, `dependency-review`), for the reason the red fixture gives below.
     expect(run(fixture('green'))).toEqual([])
   })
 
   it('fails a real red run of this workflow', () => {
     // Captured from the run whose dry-run-docker job really failed. A job
     // added to the workflow after that capture is appended to it as a plain
-    // success row (today: `test-shared`, `native-host-windows`, `extension-smokes`, `scope`, `rust`, `rust-fuzz-pr`), since `needs` is read live and a
+    // success row (today: `test-shared`, `native-host-windows`, `extension-smokes`, `scope`, `rust`, `rust-cross-target`, `rust-fuzz-pr`, `rust-mutants`, `zizmor`, `dependency-review`), since `needs` is read live and a
     // needed job absent from the run is one of the failures this gate
     // reports — and a red run is not something to re-capture on demand.
     // This is what settles the question the `needs` form could not: the gate
     // sees per-leg conclusions, so whether a matrix job's single `needs`
     // result turns to `failure` never arises.
     expect(run(fixture('red'))).toEqual(['dry-run-docker: failure'])
+  })
+
+  it('passes a push-shaped run where the pull-request-only jobs are skipped', () => {
+    const jobs = fixture('green').map((job) =>
+      ['dependency-review', 'stress-changed-tests'].includes(baseJobName(job.name))
+        ? { ...job, conclusion: 'skipped' }
+        : job,
+    )
+    expect(run(jobs)).toEqual([])
+  })
+
+  it('fails when dependency-review or zizmor fails', () => {
+    for (const name of ['dependency-review', 'zizmor']) {
+      const jobs = fixture('green').map((job) =>
+        job.name === name ? { ...job, conclusion: 'failure' } : job,
+      )
+      expect(run(jobs)).toEqual([`${name}: failure`])
+    }
+  })
+
+  it('refuses a skipped zizmor, which must reach success on every event', () => {
+    const jobs = fixture('green').map((job) =>
+      job.name === 'zizmor' ? { ...job, conclusion: 'skipped' } : job,
+    )
+    const problems = run(jobs)
+    expect(problems).toHaveLength(1)
+    expect(problems[0]).toMatch(/not a declared outcome/)
   })
 
   it('ignores its own job, which is still running when it looks', () => {

@@ -33,10 +33,7 @@ import { isShippedPath, isTestPath } from './source-scan.js'
  * Forwarded names with no importer, as `<entry path>#<name>`, each with why.
  * Shrink-only: an entry that gains an importer or goes away fails as stale.
  */
-const UNIMPORTED: Readonly<Record<string, string>> = {
-  'packages/server-core/src/index.ts#DocumentEngineTrapError':
-    'debt: every user imports it from document-io.js inside the package; drop the re-export',
-}
+const UNIMPORTED: Readonly<Record<string, string>> = {}
 
 /**
  * Forwards from a RUNTIME entry that only tests import through it, as

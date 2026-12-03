@@ -50,6 +50,13 @@ const checks = [
   { label: 'the Loro WASM module (*.wasm) is precached', pattern: /url:"assets\/[^"]+\.wasm"/ },
 ]
 
+// The Rust core's wasm is precached beside Loro's: an installed, offline PWA
+// reads and writes OKF through it.
+checks.push({
+  label: 'the Rust core wasm (whiteboard_wasm_bg-*.wasm) is precached',
+  pattern: /url:"assets\/whiteboard_wasm_bg[^"]*\.wasm"/,
+})
+
 for (const { label, pattern } of checks) {
   if (pattern.test(swSource)) {
     pass(label)

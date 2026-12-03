@@ -27,7 +27,7 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAllFloor } from '@kamiazya/whiteboard-model/test-utils'
+import { afterAllFloor, workspaceIdFor } from '@kamiazya/whiteboard-model/test-utils'
 import { afterAll, beforeAll, describe, expect, vi } from 'vitest'
 import { PACKAGE_VERSION } from '../shared/package-version.js'
 import { fc, fcTest } from '../shared/test-utils/fast-check.js'
@@ -65,7 +65,6 @@ const { createApp } = await import('./app.js')
 const { createContainer, resolveServerDeps } = await import('../di/container.js')
 const { createSelfHostStoreLocalModule } = await import('../di/store-local.module.js')
 const { getDb } = await import('./store/db/index.js')
-const { clearDocCacheForTests } = await import('./store/doc-cache.js')
 const { _clearWorkspaceDocCacheForTests } = await import('./store/document-store.js')
 const { seedWorkspaceRow } = await import('./routes/_test-helpers.js')
 const { resetSyncStreamsForTests } = await import('./sync-streams.js')
@@ -118,13 +117,10 @@ const FILE_ID = 'img1'
 /** A fresh daemon over a fresh data dir: one workspace, two documents, one saved version. */
 async function seededApp(): Promise<Seeded> {
   dataDir = await mkdtemp(join(tempDir, 'data-'))
-  clearDocCacheForTests()
   _clearWorkspaceDocCacheForTests()
-  const workspace = `ws-${++seq}`
+  const workspace = workspaceIdFor(`ws-${++seq}`)
   await seedWorkspaceRow(dataDir, workspace)
-  // The same SQLite store under `/api/v1` (serverDeps) and the legacy routes
-  // (the module-level document store), as production composes it — the
-  // default container is an in-memory store the legacy routes never see.
+  // One SQLite store under `/api/v1` (serverDeps) and the legacy routes, as production composes it.
   const db = await getDb(dataDir)
   const serverDeps = resolveServerDeps(createContainer(createSelfHostStoreLocalModule(db, dataDir)))
   const app = createApp({ ...runtimeOptions(), serverDeps, dataLayout: testDataLayout() })
@@ -140,27 +136,31 @@ async function seededApp(): Promise<Seeded> {
   }
   const spatialId = await create({ path: SPATIAL_PATH, kind: 'spatial' })
   const markdownId = await create({ path: MARKDOWN_PATH, kind: 'markdown', markdown: OKF_NOTE })
-  const saved = await app.request(
-    `/api/workspaces/${workspace}/documents/${SPATIAL_PATH}/versions`,
-    { method: 'POST', headers: auth, body: JSON.stringify({ label: 'seed' }) },
-  )
+  const saved = await app.request(`/api/workspaces/${workspace}/documents/${spatialId}/versions`, {
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify({ label: 'seed' }),
+  })
   if (saved.status !== 200 && saved.status !== 201) {
     throw new Error(`seed version failed: ${saved.status} ${await saved.text()}`)
   }
   const versionId = ((await saved.json()) as { version: { id: string } }).version.id
   // A document in the trash, so restore has something restorable.
   const trashedId = await create({ path: 'old', kind: 'spatial' })
-  const deleted = await app.request(`/api/workspaces/${workspace}/documents/old`, {
+  const deleted = await app.request(`/api/workspaces/${workspace}/documents/${trashedId}`, {
     method: 'DELETE',
     headers: auth,
   })
   if (deleted.status >= 300) throw new Error(`seed delete failed: ${deleted.status}`)
   // A stored file, so the file read has bytes to answer with.
-  const stored = await app.request(`/api/w/${workspace}/document/${SPATIAL_PATH}/file/${FILE_ID}`, {
-    method: 'PUT',
-    headers: { Authorization: `Bearer ${TOKEN}`, 'content-type': 'image/png' },
-    body: new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
-  })
+  const stored = await app.request(
+    `/api/workspaces/${workspace}/documents/${spatialId}/files/${FILE_ID}`,
+    {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${TOKEN}`, 'content-type': 'image/png' },
+      body: new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+    },
+  )
   if (stored.status !== 204) throw new Error(`seed file failed: ${stored.status}`)
   return { app, workspace, spatialId, markdownId, trashedId, versionId }
 }
@@ -174,21 +174,6 @@ const workspaceArb = (seed: Seeded) =>
     { weight: 1, arbitrary: fc.constant('nowhere') },
     { weight: 1, arbitrary: segmentArb },
   )
-const documentPathArb = fc.oneof(
-  { weight: 3, arbitrary: fc.constant(SPATIAL_PATH) },
-  { weight: 3, arbitrary: fc.constant(MARKDOWN_PATH) },
-  { weight: 1, arbitrary: fc.constant('missing') },
-  // Whole segments, so a drawn `/` cannot make an empty one — that is a
-  // path no route matches, answered by the framework rather than a route.
-  { weight: 1, arbitrary: segmentArb.filter((s) => !s.includes('/')) },
-  {
-    weight: 1,
-    arbitrary: fc
-      .tuple(segmentArb, segmentArb)
-      .filter(([a, b]) => !a.includes('/') && !b.includes('/'))
-      .map(([a, b]) => `${a}/${b}`),
-  },
-)
 const NONCES = ['AAAAAAAAAAAAAAAAAAAAAA', 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', 'A'.repeat(43)]
 const OKF_OR_NOT = fc.oneof(
   { weight: 3, arbitrary: fc.constant(OKF_NOTE) },
@@ -234,6 +219,32 @@ function pathArb(pattern: string, seed: Seeded): fc.Arbitrary<{ path: string; se
   )
 }
 
+/**
+ * What `:documentId` means by route family. Under `/trash/` it names the
+ * trashed entry — a restore is one-shot (the second finds nothing restorable),
+ * so that one is drawn at real weight. Under `/documents/` it names a LIVE
+ * document, which only the happy draw and the weighted arm reach.
+ */
+function documentIdFor(
+  pattern: string,
+  seed: Seeded,
+): { happy: string; drawn: fc.Arbitrary<{ text: string; seeded: boolean }> } {
+  const live = pattern.includes('/documents/:documentId')
+  const main = live ? seed.spatialId : seed.trashedId
+  const others = live
+    ? [seed.markdownId, seed.trashedId, 'nope']
+    : [seed.spatialId, seed.markdownId, 'nope']
+  return {
+    happy: main,
+    drawn: fc
+      .oneof(
+        { weight: 4, arbitrary: fc.constant(main) },
+        { weight: 1, arbitrary: fc.constantFrom(...others) },
+      )
+      .map((d) => ({ text: d, seeded: d !== 'nope' })),
+  }
+}
+
 function fillPattern(
   pattern: string,
   seed: Seeded,
@@ -244,8 +255,7 @@ function fillPattern(
     if (happy) {
       const seededText = (): string | null => {
         if (segment === ':workspaceId') return seed.workspace
-        if (segment === '*') return SPATIAL_PATH
-        if (segment === ':documentId') return seed.trashedId
+        if (segment === ':documentId') return documentIdFor(pattern, seed).happy
         if (segment === ':id') return seed.versionId
         if (segment === ':fileId') return FILE_ID
         return segment.startsWith(':') ? null : segment
@@ -259,23 +269,7 @@ function fillPattern(
         seeded: w === seed.workspace,
       }))
     }
-    if (segment === '*') {
-      return documentPathArb.map((p) => ({
-        text: p.split('/').map(encodeURIComponent).join('/'),
-        seeded: p === SPATIAL_PATH || p === MARKDOWN_PATH,
-      }))
-    }
-    if (segment === ':documentId') {
-      // The trashed one at real weight: a restore is one-shot (the second
-      // finds nothing restorable), so the first draws decide whether the
-      // route ever answers.
-      return fc
-        .oneof(
-          { weight: 4, arbitrary: fc.constant(seed.trashedId) },
-          { weight: 1, arbitrary: fc.constantFrom(seed.spatialId, seed.markdownId, 'nope') },
-        )
-        .map((d) => ({ text: d, seeded: d !== 'nope' }))
-    }
+    if (segment === ':documentId') return documentIdFor(pattern, seed).drawn
     if (segment === ':fileId') {
       return fc
         .oneof({ weight: 3, arbitrary: fc.constant(FILE_ID) }, { weight: 1, arbitrary: segmentArb })

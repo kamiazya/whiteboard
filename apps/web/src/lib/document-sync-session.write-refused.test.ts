@@ -13,11 +13,12 @@ import {
   writeMarkdownBody,
 } from '@kamiazya/whiteboard-loro-adapter'
 import { MARKDOWN_MAX_CHARS } from '@kamiazya/whiteboard-model'
-import type { WorkspaceDocs } from '@kamiazya/whiteboard-workspace-index'
 import { LoroDoc } from 'loro-crdt'
 import { describe, expect, it, vi } from 'vitest'
 import { flushMicrotasks, openTestSession } from '../test-utils/document-sync-session.js'
 import { expectLoggedFailure } from '../test-utils/logged-failures.js'
+import { docsOverRecord } from '../test-utils/replica-lease.js'
+import type { BodyTextPort } from './body-text-port.js'
 import { BrowserBackend } from './browser-backend.js'
 import type { BrowserPersistenceState } from './browser-persistence-state.js'
 import {
@@ -26,14 +27,10 @@ import {
   createGenerationCounters,
   type DocumentSyncSession,
 } from './document-sync-session.js'
-import type { LoroStore } from './loro-store.js'
 
-// jsdom has no IndexedDB, so the startup fold and the timestamp touch are
-// replaced by their outcome; see browser-backend.read-failure.test.ts.
-vi.mock('./fold-workspace.js', () => ({
-  foldOrServeTheTree: async () => ({ folded: 0, skipped: 0 }),
-}))
-vi.mock('./loro-store.js', () => ({ LoroStore: class {}, touchContentTimestamp: async () => {} }))
+// jsdom has no IndexedDB, so the timestamp touch is replaced by its
+// outcome; see browser-backend.read-failure.test.ts.
+vi.mock('./content-timestamp.js', () => ({ touchContentTimestamp: async () => {} }))
 
 const ID = '01ARZ3NDEKTSV4RRFFQ69G5FAV'
 
@@ -48,16 +45,10 @@ function markdownRecord(body: string): LoroDoc {
   return record
 }
 
-function openOnBrowserKeeper(body: string) {
-  const record = markdownRecord(body)
-  const stored = () => readMarkdownBody(documentContainers(record, ID))
-  const docs = {
-    create: async () => record,
-    save: async () => null,
-  } as unknown as WorkspaceDocs
-  const backend = new BrowserBackend({ documentId: ID, path: 'notes', kind: 'markdown' }, docs, {
-    load: async () => ({ kind: 'missing' }),
-  } as unknown as LoroStore)
+async function openOnBrowserKeeper(body: string) {
+  const { docs, stored: storedDoc } = await docsOverRecord(markdownRecord(body))
+  const stored = () => readMarkdownBody(documentContainers(storedDoc(), ID))
+  const backend = new BrowserBackend({ documentId: ID, path: 'notes', kind: 'markdown' }, docs)
 
   const refusals: SyncWriteRefusal[] = []
   const persistence: BrowserPersistenceState['kind'][] = []
@@ -79,7 +70,7 @@ function openOnBrowserKeeper(body: string) {
     onWriteRefused: (refusal) => refusals.push(refusal),
   })
   session.connect()
-  const typed = (edit: (text: ReturnType<LoroDoc['getText']>) => void) => {
+  const typed = (edit: (text: BodyTextPort) => void) => {
     const binding = session?.getBodyBinding()
     const text = binding?.readText(binding.doc)
     if (!binding || !text) throw new Error('no body binding yet')
@@ -91,7 +82,7 @@ function openOnBrowserKeeper(body: string) {
 
 describe('a session whose browser keeper refuses a write', () => {
   it('takes what the keeper holds, says why, and saves the edits made afterwards', async () => {
-    const s = openOnBrowserKeeper('hello')
+    const s = await openOnBrowserKeeper('hello')
     await vi.waitFor(() => expect(s.session.getMarkdownBody()).toBe('hello'))
 
     s.typed((text) => text.insert(0, 'x'.repeat(MARKDOWN_MAX_CHARS + 1)))

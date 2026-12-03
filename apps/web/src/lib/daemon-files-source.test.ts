@@ -72,7 +72,7 @@ describe('createDaemonFilesSource setDocumentName', () => {
     const source = createDaemonFilesSource(nameFetchStub(calls), BASE, 'ws')
     await source.setDocumentName({ documentId: 'id1', path: 'plans/roadmap' }, 'Roadmap')
     expect(calls).toHaveLength(1)
-    expect(calls[0]?.url).toContain('roadmap')
+    expect(calls[0]?.url).toBe(`${BASE}/api/workspaces/ws/documents/id1/name`)
     expect(calls[0]?.body).toEqual({ name: 'Roadmap' })
   })
 
@@ -573,7 +573,11 @@ describe('createDaemonFilesSource list and trash reads', () => {
   const writeAnswer = (url: string) =>
     url.endsWith('/restore')
       ? jsonResponse({ restored: { documentId: 'id-gone', path: 'old/plan' } })
-      : jsonResponse({ workspaceId: 'ws', documentId: '01ARZ3NDEKTSV4RRFFQ69G5FAV', path: 'fresh' })
+      : jsonResponse({
+          workspaceId: '01J9ZC8XK4PQRS7TVWXY0ABCDF',
+          documentId: '01ARZ3NDEKTSV4RRFFQ69G5FAV',
+          path: 'fresh',
+        })
 
   /** Counts each route this source reads, and answers them all plausibly. */
   function countingFetch() {
@@ -704,7 +708,7 @@ describe('createDaemonFilesSource stored pictures', () => {
     const blob = await createDaemonFilesSource(fetchLike, BASE, 'ws').loadImage?.(row, 'asset:f1')
 
     expect(String(fetchLike.mock.calls[0]?.[0])).toBe(
-      `${BASE}/api/w/ws/document/boards/mood/file/f1`,
+      `${BASE}/api/workspaces/ws/documents/d/files/f1`,
     )
     expect(blob?.type).toBe('image/png')
     expect(new Uint8Array((await blob?.arrayBuffer()) ?? new ArrayBuffer(0))).toEqual(
@@ -733,7 +737,7 @@ describe('createDaemonFilesSource stored pictures', () => {
 
 describe('createDaemonFilesSource — importDocument', () => {
   const created = {
-    workspaceId: 'ws',
+    workspaceId: '01J9ZC8XK4PQRS7TVWXY0ABCDF',
     documentId: '01J9ZC8XK4PQRS7TVWXY0ABCDE',
     path: 'trip',
   }

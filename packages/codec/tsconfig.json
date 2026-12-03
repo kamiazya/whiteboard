@@ -11,5 +11,10 @@
     "noFallthroughCasesInSwitch": true,
     "skipLibCheck": true
   },
-  "include": ["src", "vitest.node.config.ts"]
+  "include": ["src", "vitest.node.config.ts"],
+  "exclude": [
+    "src/test-utils/core-setup",
+    "src/okf/okf-core.test.ts",
+    "src/spatial/spatial-core.test.ts"
+  ]
 }

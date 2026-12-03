@@ -10,34 +10,19 @@ paths:
 - `scene-graph.ts`: what a laid-out spatial document IS — the closed
   `SceneNode` union and everything it is built from (`BoundingBox`,
   `Appearance`, the block nodes a markdown body becomes, `ResolvedEdgeNode`,
-  `Scene`). Plain TypeScript types, never Zod: a scene does not cross a
+  `Scene`). It is the Rust layout core's ANSWER type: core-wasm decodes the
+  core's scene into it, and the SVG backend, `sceneDigest`, hit testing and
+  the web editor read it. Plain TypeScript types, never Zod: a scene does not cross a
   process boundary, so per zod-schema-discipline it needs no runtime schema.
-- `contribution.ts`: the shape a plugin contributes to drawing — `NodeOutline`,
-  `ShapeContribution`/`ShapeTable`, `DecorationContext`/`NodeDecoration`,
-  the edge-router contract (`EdgeRouteRequest`/`EdgeRoute`/`EdgeRouter`), and
-  `RenderContribution` itself.
-
-  A router returns a ROUTE — points, and whether they curve — never a scene
-  node. Terminating on a silhouette, the arrowheads, the paint and the ink
-  are the renderer's, and it applies them to every edge the same way; a
-  router that built the node would be a second producer of that geometry,
-  which is the drift canvas-render's one-producer rule exists to prevent.
-  It receives the sides the anchor pass chose (that pass runs first, across
-  the whole edge set, because fan-out needs to see every end sharing a
-  side), so sides are its input rather than its answer.
-
-A contribution SELECTS its router the way it selects a silhouette:
-`routers` by bare name plus `readRouting` answering one, with the renderer
-composing `${namespace}.${name}`. That is not ceremony — it is what stops a
-document naming another plugin's algorithm, and it means a plugin stores
-the choice in its OWN facet.
-
-Measured, and the reason it is a reader: widening `visual.edges/v0`'s
-`routing` to accept a namespaced id instead put the payload outside the
-vocabulary `deriveFacetForm` can read, so the facet silently produced no
-derived form — which is the routing control the inspector renders, and the
-payload samples the layout's own property test draws from. The engine's
-`facetPayloadSamples` caught it by answering with an empty list.
+- `contribution.ts`: what a plugin registers with the TypeScript renderer —
+  `ShapeContribution` (the silhouettes the SVG
+  backend paints, the bundled plugin's alone since the backend stopped taking
+  a caller's table), `RoutableElement` (what core-wasm's routing call takes),
+  and `RenderContribution` itself, which is now a namespace, those shapes,
+  theme assets and the `readTheme` palette resolution asks. The layout's half of the contract (a node's shape and
+  text-placement readers, and `NodeDecoration`/`DecorationContext`) was
+  deleted with the TypeScript layout (ADR-0054 step 7, S18i): the Rust core
+  reads those through the plugin's own Rust twin.
 
 ## Why the package exists
 
@@ -67,7 +52,8 @@ prediction about what one caller's signature would force.
   is a change to the renderer and to every plugin at once. A contract is a
   shape, and keeping it shapeless is what keeps it cheap.
 - Layout, painting, hit-testing, digests — those PRODUCE and CONSUME the
-  vocabulary and are `canvas-render`'s.
+  vocabulary: layout is the Rust core's (ADR-0054 step 7), the rest
+  `canvas-render`'s.
 - A plugin's own facet schemas or resolvers, which are the plugin's.
 
 ## Dependency rules
@@ -83,10 +69,10 @@ prediction about what one caller's signature would force.
 
 ## Conventions
 
-- `canvas-render` RE-EXPORTS everything it moved, so its own public surface
-  is unchanged and its ~80 consumers were untouched by the extraction. A new
-  consumer may import from either; prefer this package when what it wants is
-  the contract rather than the renderer.
+- `canvas-render` RE-EXPORTS the scene-graph types, so its consumers were
+  untouched by the extraction; the contribution types are imported from here.
+  A new consumer may import a scene type from either; prefer this package when
+  what it wants is the contract rather than the renderer.
 - A type added here is a contract change for both sides at once. That is the
   cost of the position, and the reason to add one only when a plugin
   genuinely needs to speak it.
@@ -122,3 +108,16 @@ a hand guard kept honest.*
 The guard did not retire with the cycle; it got stronger. `plugin-visual/src/
 renderer-independence.test.ts` now pins that there is no import of the
 renderer AT ALL, type-only or otherwise.
+
+## The Rust twin
+
+`crates/core/scene` (`whiteboard-scene`) holds this vocabulary as Rust types:
+every `SceneNode` kind, `Appearance`, `SceneInk`, the legend, and `NodeOutline`.
+A type added to `scene-graph.ts` is added there too; the recorded
+`canvas-render` oracles (`render.jsonl`, `svg.jsonl`) fail the Rust replay on a
+field the Rust does not know (its `oracle` feature denies unknown fields). The
+twins have crossed: the Rust holds the `NodeDecoration` trait, which no longer
+exists in TypeScript, and `contribution.ts`'s remaining closures
+(`ShapeContribution`, `RenderContribution.readTheme`) have no Rust form, the
+core reading silhouettes and themes through the plugin's Rust readers
+instead.

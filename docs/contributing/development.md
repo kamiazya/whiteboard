@@ -23,6 +23,12 @@ Local-checkout setup, the HTTP MCP development loop, and how the repo's committe
   project's run and never fails it. (The published package's `engines` is deliberately wider —
   that is what a CONSUMER may run the daemon on, not what this checkout builds
   on.)
+- The Rust toolchain (`rust-toolchain.toml`, installed by `rustup`), once, to build the
+  core's wasm artifact: `pnpm --filter @kamiazya/whiteboard-core-wasm build:wasm`. The OKF
+  Markdown envelope has no TypeScript implementation, so the daemon refuses to start and
+  most test projects (`mcp-node`, `codec-node`, `server-core-node`, `web-jsdom` and the
+  rest that reach `parseOkf`) fail, naming the artifact, until it is staged. Typecheck,
+  lint and the pre-push hook need no Rust.
 - A Chromium that Playwright can drive (installed automatically below)
 - ImageMagick (`convert`, `identify`) — optional locally, needed by
   `.claude/scripts/compose-figure.test.mjs` (part of `pnpm test:scripts`, and so
@@ -39,7 +45,7 @@ pnpm install
 pnpm --filter @kamiazya/whiteboard-web exec playwright install --with-deps chromium
 ```
 
-This installs Playwright's own Chromium, which is what a local browser-mode run uses. **CI does not**: every browser job in `.github/workflows/ci.yml` sets `WHITEBOARD_CHROME_PATH=/usr/bin/google-chrome-stable`, so CI drives the runner's system Chrome. Local and CI therefore execute browser tests in *different* browser builds — worth remembering when a browser test disagrees between them, since the browser itself is one of the variables. Set `WHITEBOARD_CHROME_PATH` locally to match CI when you are chasing exactly that kind of divergence.
+This installs Playwright's own Chromium, which is what a local browser-mode run uses. **CI mostly does not**: the browser jobs in `.github/workflows/ci.yml` set `WHITEBOARD_CHROME_PATH=/usr/bin/google-chrome-stable`, so CI drives the runner's system Chrome. Two jobs are exceptions: `widget-smoke` runs on Playwright's headless shell while the runner's Chrome 158 crashes on sandboxed srcdoc iframes (the job's comment has the details), and `extension-smokes` runs `smoke:bridge` on Playwright's own Chromium because branded Chrome ignores `--load-extension`. Local and CI therefore execute browser tests in *different* browser builds — worth remembering when a browser test disagrees between them, since the browser itself is one of the variables. Set `WHITEBOARD_CHROME_PATH` locally to match CI when you are chasing exactly that kind of divergence, except for those two jobs: leave it unset there, since they run on Playwright's browsers.
 
 ## Recommended: develop against the dev daemon's `/mcp`
 
@@ -333,6 +339,8 @@ Two layers close that gap:
 pnpm dev             # Vite + the dev daemon together (both on .dev-data, this worktree's socket); with this checkout's dev daemon already running, its daemon half reuses it and exits 0 while Vite keeps running — only a half that FAILS ends the other
 pnpm mcp             # the stdio MCP server only, from source (tsx), on .dev-data
 pnpm build           # dist/server (apps/web's `build` ends with `copy-into-mcp-dist.mjs`, which copies dist/web-app in)
+                     # the web build reads and writes OKF Markdown through the Rust core, so it fails until
+                     # `pnpm --filter @kamiazya/whiteboard-core-wasm build:wasm` has staged the wasm
 pnpm build:mcp       # the server alone: canvas-viewer's widget first, then `@kamiazya/whiteboard-mcp`'s build (a `pnpm --filter` build does not build its workspace dependencies, so the bare filter form fails on a clean checkout with "widget build output not found")
 pnpm test            # optional: every Vitest project at once; CI runs the matrix
 pnpm typecheck       # tsc --noEmit
@@ -358,7 +366,7 @@ pnpm typecheck               # tsc --noEmit in every workspace package that defi
 pnpm smoke:e2e               # stdio MCP subprocess: wb_workspace_edit -> wb_canvas_edit -> version save/list/restore -> document.set -> wb_document_get
 pnpm check:local             # every gate CI's check job runs
 pnpm test:browser            # when the change touches real-browser behavior
-pnpm test                    # optional: every project at once, not required; full suite (see vitest.projects.json): mcp-node, mcp-smoke, daemon-client node, model node, ports node, facet-engine node, facet-ui jsdom, plugin-visual node/jsdom, codec node, loro-adapter node, search node, reference-graph node, server-core node, workspace-index node, history node, scene node, extension node, arch-lint-node, canvas-render node/browser, canvas-viewer node/jsdom/browser, apps/web node/jsdom/browser/browser-window-state (Playwright projects are slower)
+pnpm test                    # optional: every project at once, not required; full suite (see vitest.projects.json): mcp-node, mcp-smoke, daemon-client node, model node, ports node, facet-engine node, facet-ui jsdom, plugin-visual node/jsdom, codec node/rust, loro-adapter node, search node, core-wasm node/rust, reference-graph node, server-core node, workspace-index node, history node, scene node, extension node, arch-lint-node, canvas-render node/browser/rust, web-rust, canvas-viewer node/jsdom/browser, apps/web node/jsdom/browser/browser-window-state (Playwright projects are slower; the rust projects need the wasm artifact: `pnpm rust:build:wasm`, then `pnpm --filter @kamiazya/whiteboard-core-wasm stage:wasm`; `web-rust` also needs `pnpm rust:build:wasm:oracle`)
 ```
 
 ### What a pull request runs
@@ -369,7 +377,7 @@ The selection fails closed. A change to a root build, install or test config (th
 
 `pnpm test:affected` runs the same selection locally against `origin/main` (`--base <ref>` for another base). It leaves `mcp-smoke` to CI, since that project needs a widget build first. To see what the selection would have saved over recent history, run `node tools/checks/src/affected-replay.mjs --count 50`, which replays it over `main`'s merged pull requests and prices each run with job timings measured from real CI runs (`affected-replay.mjs profile` re-measures them).
 
-For a fast, narrow pass while iterating on `packages/mcp-server` (selects only the `mcp-node` project out of the twenty-eight configured in `vitest.projects.json`; the table in [CONTRIBUTING.md](../../CONTRIBUTING.md) lists what each project covers, so everything it does not cover is not run):
+For a fast, narrow pass while iterating on `packages/mcp-server` (selects only the `mcp-node` project out of the thirty-two configured in `vitest.projects.json`; the table in [CONTRIBUTING.md](../../CONTRIBUTING.md) lists what each project covers, so everything it does not cover is not run):
 
 ```bash
 pnpm test --project mcp-node

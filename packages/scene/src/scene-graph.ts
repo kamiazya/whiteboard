@@ -7,7 +7,7 @@
  * per YAGNI + this repo's zod-schema-discipline it needs no runtime schema.
  * The SVG-fragment scene node (the math/diagram seam) is likewise a plain
  * TS variant of this union for the same reason. `sceneDigest`'s output is
- * the only Zod-schematized surface in this package — see `scene-digest.ts`.
+ * the only Zod-schematized surface in this package — see `scene-digest-schema.ts`.
  *
  * Scene nodes retain semantic provenance (heading level, list structure,
  * link targets, wikiLink/embed canvas ids) as first-class fields rather
@@ -179,7 +179,7 @@ export interface TextRunNode {
  * geometry, because outlines derive from bbox + id — so `translateScene` needs
  * no knowledge of them and `scaleScene` scales them implicitly.
  */
-export type ShapeId = string
+type ShapeId = string
 
 export interface ShapeSceneNode {
   readonly kind: 'shape'
@@ -251,7 +251,7 @@ export interface ShapeSceneNode {
   readonly radius?: number
   /**
    * Non-rect silhouette, derived at draw time from `bbox` by the shared
-   * decomposition in `layout/nodes/node-outline.ts` (one producer for drawing
+   * decomposition in the core's `node_outline` (one producer for drawing
    * AND hit-testing). Absent = the historic rect, byte-identical to
    * before this field existed. A kind, never stored coordinates, so
    * translate/scale need no knowledge of it.
@@ -269,7 +269,7 @@ export interface ShapeSceneNode {
    * How this chrome is INKED, when a theme says other than crisp (ADR-0030
    * decision 7). A kind plus a seed, never coordinates: the SVG backend
    * derives the strokes from `bbox`/`shape` through the shared decomposition
-   * (`layout/ink/sketch.ts`), so translate/scale need no knowledge of it and
+   * (the core's `ink/sketch.rs`), so translate/scale need no knowledge of it and
    * `sceneDigest`/hit-testing keep reading the box. Absent = the crisp
    * chrome, byte-identical to before this field existed.
    */
@@ -277,9 +277,9 @@ export interface ShapeSceneNode {
 }
 
 /**
- * A style's ink assignment on a scene node. `seed` is `seedFromId` of the
- * node's or edge's id, so the same document draws the same strokes twice
- * and a moved node keeps its wobble. `fill: 'hatch'` asks for hatch lines
+ * A style's ink assignment on a scene node. `seed` is the core's hash of the
+ * node's or edge's id (`seed_from_id`), so the same document draws the same
+ * strokes twice and a moved node keeps its wobble. `fill: 'hatch'` asks for hatch lines
  * in place of the flat fill — what a coloured node gets under a pencil.
  */
 export interface SceneInk {
@@ -341,7 +341,7 @@ export interface HeadingBlockNode {
   readonly runs: readonly TextRunNode[]
 }
 
-export interface ParagraphBlockNode {
+interface ParagraphBlockNode {
   readonly kind: 'paragraph'
   readonly bbox: BoundingBox
   readonly runs: readonly TextRunNode[]
@@ -477,7 +477,7 @@ export interface EmbedResolvedNode {
  * (xMidYMid meet), so the bbox is the FRAME, not necessarily the painted
  * extent.
  */
-export interface ImageSceneNode {
+interface ImageSceneNode {
   readonly kind: 'image'
   readonly bbox: BoundingBox
   readonly href: string
@@ -519,7 +519,7 @@ export interface ResolvedEdgeNode {
   readonly path: readonly { readonly x: number; readonly y: number }[]
   readonly fromSide: EdgeSide
   readonly toSide: EdgeSide
-  // Always resolved by the producer (routeEdge applies the JSON Canvas
+  // Always resolved by the producer (the core's router applies the JSON Canvas
   // defaults: fromEnd 'none', toEnd 'arrow') — required here so no scene
   // constructor can forget which ends carry an arrowhead.
   readonly fromEnd: 'none' | 'arrow'
@@ -600,9 +600,27 @@ export interface SceneLegend {
   readonly uncarried: { readonly boxes: boolean; readonly edges: boolean }
 }
 
+/**
+ * Why a layout was refused rather than drawn (ADR-0054 step 7, owner decision
+ * q81): a request past one of the core's caps (`input-too-large`, `reason`
+ * naming the cap), a number no answer can spell or a host measurer that did
+ * not answer (`malformed`, `non-finite` or `host-measure`).
+ */
+export interface SceneRefusal {
+  readonly code: 'input-too-large' | 'malformed'
+  readonly reason: string
+}
+
 /** A fully laid-out document: ordered top-level scene nodes in paint order. */
 export interface Scene {
   readonly nodes: readonly SceneNode[]
   /** Present only when the board has something to say about its colour. */
   readonly legend?: SceneLegend
+  /**
+   * Present only on a scene drawn in place of a refused layout, whose nodes
+   * are the notice saying so. Data rather than identity, so a surface that
+   * draws the notice its own way (the editor, in screen space past its
+   * chrome) recognises it across a worker's structured clone.
+   */
+  readonly refusal?: SceneRefusal
 }

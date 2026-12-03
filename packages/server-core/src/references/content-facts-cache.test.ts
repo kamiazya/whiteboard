@@ -1,12 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
-import { loadOrCreateDocument, saveDocumentSnapshot } from '../document-io.js'
 import type { ServerDeps } from '../server-deps.js'
 import { makeTestDeps } from '../test-utils/make-test-deps.js'
+import { readStoredDocumentOrEmpty, writeStoredDocument } from '../test-utils/stored-document.js'
 import { wbDocumentCreate } from '../tools/document-crud.js'
 import { createDocumentSetOperation } from '../tools/document-set.js'
 import { factsCacheFor } from './content-source.js'
 
-const WS = 'ws-1'
+const WS = '01ZVM89A4A1V9FS03Z9J64KEK1'
 
 function makeDeps(): ServerDeps {
   return makeTestDeps()
@@ -38,7 +38,7 @@ describe('ContentFactsCache', () => {
   it('alternating workspaces never evict each other (regression: cross-workspace thrash)', async () => {
     const deps = makeDeps()
     await seedTwo(deps) // ws-1
-    const OTHER = 'ws-2'
+    const OTHER = '01ARZ3NDEKTSV4RRFFQ69G5FAW'
     await deps.documentIndex.createWorkspace({ workspaceId: OTHER })
     const c = await wbDocumentCreate(deps, {
       workspaceId: OTHER,
@@ -70,10 +70,10 @@ describe('ContentFactsCache', () => {
     // A document that records its own kind is read as that kind whatever its
     // row says, so only one that records none can have its facts depend on the
     // row — the pre-kind documents.
-    const stored = await loadOrCreateDocument(deps, WS, a.documentId as never)
+    const stored = await readStoredDocumentOrEmpty(deps, WS, a.documentId as never)
     stored.getMap('document').delete('kind')
     stored.commit()
-    await saveDocumentSnapshot(deps, WS, a.documentId as never, stored)
+    await writeStoredDocument(deps, WS, a.documentId as never, stored)
     const cache = factsCacheFor(deps)
     const entries = await deps.documentIndex.listDocuments({ workspaceId: WS })
     const first = await cache.factsFor(WS, entries)
@@ -116,12 +116,16 @@ describe('ContentFactsCache', () => {
 
     await write(b.documentId, 'beta body two')
     const loads = vi.spyOn(deps.documentStore, 'loadSnapshot')
-    const facts = await cache.factsFor(WS, entries)
+    // A listing read again after the edit, as each request reads its own.
+    const facts = await cache.factsFor(
+      WS,
+      await deps.documentIndex.listDocuments({ workspaceId: WS }),
+    )
     expect(loads).toHaveBeenCalledTimes(1)
     expect(facts.get(b.documentId)?.texts[0]).toContain('beta body two')
   })
 
-  it('evicts a vanished document and serves never-written ones as empty facts without loading', async () => {
+  it('evicts a vanished document and serves never-written ones as empty facts, read again each time for lack of a digest', async () => {
     const deps = makeDeps()
     const { a } = await seedTwo(deps)
     // Index row without any snapshot: wb_document_create seeds content, so
@@ -137,8 +141,11 @@ describe('ContentFactsCache', () => {
     const all = await deps.documentIndex.listDocuments({ workspaceId: WS })
     const facts = await cache.factsFor(WS, all)
     expect(facts.get(empty.documentId)).toEqual({ refs: [], texts: [], bearers: [] })
-    // Two seeded documents loaded; the snapshotless one never was.
-    expect(loads).toHaveBeenCalledTimes(2)
+    // Two seeded documents loaded, and the snapshotless one tried: with no
+    // digest to validate on it is read again whenever it is asked for.
+    expect(loads).toHaveBeenCalledTimes(3)
+    await cache.factsFor(WS, all)
+    expect(loads).toHaveBeenCalledTimes(4)
 
     await deps.documentIndex.deleteDocument({ workspaceId: WS, path: 'a' })
     const after = await cache.factsFor(

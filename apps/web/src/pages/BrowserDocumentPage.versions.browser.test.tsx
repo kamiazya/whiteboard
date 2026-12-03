@@ -15,10 +15,11 @@ import { cleanup, screen, waitFor, within } from '@testing-library/react'
 import { LoroDoc } from 'loro-crdt'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { userEvent } from 'vitest/browser'
+import { BrowserDocumentIndex } from '../lib/browser-document-index.js'
 import { BrowserVersionStore } from '../lib/browser-version-store.js'
 import { BrowserWorkspaceDocs } from '../lib/browser-workspace-docs.js'
 import { getBrowserWorkspaceId } from '../lib/browser-workspace-id.js'
-import { FoldingBrowserIndex } from '../lib/folding-browser-index.js'
+import { BrowserWorkspaceRecords } from '../lib/browser-workspace-records.js'
 import { claimIsolatedWhiteboardDb } from '../test-utils/isolated-whiteboard-db.js'
 import { BrowserDocumentPage } from './BrowserDocumentPage.js'
 import '../index.css'
@@ -116,7 +117,7 @@ describe('BrowserDocumentPage version history (browser)', () => {
   })
 
   it('saves with Ctrl+S, lists in the History panel, and restores', async () => {
-    const index = new FoldingBrowserIndex()
+    const index = new BrowserDocumentIndex()
     const workspaceId = getBrowserWorkspaceId()
     await index.createWorkspace({ workspaceId })
     const { documentId } = await index.createDocument({
@@ -127,9 +128,11 @@ describe('BrowserDocumentPage version history (browser)', () => {
     await writeContent(documentId, 'first')
 
     const view = await openPage()
+    // The History control appears once the record is delivered (the version
+    // backend maps the id to its path by reading it), so it is waited for.
     // Panel open BEFORE the save, so the row has to arrive through the
     // refresh the save announces — not through the panel's mount fetch.
-    await userEvent.click(screen.getByRole('button', { name: 'History' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'History' }))
     const panel = await screen.findByTestId('history-panel')
     // The empty-state copy, which says a checkpoint is coming — because for
     // this keeper one now is. It used to point only at the save button, and
@@ -148,7 +151,7 @@ describe('BrowserDocumentPage version history (browser)', () => {
     await userEvent.keyboard('{Enter}')
 
     // The row reaches the store the panel reads…
-    const store = new BrowserVersionStore({ docs: new BrowserWorkspaceDocs(), index })
+    const store = new BrowserVersionStore({ docs: new BrowserWorkspaceRecords(), index })
     await waitFor(async () => expect((await store.list(workspaceId, 'canvas-a')).length).toBe(1), {
       timeout: 5000,
     })
@@ -202,7 +205,7 @@ describe('BrowserDocumentPage version history (browser)', () => {
     // History takes the one inspector slot from it: the rail leaves as the
     // column arrives, and its opener reads released. Two panels beside one
     // editor was the phone screenshot the header retune started from.
-    await userEvent.click(screen.getByRole('button', { name: 'History' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'History' }))
     const reopened = await screen.findByTestId('history-panel')
     expect(screen.queryByTestId('comments-panel')).toBeNull()
     expect(screen.getByRole('button', { name: /comments/i })).toHaveAttribute(
@@ -268,7 +271,7 @@ describe('BrowserDocumentPage version history (browser)', () => {
     })
   })
   it('a markdown note bookmarks a point and restores its body', async () => {
-    const index = new FoldingBrowserIndex()
+    const index = new BrowserDocumentIndex()
     const workspaceId = getBrowserWorkspaceId()
     await index.createWorkspace({ workspaceId })
     const { documentId } = await index.createDocument({
@@ -281,7 +284,7 @@ describe('BrowserDocumentPage version history (browser)', () => {
     const view = await openNotePage()
     // The same opener a canvas has, in the same segment: a version is a
     // frontier of the workspace record, and a note lives in that record too.
-    await userEvent.click(screen.getByRole('button', { name: 'History' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'History' }))
     const panel = await screen.findByTestId('history-panel')
     await userEvent.click(within(panel).getByRole('button', { name: 'Bookmark this point' }))
     await userEvent.fill(
@@ -300,7 +303,7 @@ describe('BrowserDocumentPage version history (browser)', () => {
     expect(await storedBody(documentId)).toBe('# second')
     await openNotePage()
 
-    await userEvent.click(screen.getByRole('button', { name: 'History' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'History' }))
     const reopened = await screen.findByTestId('history-panel')
     await waitFor(() => expect(within(reopened).getAllByTestId('version-row').length).toBe(1), {
       timeout: 5000,
@@ -323,7 +326,7 @@ describe('BrowserDocumentPage version history (browser)', () => {
   })
 
   it('keeps the canvas pan and zoom through a restore and says the old state is kept', async () => {
-    const index = new FoldingBrowserIndex()
+    const index = new BrowserDocumentIndex()
     const workspaceId = getBrowserWorkspaceId()
     await index.createWorkspace({ workspaceId })
     const { documentId } = await index.createDocument({
@@ -332,7 +335,7 @@ describe('BrowserDocumentPage version history (browser)', () => {
       kind: 'spatial',
     })
     await writeContent(documentId, 'first')
-    const store = new BrowserVersionStore({ docs: new BrowserWorkspaceDocs(), index })
+    const store = new BrowserVersionStore({ docs: new BrowserWorkspaceRecords(), index })
     await store.save(workspaceId, 'canvas-a', { label: 'first draft' })
     await writeContent(documentId, 'second')
 
@@ -349,7 +352,7 @@ describe('BrowserDocumentPage version history (browser)', () => {
     await waitFor(() => expect(transform()).not.toBe(before))
     const panned = transform()
 
-    await userEvent.click(screen.getByRole('button', { name: 'History' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'History' }))
     const panel = await screen.findByTestId('history-panel')
     const row = await within(panel).findByTestId('version-row')
     const target = row.querySelector('button')

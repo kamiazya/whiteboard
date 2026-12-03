@@ -1,6 +1,6 @@
 /**
  * A read-write editor for a `SpatialCanvas`, built on canvas-render's
- * `layoutSpatialCanvas` + `renderSceneToSvg` (the same scene builder
+ * `layoutSpatialCanvas` and the core's SVG of it (the same scene builder
  * canvas-viewer's read-only `CanvasViewer` uses — this is NOT a fourth
  * scene builder).
  *
@@ -82,6 +82,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import { useLayoutCoreGeneration } from '../../hooks/use-layout-core-generation.js'
 import {
   useEditingFontFamily,
   useThemeFaceFor,
@@ -126,6 +127,7 @@ import { activeDescendantId, CanvasA11yTree } from './CanvasA11yTree.js'
 import { CanvasContextMenu } from './CanvasContextMenu.js'
 import { CanvasEmptyHint, canvasIsEmpty, emptyHintRef } from './CanvasEmptyHint.js'
 import { CanvasNotice } from './CanvasNotice.js'
+import { CanvasRefusalNotice, drawnKeyed, drawnScene } from './CanvasRefusalNotice.js'
 import { CommentDragLayer } from './CommentDragLayer.js'
 import { CommentRevealPulse } from './CommentRevealPulse.js'
 import { CommentThreadCard } from './CommentThreadCard.js'
@@ -166,7 +168,6 @@ import { type DraggableCreation, draggedCreation, ToolPalette } from './ToolPale
 import { toolAnnouncement } from './tool-announcement.js'
 import { useRemoveAbandonedNote } from './use-abandoned-note.js'
 import { useCanvasFocusReturn } from './use-canvas-focus-return.js'
-import { useCanvasReferences } from './use-canvas-references.js'
 import { useCanvasReplacement } from './use-canvas-replacement.js'
 import { useClipboardActions } from './use-clipboard-actions.js'
 import { useCommentReveal } from './use-comment-reveal.js'
@@ -511,20 +512,15 @@ export const SpatialEditor = forwardRef<SpatialEditorHandle, SpatialEditorProps>
         containerSizeOf,
         memoryKey: viewportKey,
       })
-    // What THIS canvas can read of the host's wider wire, by identity.
-    const {
-      wire: canvasWire,
-      seams,
-      revision: referencesRevision,
-    } = useCanvasReferences(canvas, references)
-    // The file-reference seam — the LOD gate, label/missing resolution and
-    // the content cache — built once in useFileSeamScene and spread into
+    // The file-reference seam — what THIS canvas can read of the host's
+    // wider wire with its labels and dangling marks layered on, the LOD gate
+    // and the content cache — built once in useFileSeamScene and spread into
     // every scene-building call below (committed scene, drag ghost,
     // drag-static backdrop, resize preview).
     const { fileSeamOptions, wire: seamWire } = useFileSeamScene({
       canvas,
       zoom: viewport.zoom,
-      references: seams,
+      references,
       fileRefOptions,
       missingFileRef,
       resolvedMeasure,
@@ -575,9 +571,16 @@ export const SpatialEditor = forwardRef<SpatialEditorHandle, SpatialEditorProps>
     } = useEditSessionState({ canvas, selectedId, extraIds })
     useCanvasFocusReturn(rootRef, gestureState, linkDialog, canvasPicker)
     const fontsGeneration = useThemeFontsGeneration()
+    const coreGeneration = useLayoutCoreGeneration()
     useThemeFaceFor(canvas)
     const editingFontFamily = useEditingFontFamily(canvas)
-    const { bounds, scene, anchors, sceneCurrent } = useWorkerScene(
+    const {
+      bounds,
+      scene: laidOut,
+      keyed: laidOutKeyed,
+      anchors,
+      sceneCurrent,
+    } = useWorkerScene(
       canvas,
       {
         measure: resolvedMeasure,
@@ -589,17 +592,15 @@ export const SpatialEditor = forwardRef<SpatialEditorHandle, SpatialEditorProps>
         proposals,
         tagLibrary,
         fontsGeneration,
+        coreGeneration,
       },
       fileSeamOptions,
-      {
-        ...seamWire,
-        fileRefLabels: fileRefOptions,
-        references: canvasWire,
-        referencesRevision,
-      },
+      seamWire,
     )
+    // A refused layout is said in screen space (`CanvasRefusalNotice`), clear of the chrome.
+    const scene = drawnScene(laidOut)
+    const keyed = drawnKeyed(laidOut, laidOutKeyed)
     const {
-      keyed,
       palette,
       edgePaths,
       commentChromeBoxes,
@@ -609,7 +610,6 @@ export const SpatialEditor = forwardRef<SpatialEditorHandle, SpatialEditorProps>
       minimap,
     } = useSceneProjection({
       scene,
-      bounds,
       boxes,
       canvas,
       theme,
@@ -672,7 +672,8 @@ export const SpatialEditor = forwardRef<SpatialEditorHandle, SpatialEditorProps>
       pressedCommentRef,
       commentDrag,
       setCommentDrag,
-    } = useCommentState({ canvasRef, commentChromeBoxes })
+      comments,
+    } = useCommentState({ canvasRef, canvas, threads, commentChromeBoxes })
     /**
      * The proposal opened in place — at most one, for the reason a
      * conversation is: a card is where ONE thing is decided.
@@ -764,6 +765,7 @@ export const SpatialEditor = forwardRef<SpatialEditorHandle, SpatialEditorProps>
       useDragLayers({
         gestureState,
         canvas,
+        threads,
         extraIds,
         isLocked,
         lockEnabled,
@@ -1567,6 +1569,7 @@ export const SpatialEditor = forwardRef<SpatialEditorHandle, SpatialEditorProps>
             setContextMenu={setContextMenu}
             canvas={canvas}
             canvasRef={canvasRef}
+            comments={comments}
             theme={theme}
             gestureState={gestureState}
             isEdgeLocked={isEdgeLocked}
@@ -1615,6 +1618,7 @@ export const SpatialEditor = forwardRef<SpatialEditorHandle, SpatialEditorProps>
           />
         )}
         {canvasIsEmpty(canvas) && <CanvasEmptyHint coarse={hasCoarsePointer()} id={emptyHintId} />}
+        <CanvasRefusalNotice refusal={laidOut.refusal} />
         <LayoutStatus current={sceneCurrent} />
         {tool === 'connect' && canvas.nodes.length > 0 && (
           <ConnectToolHint coarse={hasCoarsePointer()} armed={gestureState.kind === 'connecting'} />
@@ -2076,7 +2080,13 @@ export const SpatialEditor = forwardRef<SpatialEditorHandle, SpatialEditorProps>
                 onResolve={(resolved) =>
                   applyResult({
                     state: { kind: 'idle' },
-                    commands: [{ kind: 'set-comment-resolved', id: thread.id, resolved } as const],
+                    commands: [
+                      {
+                        kind: 'set-thread-status',
+                        threadId: thread.id,
+                        status: resolved ? 'resolved' : 'open',
+                      } as const,
+                    ],
                   })
                 }
                 onEditMessage={(messageId, body) => {
