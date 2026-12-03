@@ -236,6 +236,11 @@ overrides:
   # uses (jsdom and the browser projects are the DOMs here). pnpm installed it
   # anyway, and with it its open advisories, so it is removed outright.
   happy-dom: "-"
+  # libxmljs2 is an optional peer of the CycloneDX library, used only to
+  # validate XML output; generate-npm-sbom.mjs writes JSON. It is a native
+  # module, so installing it pulled node-gyp and, under it, cacache, tar 7,
+  # glob 10 and minimatch 9 with their open advisories.
+  libxmljs2: "-"
 
 # Advisories acknowledged as not applicable to this codebase. Each entry needs a
 # reason and should be re-checked when the affected dependency is next touched.
