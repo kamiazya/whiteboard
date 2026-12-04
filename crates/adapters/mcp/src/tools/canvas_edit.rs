@@ -292,3 +292,6 @@ fn op_of(op: &Value) -> CanvasOp {
         },
     }
 }
+
+#[cfg(test)]
+mod tests;

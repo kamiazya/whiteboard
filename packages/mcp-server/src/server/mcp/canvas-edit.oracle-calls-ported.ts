@@ -27,6 +27,8 @@ function sdkRefusals1(ids: Ids, _crowded: Ids): Asked[] {
     ['ops that are a number', board([tidy], { ops: 3 })],
     ['ops that are an object', board([tidy], { ops: {} })],
     ['ops that are an empty text', board([tidy], { ops: '' })],
+    ['ops that are a text past a call', board([tidy], { ops: 'x'.repeat(201) })],
+    ['ops that are true', board([tidy], { ops: true })],
     ['more ops than a call takes', board(Array.from({ length: 201 }, () => tidy))],
   ]
 }
@@ -38,11 +40,11 @@ function sdkRefusals2(ids: Ids, _crowded: Ids): Asked[] {
   return [
     ['an op this tool does not take', board([{ op: 'comment.add', id: 'x' }])],
     ['a comment verb that names no thread', board([tidy, { op: 'comment.resolve' }])],
-    ['an op that is no object', board(['tidy'])],
+    ['an op that is no object', board([tidy], { ops: ['tidy'] })],
     ['an op of a verb no tool has', board([{ op: 'node.frob', id: 'x' }])],
     ['an op naming no verb', board([{ id: 'x' }])],
     ['an op whose verb is no text', board([{ op: 3 }])],
-    ['an op that is null', board([null])],
+    ['an op that is null', board([tidy], { ops: [null] })],
     ['a splice whose lines run backwards', board([backwards])],
     ['two ops refused at once', board([backwards, tidy, { op: 'comment.add' }])],
   ]
@@ -98,6 +100,13 @@ function facets1(ids: Ids, _crowded: Ids): Asked[] {
         },
       ]),
     ],
+  ]
+}
+
+/** Facets an op carries, judged as `wb_facet_set` judges them (2). */
+function facets2(ids: Ids, _crowded: Ids): Asked[] {
+  const board = on(ids, 'board')
+  return [
     [
       'facets on a line added',
       board([
@@ -115,11 +124,7 @@ function facets1(ids: Ids, _crowded: Ids): Asked[] {
     [
       'facets naming a stencil, the workspace keeping no library',
       board([
-        {
-          op: 'node.patch',
-          id: 'fz',
-          patch: { x: 10 },
-        },
+        { op: 'node.patch', id: 'fz', patch: { x: 10 } },
         {
           op: 'node.add',
           node: {
@@ -135,8 +140,8 @@ function facets1(ids: Ids, _crowded: Ids): Asked[] {
   ]
 }
 
-/** Facets an op carries, judged as `wb_facet_set` judges them (2). */
-function facets2(ids: Ids, _crowded: Ids): Asked[] {
+/** Facets an op carries, judged as `wb_facet_set` judges them (3). */
+function facets3(ids: Ids, _crowded: Ids): Asked[] {
   const board = on(ids, 'board')
   return [
     [
@@ -219,6 +224,7 @@ export function portedCalls(ids: Ids, crowded: Ids): Asked[] {
     ...links(ids, crowded),
     ...facets1(ids, crowded),
     ...facets2(ids, crowded),
+    ...facets3(ids, crowded),
     ...stencils(ids, crowded),
   ]
 }

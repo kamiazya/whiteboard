@@ -46,7 +46,6 @@ fn a_node_draft_is_held_to_its_kind() {
     for admitted in [&file, &group, &text] {
         assert!(admits(admitted), "{admitted}");
     }
-    assert!(admits(&with(&file, "stencil", Some(json!("visual.data-store2")))));
     assert!(admits(&inside(&text, "node", "text", Some(long(8192)))));
     assert!(admits(&inside(&file, "node", "file", Some(long(8192)))));
     assert!(admits(&inside(&file, "node", "id", Some(long(256)))));
@@ -55,7 +54,6 @@ fn a_node_draft_is_held_to_its_kind() {
         json!("node.add"),
         json!({ "node": file["node"] }),
         with(&file, "stencil", Some(json!("visual"))),
-        with(&file, "stencil", Some(json!(1))),
         with(&file, "within", Some(json!(""))),
         with(&file, "within", Some(json!(1))),
         with(&file, "extra", Some(json!(1))),
@@ -259,6 +257,9 @@ fn a_stencil_is_a_namespaced_id_or_null() {
         assert!(admits(&with(&patch, "stencil", Some(json!(id)))), "{id}");
     }
     assert!(admits(&with(&patch, "stencil", Some(Value::Null))));
+    refuses(&[with(&patch, "stencil", Some(json!(1)))]);
+    let add = json!({ "op": "node.add", "node": { "type": "group" }, "stencil": "visual.d-2" });
+    assert!(admits(&add));
     let refused: Vec<Value> =
         ["", "a", "a.", ".b", "1a.b", "a.1b", "a.b.c", "aB.c", "a.b_c", "a.b c"]
             .iter()
