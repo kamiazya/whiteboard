@@ -303,7 +303,7 @@ fn a_link_is_judged_by_its_url() {
         assert_eq!(at(url), Verdict::Admitted, "{url}");
     }
     let invalid = Verdict::Refused("ops.3.node.url: Invalid URL".to_owned());
-    for url in ["example.com/b", "https://", "http://a b/"] {
+    for url in ["example.com/b", "https://", "http://a b/", "https://x%n--a/", "https://a%zz/"] {
         assert_eq!(at(url), invalid, "{url}");
     }
     let past = format!("https://a/{}", "x".repeat(8192 - 10));

@@ -243,25 +243,23 @@ fn plain_url(text: &str) -> bool {
         && units(text) <= LOCATION_MAX
 }
 
-/// `text` with each `%XX` escape decoded to its byte; one that is not two hex
-/// digits stays as written. Only ASCII bytes matter to the `xn--` check, so a
-/// decoded byte past ASCII is kept as a replacement character.
+/// `text` with each `%XX` escape decoded to its byte, read as a Latin-1
+/// character since only ASCII matters to the `xn--` check; a `%` not followed
+/// by two hex digits stays as written.
 fn percent_decoded(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = String::with_capacity(text.len());
-    let mut at = 0;
-    while let Some(&byte) = bytes.get(at) {
-        let escape = (byte == b'%')
-            .then(|| bytes.get(at + 1..at + 3))
-            .flatten()
-            .and_then(|hex| std::str::from_utf8(hex).ok())
+    let mut pieces = text.split('%');
+    let mut out = pieces.next().unwrap_or_default().to_owned();
+    for piece in pieces {
+        let escape = piece
+            .get(..2)
+            .filter(|hex| hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
             .and_then(|hex| u8::from_str_radix(hex, 16).ok());
-        if let Some(decoded) = escape {
-            out.push(if decoded.is_ascii() { char::from(decoded) } else { '\u{fffd}' });
-            at += 3;
-        } else {
+        if let Some(byte) = escape {
             out.push(char::from(byte));
-            at += 1;
+            out.push_str(piece.get(2..).unwrap_or_default());
+        } else {
+            out.push('%');
+            out.push_str(piece);
         }
     }
     out
