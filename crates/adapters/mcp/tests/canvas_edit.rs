@@ -309,6 +309,7 @@ fn viewport(ports: &Fakes, from: usize) -> Value {
 fn held_pending(ports: &Fakes, answer: &Value, requested: usize, case: &str) {
     let message = &answer["error"]["message"];
     assert_eq!(message, &json!("Tool wb_canvas_edit not found"), "{case} is pending");
+    assert_eq!(answer["error"]["code"], json!(-32602), "{case}: as invalid params");
     assert_eq!(activity(ports), json!([]), "{case}: a pending call told no page");
     assert_eq!(viewport(ports, requested), json!([]), "{case}: and moved no viewport");
     assert_eq!(written(ports), json!([]), "{case}: a pending call reported no write");
@@ -328,6 +329,7 @@ fn every_recorded_call_is_answered_as_the_daemon_answered_it() {
     held_to(ports, &expected, 0, "before any call");
     held_to(ports, &expected, 1, "before any call");
     let (mut answered, mut pending, mut edited, mut followed) = (0, 0, 0, 0);
+    let mut seen: Vec<String> = Vec::new();
     for (id, line) in lines.enumerate() {
         let row: Value = serde_json::from_str(line).expect("a JSON row");
         let case = row["case"].as_str().expect("a case");
@@ -343,6 +345,7 @@ fn every_recorded_call_is_answered_as_the_daemon_answered_it() {
             held_pending(ports, &answer, requested, case);
             held_to(ports, &expected, addressed, case);
             pending += 1;
+            seen.push(case.to_owned());
             continue;
         }
         assert_eq!(answer["result"], row["answer"], "{case}");
@@ -358,5 +361,9 @@ fn every_recorded_call_is_answered_as_the_daemon_answered_it() {
         followed += usize::from(row["viewport"].as_array().is_some_and(|told| !told.is_empty()));
     }
     assert_eq!((answered, pending), (95, 20), "the recording's calls, answered and pending");
+    seen.sort_unstable();
+    let mut named: Vec<&str> = PENDING.to_vec();
+    named.sort_unstable();
+    assert_eq!(seen, named, "every pending case replayed exactly once");
     assert_eq!((edited, followed), (42, 25), "the calls that edited, and those that moved a view");
 }
