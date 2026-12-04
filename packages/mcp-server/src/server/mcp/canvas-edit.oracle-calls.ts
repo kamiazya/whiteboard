@@ -729,6 +729,155 @@ function proposals2(ids: Ids, crowded: Ids): Asked[] {
   ]
 }
 
+/** A file node of 100 by 50 where it was asked, in the group `within` names when it names one. */
+const fileAt = (id: string, x: number, y: number, within?: string): Message => ({
+  op: 'node.add',
+  node: { id, type: 'file', file: `${id}.md`, x, y, width: 100, height: 50 },
+  ...(within === undefined ? {} : { within }),
+})
+
+/** Nodes placed inside groups, each changing the nodes of one board alone (1). */
+function placements1(ids: Ids, _crowded: Ids): Asked[] {
+  const board = on(ids, 'board')
+  const sized = (width: number, height: number): Message => ({
+    op: 'node.add',
+    node: { type: 'file', file: 'packed.md', width, height },
+    within: 'pk',
+  })
+  return [
+    [
+      'a node placed inside a group',
+      board([{ op: 'node.add', node: { type: 'file', file: 'in.md' }, within: 'g1' }]),
+    ],
+    [
+      'nodes packed inside a group, in rows around what it holds',
+      board([
+        {
+          op: 'node.add',
+          node: { id: 'pk', type: 'group', x: 2000, y: 0, width: 500, height: 260 },
+        },
+        fileAt('pin', 2100, 50, 'pk'),
+        sized(150, 60),
+        sized(200, 100),
+        sized(120, 40),
+        sized(300, 80),
+        sized(90, 30),
+        sized(100, 50),
+      ]),
+    ],
+    ['a node positioned past a group, the group grown', board([fileAt('far', 2550, 300, 'pk')])],
+    ['a node positioned before a group', board([fileAt('early', 1990, 10, 'pk')])],
+    ['a node positioned above a group', board([fileAt('high', 2010, -10, 'pk')])],
+    ['a node within a node that is no group', board([fileAt('x1', 0, 0, 't1')])],
+    [
+      'a group that would grow into a neighbour',
+      board([
+        {
+          op: 'node.add',
+          node: { id: 'wg', type: 'group', x: 3000, y: 0, width: 100, height: 100 },
+        },
+        fileAt('wn', 3200, 0),
+        {
+          op: 'node.add',
+          node: { id: 'wide', type: 'file', file: 'w.md', x: 3050, y: 50, width: 300, height: 20 },
+          within: 'wg',
+        },
+      ]),
+    ],
+    [
+      'a group too far from the origin to place inside',
+      board([
+        {
+          op: 'node.add',
+          node: { id: 'fg', type: 'group', x: 1e21, y: 0, width: 100, height: 100 },
+        },
+        { op: 'node.add', node: { type: 'file', file: 'f.md' }, within: 'fg' },
+      ]),
+    ],
+  ]
+}
+
+/** Nodes placed inside groups, each changing the nodes of one board alone (2). */
+function placements2(ids: Ids, _crowded: Ids): Asked[] {
+  const board = on(ids, 'board')
+  return [
+    ['a group locked', board([{ op: 'node.lock', id: 'pk', locked: true }])],
+    ['a locked group too small for a node', board([fileAt('more', 2600, 400, 'pk')])],
+    ['a group unlocked', board([{ op: 'node.lock', id: 'pk', locked: false }])],
+    [
+      'a group at the cursor put around its members',
+      board([
+        fileAt('ra1', 5000, 0),
+        fileAt('ra2', 5200, 0),
+        { op: 'node.add', node: { id: 'ar', type: 'group', width: 100 } },
+        { op: 'region.set', within: 'ar', nodes: ['ra1', 'ra2'] },
+      ]),
+    ],
+    [
+      'a positioned node in a group at the cursor',
+      board([
+        { op: 'node.add', node: { id: 'cg', type: 'group' } },
+        fileAt('cn', 6000, 100, 'cg'),
+        fileAt('cm', 5800, 300, 'cg'),
+      ]),
+    ],
+    [
+      'a region bringing a member in',
+      board([{ op: 'region.set', within: 'ar', nodes: ['ra1', 'ra2', 'nf', 'nf'] }]),
+    ],
+    [
+      'a region dropping a member',
+      board([{ op: 'region.set', within: 'ar', nodes: ['ra1', 'nf'] }]),
+    ],
+    [
+      'a region that changes nothing',
+      board([{ op: 'region.set', within: 'ar', nodes: ['nf', 'ra1'] }]),
+    ],
+  ]
+}
+
+/** Nodes placed inside groups, and what `region.set` refuses (3). */
+function placements3(ids: Ids, _crowded: Ids): Asked[] {
+  const board = on(ids, 'board')
+  const region = (nodes: string[], more: Message = {}): Message => ({
+    op: 'region.set',
+    within: 'ar',
+    nodes,
+    ...more,
+  })
+  return [
+    ['a region naming its own group', board([region(['ar'])])],
+    ['a region naming a node not on the board', board([region(['ra1', 'zz'])])],
+    [
+      'a region over a group that is no group',
+      board([{ op: 'region.set', within: 't1', nodes: [] }]),
+    ],
+    [
+      'a region dropping a locked member',
+      board([{ op: 'node.lock', id: 'ra1', locked: true }, region(['nf'])]),
+    ],
+    ['a region moving a locked node in', board([region(['ra1', 'nf', 'L'])])],
+    [
+      'a region keeping an edge not on the board',
+      board([region(['ra1', 'nf'], { edges: ['zz'] })]),
+    ],
+    ['a region keeping an edge that leaves it', board([region(['ra1', 'nf'], { edges: ['e1'] })])],
+    [
+      'a region stranding a locked edge',
+      board([
+        { op: 'edge.add', edge: { id: 're', from: { node: 'ra1' }, to: { node: 'nf' } } },
+        { op: 'edge.lock', id: 're', locked: true },
+        region(['nf']),
+      ]),
+    ],
+    [
+      'an edge between members',
+      board([{ op: 'edge.add', edge: { id: 'rk', from: { node: 'ra1' }, to: { node: 'nf' } } }]),
+    ],
+    ['a region keeping no edge', board([region(['ra1', 'nf'], { edges: [] })])],
+  ]
+}
+
 /** What the Rust ops layer leaves pending, last (1). */
 function pending1(ids: Ids, _crowded: Ids): Asked[] {
   const board = on(ids, 'board')
@@ -766,10 +915,9 @@ function pending1(ids: Ids, _crowded: Ids): Asked[] {
       board([{ op: 'node.patch', id: 't1', patch: { width: 90 } }]),
     ],
     [
-      'a node placed inside a group',
-      board([{ op: 'node.add', node: { type: 'file', file: 'in.md' }, within: 'g1' }]),
+      'a region set dropping a member and its edge, two roots',
+      board([{ op: 'region.set', within: 'g1', nodes: ['m1'] }]),
     ],
-    ['a region set', board([{ op: 'region.set', within: 'g1', nodes: ['m1'] }])],
   ]
 }
 
@@ -832,6 +980,9 @@ export function calls(record: Message): Asked[] {
     ...edits7(ids, crowded),
     ...proposals1(ids, crowded),
     ...proposals2(ids, crowded),
+    ...placements1(ids, crowded),
+    ...placements2(ids, crowded),
+    ...placements3(ids, crowded),
     ...pending1(ids, crowded),
     ...pending2(ids, crowded),
   ]

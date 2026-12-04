@@ -1861,6 +1861,7 @@ dependencies = [
  "whiteboard-canvas-render",
  "whiteboard-codec",
  "whiteboard-crdt",
+ "whiteboard-det",
  "whiteboard-facet-engine",
  "whiteboard-model",
  "whiteboard-plugin-visual",

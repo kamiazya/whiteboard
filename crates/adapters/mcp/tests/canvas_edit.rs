@@ -40,8 +40,7 @@ const C: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
 /// workspace's library), facets on an op, a link node (whose URL Zod judges),
 /// and the SDK's refusals of ops no recording words. A text node, which a
 /// measurer sizes and judges (the measurement port is an open owner
-/// decision). A node placed inside a group and `region.set`, whose in-group
-/// packer is not ported. A batch that changes two roots of the document
+/// decision). A batch that changes two roots of the document
 /// (nodes and edges, nodes and their locks, or the kind an unkinded board is
 /// claimed with and its locks or a proposal), whose write order is an open
 /// owner decision. And a board whose facets hold several keys, which npm
@@ -57,8 +56,7 @@ const PENDING: &[&str] = &[
     "a facets stored in an order only npm loro knows",
     "a text node, which a measurer sizes",
     "a text node resized, which a measurer judges",
-    "a node placed inside a group",
-    "a region set",
+    "a region set dropping a member and its edge, two roots",
     "a proposal on a board that states no kind, two roots",
     "a lock on a board that states no kind, two roots",
     "a node its edges go with",
@@ -357,10 +355,10 @@ fn every_recorded_call_is_answered_as_the_daemon_answered_it() {
         edited += usize::from(row["answer"]["structuredContent"]["snapshot"].is_object());
         followed += usize::from(row["viewport"].as_array().is_some_and(|told| !told.is_empty()));
     }
-    assert_eq!((answered, pending), (104, 17), "the recording's calls, answered and pending");
+    assert_eq!((answered, pending), (130, 16), "the recording's calls, answered and pending");
     seen.sort_unstable();
     let mut named: Vec<&str> = PENDING.to_vec();
     named.sort_unstable();
     assert_eq!(seen, named, "every pending case replayed exactly once");
-    assert_eq!((edited, followed), (49, 25), "the calls that edited, and those that moved a view");
+    assert_eq!((edited, followed), (61, 34), "the calls that edited, and those that moved a view");
 }

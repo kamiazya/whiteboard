@@ -19,7 +19,7 @@ const fn tally_of(op: &CanvasOp) -> Option<usize> {
             Some(3)
         }
         CanvasOp::NodeLock { .. } | CanvasOp::EdgeLock { .. } => Some(4),
-        CanvasOp::NodeSplice { .. } | CanvasOp::Tidy { .. } | CanvasOp::RegionSet => None,
+        CanvasOp::NodeSplice { .. } | CanvasOp::Tidy { .. } | CanvasOp::RegionSet { .. } => None,
     }
 }
 

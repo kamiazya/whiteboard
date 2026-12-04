@@ -12,8 +12,7 @@
 //!
 //! What is not answered yet is [`CanvasEditPending`]: a text node a measurer
 //! would size or judge (the measurement
-//! port is an open owner decision), a node placed inside a group and
-//! `region.set` (the in-group packer is not ported), a write the content
+//! port is an open owner decision), a write the content
 //! sync declines (one
 //! that changes more than one root of the document, whose order is an open
 //! owner decision), and an answer spelling facets whose order only npm loro's
@@ -21,6 +20,7 @@
 
 mod board;
 mod handlers;
+mod placement;
 mod propose;
 mod save;
 mod summary;
@@ -152,7 +152,13 @@ pub enum CanvasOp {
         scope: Option<Vec<String>>,
         within: Option<String>,
     },
-    RegionSet,
+    /// The group, its members in the order given, and the edges kept among
+    /// them when the caller lists them.
+    RegionSet {
+        within: String,
+        nodes: Vec<String>,
+        edges: Option<Vec<String>>,
+    },
 }
 
 impl CanvasOp {
@@ -173,15 +179,20 @@ impl CanvasOp {
             Self::NodeLock { .. } => "node.lock",
             Self::EdgeLock { .. } => "edge.lock",
             Self::Tidy { .. } => "tidy",
-            Self::RegionSet => "region.set",
+            Self::RegionSet { .. } => "region.set",
         }
     }
 
     /// Whether a proposal can carry the op (`isProposableOp`): content, which
     /// a lock, a tidy and `region.set` are not.
     const fn proposable(&self) -> bool {
-        !matches!(self, Self::NodeLock { .. } | Self::EdgeLock { .. } | Self::Tidy { .. })
-            && !matches!(self, Self::RegionSet)
+        !matches!(
+            self,
+            Self::NodeLock { .. }
+                | Self::EdgeLock { .. }
+                | Self::Tidy { .. }
+                | Self::RegionSet { .. }
+        )
     }
 }
 
@@ -237,8 +248,6 @@ pub struct CanvasEditOutput {
 pub enum CanvasEditPending {
     /// A text node's size, which a text measurer decides.
     Measurement,
-    /// A node placed inside a group, or a group's membership declared.
-    Placement,
     /// A write the content sync declines: more than one root changed.
     Declined,
     /// What the snapshot of the board after the batch leaves pending: facets

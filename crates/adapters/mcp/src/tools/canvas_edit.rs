@@ -122,6 +122,12 @@ fn text(value: Option<&Value>) -> Option<String> {
     value.and_then(Value::as_str).map(str::to_owned)
 }
 
+/// A list of ids, as the grammar holds it to be.
+fn ids(value: Option<&Value>) -> Option<Vec<String>> {
+    let items = value.and_then(Value::as_array)?;
+    Some(items.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+}
+
 fn number(value: Option<&Value>) -> Option<f64> {
     value.and_then(Value::as_f64)
 }
@@ -230,13 +236,11 @@ fn op_of(op: &Value) -> CanvasOp {
         "line.remove" => CanvasOp::LineRemove(id()),
         "node.lock" => CanvasOp::NodeLock { target: target(op), locked: locked() },
         "edge.lock" => CanvasOp::EdgeLock { target: target(op), locked: locked() },
-        "tidy" => CanvasOp::Tidy {
-            scope: op
-                .get("scope")
-                .and_then(Value::as_array)
-                .map(|scope| scope.iter().filter_map(Value::as_str).map(str::to_owned).collect()),
-            within: text(op.get("within")),
+        "tidy" => CanvasOp::Tidy { scope: ids(op.get("scope")), within: text(op.get("within")) },
+        _ => CanvasOp::RegionSet {
+            within: text(op.get("within")).unwrap_or_default(),
+            nodes: ids(op.get("nodes")).unwrap_or_default(),
+            edges: ids(op.get("edges")),
         },
-        _ => CanvasOp::RegionSet,
     }
 }

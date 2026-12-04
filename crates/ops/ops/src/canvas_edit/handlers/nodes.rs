@@ -3,8 +3,9 @@
 use whiteboard_model::node_content::{NodeKind, is_frame, node_kind, node_text};
 use whiteboard_model::spatial::{NodeResource, SpatialNode};
 
-use super::super::board::{Board, CANVAS_MAX_NODES, mint};
+use super::super::board::{Board, CANVAS_MAX_NODES, Unplaced, mint};
 use super::super::{CanvasEditPending, DraftKind, NodeDraft, NodePatch, Placed, Target};
+use super::groups::{hold_chosen_position, place_inside};
 use super::{Step, Stop, locked_detail};
 use crate::js_offset::offset;
 
@@ -65,6 +66,9 @@ fn node_of(draft: &NodeDraft, id: String, at: (f64, f64), size: (f64, f64)) -> S
     node
 }
 
+/// `node.add`: the node where the caller put it, in a slot inside the group
+/// it names, or at the cursor; a group at the cursor is remembered, since a
+/// later `region.set` puts it around its members.
 pub(super) fn add(board: &mut Board, draft: &NodeDraft, within: Option<&str>) -> Step {
     let id = draft.id.clone().unwrap_or_else(|| {
         let taken: Vec<&str> = board.nodes.iter().map(|node| node.id.as_str()).collect();
@@ -76,20 +80,32 @@ pub(super) fn add(board: &mut Board, draft: &NodeDraft, within: Option<&str>) ->
         )
         .into());
     }
-    // A text node's height is measured, which is pending here; so is a
-    // placement inside a group.
+    // A text node's height is measured, which is pending here.
     if matches!(draft.kind, DraftKind::Text(_)) {
         return Err(MEASURED);
     }
     let (width, height) = draft_size(board, draft);
-    if within.is_some() {
-        return Err(Stop::Pending(CanvasEditPending::Placement));
-    }
+    let group = within.map(|within| board.group_named(within).cloned()).transpose()?;
     let chosen = draft.x.zip(draft.y);
-    let at = chosen.unwrap_or_else(|| board.next_place(width, height));
-    board.nodes.push(node_of(draft, id.clone(), at, (width, height)));
+    let at = match (chosen, &group) {
+        (Some(at), _) => at,
+        (None, None) => board.next_place(width, height),
+        (None, Some(group)) => {
+            let slots = place_inside(board, group, &[(width, height)])?;
+            slots.first().copied().unwrap_or_default()
+        }
+    };
+    let node = node_of(draft, id.clone(), at, (width, height));
+    if let Some(group) = group.as_ref().filter(|_| chosen.is_some()) {
+        hold_chosen_position(board, group, &node)?;
+    }
+    board.nodes.push(node);
     if chosen.is_none() {
         board.place(Placed { id: id.clone(), x: at.0, y: at.1, width, height });
+    }
+    if chosen.is_none() && group.is_none() && matches!(draft.kind, DraftKind::Group { .. }) {
+        let given = Unplaced { width: draft.width, height: draft.height, placed: false };
+        board.placed_by_cursor.insert(id.clone(), given);
     }
     board.touched_nodes.insert(id);
     Ok(())

@@ -13,6 +13,7 @@ whiteboard-api-contracts = { path = "../api-contracts" }
 whiteboard-canvas-render = { path = "../../core/canvas-render" }
 whiteboard-codec = { path = "../../core/codec" }
 whiteboard-crdt = { path = "../../core/crdt" }
+whiteboard-det = { path = "../../core/det" }
 whiteboard-facet-engine = { path = "../../core/facet-engine" }
 whiteboard-model = { path = "../../core/model" }
 whiteboard-plugin-visual = { path = "../../core/plugin-visual" }

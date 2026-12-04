@@ -1,0 +1,199 @@
+//! The packer held to what the TypeScript's `placeWithin` answered for
+//! layouts written to reach each part of it: the slots it chose, and the
+//! work it spent choosing them, exactly — a layout placed at that much and
+//! refused at one unit less. The work counts the bucket entries each row
+//! reads, so it pins the row index as well as the walk.
+
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen_test::wasm_bindgen_test as test;
+
+use super::{Meter, Rect, bucket_span, outside_detail, overlaps, place_within, unplaceable_within};
+
+const fn r(x: f64, y: f64, width: f64, height: f64) -> Rect {
+    Rect { x, y, width, height }
+}
+
+/// Thirty small rects scattered over a box, so rows read several buckets,
+/// sort them once and insert into them after.
+fn crowd() -> Vec<Rect> {
+    (0_u32..30)
+        .map(|i| {
+            let at = |n: u32, by: u32, step: f64| f64::from((i * n) % by) * step + 40.0;
+            r(
+                at(37, 13, 45.0),
+                at(53, 17, 70.0),
+                f64::from(20 + (i % 5) * 7),
+                f64::from(15 + (i % 4) * 11),
+            )
+        })
+        .collect()
+}
+
+struct Layout {
+    name: &'static str,
+    area: Rect,
+    sizes: &'static [(f64, f64)],
+    occupied: Vec<Rect>,
+    at: Vec<(f64, f64)>,
+    work: u64,
+}
+
+fn layouts() -> Vec<Layout> {
+    vec![
+        Layout {
+            name: "occupied",
+            area: r(0.0, 0.0, 500.0, 300.0),
+            sizes: &[(100.0, 50.0), (200.0, 80.0), (50.0, 50.0), (300.0, 30.0), (80.0, 80.0)],
+            occupied: vec![r(40.0, 40.0, 100.0, 100.0), r(200.0, 40.0, 50.0, 300.0)],
+            at: vec![(290.0, 40.0), (290.0, 130.0), (40.0, 180.0), (40.0, 380.0), (380.0, 380.0)],
+            work: 48,
+        },
+        Layout {
+            name: "tall",
+            area: r(0.0, 0.0, 400.0, 30000.0),
+            sizes: &[(60.0, 60.0); 5],
+            occupied: vec![r(100.0, 0.0, 50.0, 20000.0)],
+            at: vec![(190.0, 40.0), (290.0, 40.0), (190.0, 140.0), (290.0, 140.0), (190.0, 240.0)],
+            work: 31,
+        },
+        Layout {
+            name: "unsafe",
+            area: r(0.0, 0.0, 300.0, 300.0),
+            sizes: &[(50.0, 1e300), (30.0, 30.0)],
+            occupied: vec![r(40.0, 40.0, 50.0, 50.0), r(200.0, 40.0, 50.0, 50.0)],
+            at: vec![(40.0, 130.0), (130.0, 130.0)],
+            work: 11,
+        },
+        Layout {
+            name: "crowd",
+            area: r(0.0, 0.0, 640.0, 1300.0),
+            sizes: &[
+                (30.0, 20.0),
+                (60.0, 40.0),
+                (15.0, 15.0),
+                (100.0, 30.0),
+                (45.0, 45.0),
+                (20.0, 60.0),
+                (80.0, 10.0),
+                (10.0, 10.0),
+                (70.0, 70.0),
+                (25.0, 35.0),
+            ],
+            occupied: crowd(),
+            at: vec![
+                (100.0, 40.0),
+                (488.0, 40.0),
+                (588.0, 40.0),
+                (107.0, 100.0),
+                (256.0, 106.0),
+                (602.0, 106.0),
+                (341.0, 176.0),
+                (461.0, 176.0),
+                (40.0, 187.0),
+                (609.0, 206.0),
+            ],
+            work: 378,
+        },
+        Layout {
+            name: "overflow",
+            area: r(0.0, 0.0, 200.0, 200.0),
+            sizes: &[(1000.0, 50.0), (50.0, 50.0)],
+            occupied: vec![r(40.0, 40.0, 20.0, 20.0)],
+            at: vec![(40.0, 100.0), (40.0, 190.0)],
+            work: 9,
+        },
+        Layout {
+            name: "negative",
+            area: r(-1000.0, -700.0, 600.0, 400.0),
+            sizes: &[(90.0, 40.0), (90.0, 40.0), (90.0, 40.0), (300.0, 100.0)],
+            occupied: vec![r(-950.0, -650.0, 30.0, 400.0), r(-700.0, -600.0, 40.0, 40.0)],
+            at: vec![(-880.0, -660.0), (-620.0, -660.0), (-490.0, -660.0), (-880.0, -520.0)],
+            work: 35,
+        },
+    ]
+}
+
+#[test]
+fn every_layout_lands_where_the_typescript_put_it_at_exactly_its_work() {
+    for layout in layouts() {
+        let placed = |limit: u64| {
+            place_within(&layout.area, layout.sizes, &layout.occupied, &mut Meter::new(limit))
+        };
+        assert_eq!(placed(layout.work).as_ref(), Some(&layout.at), "{}", layout.name);
+        assert_eq!(placed(layout.work - 1), None, "{}: one unit less", layout.name);
+    }
+}
+
+#[test]
+fn a_meter_is_shared_across_the_placements_it_is_spent_on() {
+    let first = layouts().into_iter().next().map(|layout| (layout.area, layout.occupied));
+    let Some((area, occupied)) = first else { return };
+    let mut meter = Meter::new(48 + 47);
+    assert!(
+        place_within(
+            &area,
+            &[(100.0, 50.0), (200.0, 80.0), (50.0, 50.0), (300.0, 30.0), (80.0, 80.0)],
+            &occupied,
+            &mut meter
+        )
+        .is_some()
+    );
+    assert!(
+        place_within(
+            &area,
+            &[(100.0, 50.0), (200.0, 80.0), (50.0, 50.0), (300.0, 30.0), (80.0, 80.0)],
+            &occupied,
+            &mut meter
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn a_span_is_bucketed_up_to_its_limit_and_safe_indices_only() {
+    assert_eq!(bucket_span(0.0, 511.0), Some((0.0, 0.0)));
+    assert_eq!(bucket_span(-1.0, 512.0), Some((-1.0, 1.0)));
+    assert_eq!(bucket_span(0.0, 32.0 * 512.0), Some((0.0, 32.0)));
+    assert_eq!(bucket_span(0.0, 33.0 * 512.0), None, "past 32 buckets");
+    let edge = 9_007_199_254_740_991.0 * 512.0;
+    assert_eq!(bucket_span(edge, edge), Some((9_007_199_254_740_991.0, 9_007_199_254_740_991.0)));
+    assert_eq!(bucket_span(edge * 2.0, edge * 2.0), None, "no safe integer");
+    assert_eq!(bucket_span(-edge * 2.0, 0.0), None);
+}
+
+#[test]
+fn boxes_overlap_only_when_they_share_area() {
+    let a = r(0.0, 0.0, 10.0, 10.0);
+    assert!(overlaps(&a, &r(9.0, 9.0, 5.0, 5.0)));
+    assert!(!overlaps(&a, &r(10.0, 0.0, 5.0, 5.0)), "touching on the right");
+    assert!(!overlaps(&a, &r(0.0, 10.0, 5.0, 5.0)), "touching below");
+    assert!(!overlaps(&r(10.0, 0.0, 5.0, 5.0), &a), "touching on the left");
+    assert!(!overlaps(&r(0.0, 10.0, 5.0, 5.0), &a), "touching above");
+}
+
+#[test]
+fn a_group_is_unplaceable_where_a_step_no_longer_moves_a_coordinate() {
+    let near = r(1e15, 1e15, 10.0, 10.0);
+    assert_eq!(unplaceable_within("g", &near, &[(10.0, 10.0)]), None);
+    assert_eq!(unplaceable_within("g", &r(1e21, 0.0, 1.0, 1.0), &[]), None, "nothing to place");
+    let far = |x: f64, y: f64| unplaceable_within("g", &r(x, y, 1.0, 1.0), &[(10.0, 10.0)]);
+    let said = "group \"g\" at (0, 1e+21) is too far from the origin to place nodes inside it: at that magnitude adding a node's size does not move a coordinate. Give the node explicit x/y, or move the group nearer the origin";
+    assert_eq!(far(0.0, 1e21).as_deref(), Some(said));
+    assert!(far(1e21, 0.0).is_some());
+    // Just under 2^59: the first step lands on the binade, where the second
+    // rounds back onto it.
+    assert!(far(576_460_752_303_423_360.0, 0.0).is_some(), "the second step collapses");
+}
+
+#[test]
+fn a_node_outside_a_group_is_told_each_edge_it_is_over() {
+    let both = outside_detail("n", (-1.5, -2.0), ("g", 0.0, 0.0));
+    assert!(
+        both.contains(
+            "left edge -1.5 is before the group's 0, top edge -2 is above the group's 0."
+        ),
+        "{both}"
+    );
+    let left = outside_detail("n", (-1.0, 5.0), ("g", 0.0, 0.0));
+    assert!(left.contains(": left edge -1 is before the group's 0. The group"), "{left}");
+}
