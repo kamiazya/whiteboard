@@ -10,7 +10,7 @@
 //! What is not answered yet is [`BodyEditPending`].
 
 mod place;
-mod proposal;
+pub(crate) mod proposal;
 
 use whiteboard_api_contracts::Refusal;
 use whiteboard_model::Value;
@@ -278,7 +278,9 @@ fn plan_proposal<P: Ports>(
     let after = place::apply_disjoint(&units, &all);
     place::refuse_growth(units.len(), &placed, after.len())?;
     let now = ports.clock().now_iso().map_err(|e| Halt::from(&e))?;
-    let stored = proposal::Stored::of(input, continuing, &held, &now);
+    let asked =
+        proposal::Asked { id: input.proposal_id.as_deref(), author: input.author.as_deref() };
+    let stored = proposal::Stored::of(asked, continuing, &held, &now);
     let changes: Vec<Value> = placed.iter().map(Placed::change).collect();
     stored.refuse_growth(&held, &changes)?;
     Ok(Planned {

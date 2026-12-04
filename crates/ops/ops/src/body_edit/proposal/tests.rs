@@ -28,15 +28,8 @@ fn open(count: usize, prefix: &str) -> Vec<Value> {
     (0..count).map(|at| change(&format!("{prefix}{at}"), "open")).collect()
 }
 
-fn input(proposal_id: Option<&str>, author: Option<&str>) -> BodyEditInput {
-    BodyEditInput {
-        workspace_id: "w".to_owned(),
-        document_id: "d".to_owned(),
-        mode: None,
-        proposal_id: proposal_id.map(str::to_owned),
-        author: author.map(str::to_owned),
-        ops: Vec::new(),
-    }
+fn input<'a>(id: Option<&'a str>, author: Option<&'a str>) -> Asked<'a> {
+    Asked { id, author }
 }
 
 #[test]
@@ -64,19 +57,19 @@ fn the_first_free_id_is_minted() {
 #[test]
 fn a_new_proposal_takes_the_author_and_the_time_of_this_call() {
     let held = [proposal("p1", open(1, "x"), Some(("old", "then")))];
-    let fresh = Stored::of(&input(None, Some("me")), None, &held, "now");
+    let fresh = Stored::of(input(None, Some("me")), None, &held, "now");
     assert_eq!(
         (fresh.id.as_str(), fresh.author.as_deref(), fresh.created_at.as_str()),
         ("p2", Some("me"), "now")
     );
-    let named = Stored::of(&input(Some("z"), None), None, &held, "now");
+    let named = Stored::of(input(Some("z"), None), None, &held, "now");
     assert_eq!((named.id.as_str(), named.author), ("z", None));
 }
 
 #[test]
 fn a_continuation_keeps_who_opened_it_and_when() {
     let held = [proposal("p1", open(1, "x"), Some(("old", "then")))];
-    let kept = Stored::of(&input(Some("p1"), Some("me")), held.first(), &held, "now");
+    let kept = Stored::of(input(Some("p1"), Some("me")), held.first(), &held, "now");
     assert_eq!(
         (kept.id.as_str(), kept.author.as_deref(), kept.created_at.as_str()),
         ("p1", Some("old"), "then")
@@ -86,7 +79,7 @@ fn a_continuation_keeps_who_opened_it_and_when() {
 #[test]
 fn a_continuation_of_a_proposal_that_named_nobody_takes_the_author_of_this_call() {
     let held = [proposal("p1", open(1, "x"), None)];
-    let kept = Stored::of(&input(Some("p1"), Some("me")), held.first(), &held, "now");
+    let kept = Stored::of(input(Some("p1"), Some("me")), held.first(), &held, "now");
     assert_eq!((kept.author.as_deref(), kept.created_at.as_str()), (Some("me"), "now"));
 }
 

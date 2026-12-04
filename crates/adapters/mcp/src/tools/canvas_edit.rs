@@ -20,6 +20,7 @@ use whiteboard_ops::{
 };
 
 use super::Binding;
+use super::body_edit::fields;
 use super::canvas_snapshot::snapshot_json;
 use super::document_list::WORKSPACE_ADDRESS;
 use super::facet_set::plain;
@@ -48,8 +49,8 @@ impl Binding for CanvasEdit {
                 kind: Kind::Checked(Checked { issues: ops_issues, aborts: None }),
             },
             Field { name: "mode", kind: Kind::Choice(&["apply", "propose"]) },
-            Field { name: "proposalId", kind: Kind::Checked(UNREAD) },
-            Field { name: "author", kind: Kind::Checked(UNREAD) },
+            Field { name: "proposalId", kind: Kind::Checked(fields::PROPOSAL_ID) },
+            Field { name: "author", kind: Kind::Checked(fields::AUTHOR) },
             Field { name: "follow", kind: Kind::Flag },
         ],
         refine: None,
@@ -66,6 +67,8 @@ impl Binding for CanvasEdit {
                 Some(_) => Some(CanvasEditMode::Propose),
                 None => None,
             },
+            proposal_id: text(arguments.get("proposalId")),
+            author: text(arguments.get("author")),
             follow: arguments.get("follow").and_then(Value::as_bool).unwrap_or(true),
         }
     }
@@ -88,25 +91,23 @@ impl Binding for CanvasEdit {
             ])
         });
         let applied = f64::from(u32::try_from(edited.applied).unwrap_or(u32::MAX));
-        Some(Json::Object(vec![
+        let mut members = vec![
             ("documentId", Json::Text(edited.document_id.clone())),
             ("applied", Json::Number(applied)),
             ("touched", touched),
             ("geometry", Json::List(geometry.collect())),
             ("snapshot", snapshot_json(&edited.snapshot)),
-        ]))
+        ];
+        if let Some(proposal) = &edited.proposed {
+            members.push(("proposed", Json::Plain(proposal.clone())));
+        }
+        Some(Json::Object(members))
     }
 
     fn unjudged(refusal: &str) -> bool {
         refusal.contains(UNJUDGED)
     }
 }
-
-/// A member no ported verb reads: absent, or not judged here.
-const UNREAD: Checked = Checked {
-    issues: |_, value| value.map(|_| UNJUDGED.to_owned()).into_iter().collect(),
-    aborts: None,
-};
 
 /// `ops`: one to 200 ops, each one [`grammar::admits`]; anything else is not
 /// judged here.

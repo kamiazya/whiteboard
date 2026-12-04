@@ -4,12 +4,13 @@
  * The record is CUMULATIVE: each call is answered over the records the calls
  * before it left. So the calls are in two runs. First, every call the Rust
  * ops layer answers: the refusals (which move nothing), then the edits, each
- * of which changes one root of one board. Then, last, the calls it leaves
- * pending — a proposal, a text node a measurer would size, a placement inside
- * a group, a stencil, a write that changes several roots of a document at
- * once, facets only npm loro's hash map orders — several of which the
- * TypeScript answers by writing; a call after them would read a record the
- * Rust side never wrote.
+ * of which changes one root of one board, then the proposals, each of which
+ * grows a board's proposals plane alone. Then, last, the calls it leaves
+ * pending — a text node a measurer would size, a placement inside a group, a
+ * stencil, a write that changes several roots of a document at once, facets
+ * only npm loro's hash map orders — several of which the TypeScript answers
+ * by writing; a call after them would read a record the Rust side never
+ * wrote.
  */
 
 type Message = Record<string, unknown>
@@ -635,6 +636,99 @@ function edits7(_ids: Ids, crowded: Ids): Asked[] {
   ]
 }
 
+/** A batch proposed on one of the boards `ids` names: no mode, unless `more` gives one. */
+const proposedOn =
+  (ids: Ids, path: string) =>
+  (ops: Message[], more: Message = {}): Message => ({
+    workspaceId: W,
+    documentId: at(ids, path),
+    ops,
+    ...more,
+  })
+
+/** The proposals, each storing a change beside the content and writing no board (1). */
+function proposals1(ids: Ids, _crowded: Ids): Asked[] {
+  const board = proposedOn(ids, 'board')
+  return [
+    ['a proposal by default', board([{ op: 'node.patch', id: 't1', patch: { x: 5 } }])],
+    [
+      'a proposal continued, its change replaced',
+      board(
+        [
+          { op: 'node.patch', id: 't1', patch: { x: 6, color: '2' } },
+          { op: 'edge.add', edge: { from: { node: 'f1' }, to: { node: 't2' } } },
+        ],
+        { mode: 'propose', proposalId: 'p1', author: 'claude-code/2.1' },
+      ),
+    ],
+    [
+      'a proposal under a new id, by an author',
+      board(
+        [
+          { op: 'node.add', node: { type: 'file', file: 'proposed.md' } },
+          { op: 'node.add', node: { id: 'pg', type: 'group', label: 'P', x: 0, y: 1200 } },
+          {
+            op: 'line.add',
+            line: {
+              from: { kind: 'node', node: 't2' },
+              to: { kind: 'point', point: { x: 9, y: 9 } },
+              label: 'ink',
+            },
+          },
+          { op: 'node.splice', id: 't1', startLine: 0, endLine: 0, replacement: 'proposed' },
+        ],
+        { mode: 'propose', proposalId: 'mine', author: 'claude-code/2.1' },
+      ),
+    ],
+  ]
+}
+
+/** The proposals, each storing a change beside the content and writing no board (2). */
+function proposals2(ids: Ids, crowded: Ids): Asked[] {
+  const board = proposedOn(ids, 'board')
+  return [
+    [
+      'a proposal of removals and patches',
+      board([
+        { op: 'node.remove', id: 'lk' },
+        { op: 'line.remove', id: 'l1' },
+        { op: 'edge.patch', id: 'e5', patch: { label: 'via', to: { node: 't2', end: 'arrow' } } },
+        {
+          op: 'line.patch',
+          id: 'l2',
+          patch: { color: '3', to: { kind: 'point', point: { x: -90, y: 40 } } },
+        },
+        { op: 'node.patch', id: 'g1', patch: { label: 'Renamed', y: 1 } },
+      ]),
+    ],
+    [
+      'a proposal that would change nothing',
+      board(
+        [
+          { op: 'node.add', node: { id: 'gone', type: 'group', x: 0, y: 0 } },
+          { op: 'node.remove', id: 'gone' },
+        ],
+        { mode: 'propose' },
+      ),
+    ],
+    [
+      'a proposal past the open-change ceiling',
+      {
+        workspaceId: C,
+        documentId: at(crowded, 'crowded'),
+        mode: 'propose',
+        ops: [{ op: 'edge.remove', all: true }],
+      },
+    ],
+    [
+      'a third proposal minted, nobody following',
+      board([{ op: 'node.patch', id: 'f1', patch: { x: 2 } }], { follow: false }),
+    ],
+    ['a proposal id on a batch that applies', board([{ op: 'tidy' }], { proposalId: 'p1' })],
+    ['an author on a batch that applies', board([{ op: 'tidy' }], { author: 'claude-code/2.1' })],
+  ]
+}
+
 /** What the Rust ops layer leaves pending, last (1). */
 function pending1(ids: Ids, _crowded: Ids): Asked[] {
   const board = on(ids, 'board')
@@ -648,8 +742,6 @@ function pending1(ids: Ids, _crowded: Ids): Asked[] {
       'a link node',
       board([{ op: 'node.add', node: { type: 'link', url: 'https://example.com/b' } }]),
     ],
-    ['a proposal id', board([{ op: 'tidy' }], { proposalId: 'p1' })],
-    ['an author', board([{ op: 'tidy' }], { author: 'claude-code/2.1' })],
     ['ops that are no list', board([{ op: 'tidy' }], { ops: 'tidy' })],
     ['no ops', board([])],
     ['an op this tool does not take', board([{ op: 'comment.add', id: 'x' }])],
@@ -686,16 +778,13 @@ function pending2(ids: Ids, _crowded: Ids): Asked[] {
   const board = on(ids, 'board')
   return [
     [
-      'a proposal by default',
+      'a proposal on a board that states no kind, two roots',
       {
         workspaceId: W,
-        documentId: at(ids, 'board'),
-        ops: [{ op: 'node.patch', id: 't1', patch: { x: 5 } }],
+        documentId: at(ids, 'unclaimed'),
+        mode: 'propose',
+        ops: [{ op: 'node.patch', id: 'u1', patch: { x: 3 } }],
       },
-    ],
-    [
-      'a proposal asked for',
-      board([{ op: 'node.patch', id: 't1', patch: { x: 5 } }], { mode: 'propose' }),
     ],
     [
       'a lock on a board that states no kind, two roots',
@@ -741,6 +830,8 @@ export function calls(record: Message): Asked[] {
     ...edits5(ids, crowded),
     ...edits6(ids, crowded),
     ...edits7(ids, crowded),
+    ...proposals1(ids, crowded),
+    ...proposals2(ids, crowded),
     ...pending1(ids, crowded),
     ...pending2(ids, crowded),
   ]

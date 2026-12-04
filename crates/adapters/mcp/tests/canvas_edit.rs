@@ -38,20 +38,18 @@ const C: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
 ///
 /// Arguments this binding does not judge: a stencil (resolved through the
 /// workspace's library), facets on an op, a link node (whose URL Zod judges),
-/// a proposal's id or author, and the SDK's refusals of ops no recording
-/// words. A proposal, by default and asked for. A text node, which a
+/// and the SDK's refusals of ops no recording words. A text node, which a
 /// measurer sizes and judges (the measurement port is an open owner
 /// decision). A node placed inside a group and `region.set`, whose in-group
 /// packer is not ported. A batch that changes two roots of the document
 /// (nodes and edges, nodes and their locks, or the kind an unkinded board is
-/// claimed with and its locks), whose write order is an open owner decision. And a board whose facets hold several keys, which npm
+/// claimed with and its locks or a proposal), whose write order is an open
+/// owner decision. And a board whose facets hold several keys, which npm
 /// loro's hash map orders.
 const PENDING: &[&str] = &[
     "a stencil",
     "facets on an edge",
     "a link node",
-    "a proposal id",
-    "an author",
     "ops that are no list",
     "no ops",
     "an op this tool does not take",
@@ -61,8 +59,7 @@ const PENDING: &[&str] = &[
     "a text node resized, which a measurer judges",
     "a node placed inside a group",
     "a region set",
-    "a proposal by default",
-    "a proposal asked for",
+    "a proposal on a board that states no kind, two roots",
     "a lock on a board that states no kind, two roots",
     "a node its edges go with",
     "a lock and a move, two roots",
@@ -360,10 +357,10 @@ fn every_recorded_call_is_answered_as_the_daemon_answered_it() {
         edited += usize::from(row["answer"]["structuredContent"]["snapshot"].is_object());
         followed += usize::from(row["viewport"].as_array().is_some_and(|told| !told.is_empty()));
     }
-    assert_eq!((answered, pending), (95, 20), "the recording's calls, answered and pending");
+    assert_eq!((answered, pending), (104, 17), "the recording's calls, answered and pending");
     seen.sort_unstable();
     let mut named: Vec<&str> = PENDING.to_vec();
     named.sort_unstable();
     assert_eq!(seen, named, "every pending case replayed exactly once");
-    assert_eq!((edited, followed), (42, 25), "the calls that edited, and those that moved a view");
+    assert_eq!((edited, followed), (49, 25), "the calls that edited, and those that moved a view");
 }

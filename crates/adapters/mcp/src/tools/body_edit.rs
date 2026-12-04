@@ -6,7 +6,7 @@
 //! the values that are no string or no array included, so no input is left
 //! pending.
 
-mod fields;
+pub(super) mod fields;
 
 use serde_json::{Map, Value};
 use whiteboard_model::checks::canonical_ulid;

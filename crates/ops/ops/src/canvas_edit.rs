@@ -7,8 +7,11 @@
 //! leaves is written to the document as a copy of its own and stored once,
 //! then told to the pages watching it.
 //!
-//! What is not answered yet is [`CanvasEditPending`]: a batch stored as a
-//! PROPOSAL, a text node a measurer would size or judge (the measurement
+//! A batch of content alone is stored as a PROPOSAL unless the caller asks it
+//! applied ([`propose`]): the difference it would make, beside the content.
+//!
+//! What is not answered yet is [`CanvasEditPending`]: a text node a measurer
+//! would size or judge (the measurement
 //! port is an open owner decision), a node placed inside a group and
 //! `region.set` (the in-group packer is not ported), a write the content
 //! sync declines (one
@@ -18,6 +21,7 @@
 
 mod board;
 mod handlers;
+mod propose;
 mod save;
 mod summary;
 
@@ -30,9 +34,11 @@ use whiteboard_model::spatial::{
     BackgroundStyle, CanvasColor, CanvasPoint, EdgeEnd, LineEnd, SpatialCanvas,
 };
 use whiteboard_ports::{
-    AgentActivity, ClientNotifier, IdMint, Touched, ViewportMode, ViewportRequest, WorkspaceLock,
+    AgentActivity, ClientNotifier, Clock, IdMint, Touched, ViewportMode, ViewportRequest,
+    WorkspaceLock,
 };
 
+use crate::body_edit::proposal;
 use crate::canvas_snapshot::{CanvasSnapshotOutput, SnapshotPending, project_canvas};
 use crate::content::field;
 use crate::document_get::Stop;
@@ -187,14 +193,17 @@ pub enum CanvasEditMode {
 }
 
 /// The workspace, already resolved to its canonical id, the document, the
-/// ops in order, the mode the caller gave, and whether a watching page's
-/// viewport follows what the batch touched.
+/// ops in order, the mode the caller gave, the proposal a proposed batch
+/// continues and who it is by, and whether a watching page's viewport
+/// follows what the batch touched.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CanvasEditInput {
     pub workspace_id: String,
     pub document_id: String,
     pub ops: Vec<CanvasOp>,
     pub mode: Option<CanvasEditMode>,
+    pub proposal_id: Option<String>,
+    pub author: Option<String>,
     pub follow: bool,
 }
 
@@ -209,7 +218,9 @@ pub struct Placed {
 }
 
 /// The batch's answer: what it touched, each kind sorted; where it placed
-/// what the caller left unplaced, by id; and the board after it.
+/// what the caller left unplaced, by id; the board after it, which is the
+/// board as it was when the batch was proposed; and the proposal it went
+/// into, as the document stores it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CanvasEditOutput {
     pub document_id: String,
@@ -217,14 +228,13 @@ pub struct CanvasEditOutput {
     pub touched: Touched,
     pub geometry: Vec<Placed>,
     pub snapshot: CanvasSnapshotOutput,
+    pub proposed: Option<Value>,
 }
 
 /// What this crate does not answer yet, which a binding answers as a pending
 /// tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CanvasEditPending {
-    /// The batch is stored as a proposal.
-    Proposal,
     /// A text node's size, which a text measurer decides.
     Measurement,
     /// A node placed inside a group, or a group's membership declared.
@@ -311,22 +321,22 @@ impl Operation for CanvasEdit {
 
 /// `decideProposing`: an omitted mode proposes a batch every op of which a
 /// proposal can carry; an explicit propose refuses the first op it cannot.
-/// Either way a proposal is pending here.
-fn refuse_proposing(input: &CanvasEditInput) -> Result<(), Halt> {
-    let proposing = match input.mode {
-        None => input.ops.iter().all(CanvasOp::proposable),
-        Some(CanvasEditMode::Propose) => true,
-        Some(CanvasEditMode::Apply) => false,
-    };
-    if !proposing {
-        return Ok(());
+fn decide_proposing(input: &CanvasEditInput) -> Result<bool, Halt> {
+    match input.mode {
+        None => Ok(input.ops.iter().all(CanvasOp::proposable)),
+        Some(CanvasEditMode::Apply) => Ok(false),
+        Some(CanvasEditMode::Propose) => {
+            match input.ops.iter().enumerate().find(|(_, op)| !op.proposable()) {
+                Some((index, op)) => {
+                    let detail = "a proposal cannot carry this verb: it has no single anchor \
+                        to follow, or it changes what it was not asked about, so nobody could \
+                        adopt part of it";
+                    Err(refused(index, op.name(), detail.to_owned()))
+                }
+                None => Ok(true),
+            }
+        }
     }
-    if let Some((index, op)) = input.ops.iter().enumerate().find(|(_, op)| !op.proposable()) {
-        let detail = "a proposal cannot carry this verb: it has no single anchor to follow, \
-            or it changes what it was not asked about, so nobody could adopt part of it";
-        return Err(refused(index, op.name(), detail.to_owned()));
-    }
-    Err(Halt::Pending(CanvasEditPending::Proposal))
 }
 
 /// The detail a markdown document is refused with.
@@ -375,9 +385,27 @@ fn ids(answer: Value) -> Result<Vec<String>, Halt> {
         .collect()
 }
 
+/// The document a batch edits, as opened: its record, where it sits, and
+/// what it held before the batch.
+struct Opened<'a> {
+    record: &'a whiteboard_workspace_index::WorkspaceRecord,
+    path: &'a str,
+    loaded: Loaded,
+}
+
+impl Opened<'_> {
+    fn hosted<'h>(&'h self, input: &'h CanvasEditInput) -> Hosted<'h> {
+        Hosted { record: self.record, document_id: &input.document_id }
+    }
+
+    fn located<'l>(&'l self, input: &'l CanvasEditInput) -> save::Located<'l> {
+        save::Located { workspace_id: &input.workspace_id, id: &input.document_id, path: self.path }
+    }
+}
+
 /// The batch decided, stored and told.
 async fn edit<P: Ports>(ports: &P, input: &CanvasEditInput) -> Result<CanvasEditOutput, Halt> {
-    refuse_proposing(input)?;
+    let proposing = decide_proposing(input)?;
     let ws = input.workspace_id.as_str();
     let peer = ports.mint().peer_id();
     let (bytes, _) = load_record(ports.records(), ws).await.map_err(|e| Refusal::from(&e))?;
@@ -386,6 +414,17 @@ async fn edit<P: Ports>(ports: &P, input: &CanvasEditInput) -> Result<CanvasEdit
     let entry = resolve_in(&record, ws, &input.document_id)?;
     let hosted = Hosted { record: &record, document_id: &input.document_id };
     let loaded = load(hosted, &input.document_id)?;
+    let opened = Opened { record: &record, path: &entry.path, loaded };
+    let (board, after) = resolve_batch(input, &opened.loaded)?;
+    if proposing {
+        return propose(ports, input, &opened, &board, &after).await;
+    }
+    commit(ports, input, &opened, &board, &after).await
+}
+
+/// `resolveBatch`: every op run on a working copy of the board, and the
+/// canvas that results, judged whole.
+fn resolve_batch(input: &CanvasEditInput, loaded: &Loaded) -> Result<(Board, SpatialCanvas), Halt> {
     let mut board = Board::new(&loaded.canvas, &loaded.node_locks, &loaded.edge_locks);
     for (index, op) in input.ops.iter().enumerate() {
         handlers::apply(&mut board, op, index)?;
@@ -393,11 +432,28 @@ async fn edit<P: Ports>(ports: &P, input: &CanvasEditInput) -> Result<CanvasEdit
     }
     let after = board.canvas(&loaded.canvas);
     refuse_invalid(&after, input.ops.len())?;
-    let snapshot = project_canvas(&input.document_id, &after, &board.node_locks, &board.edge_locks)
+    Ok((board, after))
+}
+
+/// The kind an unkinded document is claimed with, before anything else the
+/// batch writes.
+fn claimed(loaded: &Loaded) -> Vec<whiteboard_model::crdt::Write> {
+    save::claim(loaded.kinded).into_iter().collect()
+}
+
+/// `commitBatch`: the batch written, stored and told.
+async fn commit<P: Ports>(
+    ports: &P,
+    input: &CanvasEditInput,
+    opened: &Opened<'_>,
+    board: &Board,
+    after: &SpatialCanvas,
+) -> Result<CanvasEditOutput, Halt> {
+    let snapshot = project_canvas(&input.document_id, after, &board.node_locks, &board.edge_locks)
         .map_err(|pending| Halt::Pending(CanvasEditPending::Snapshot(pending)))?;
-    let writes = save::writes(&loaded.canvas, &after, &board, loaded.kinded);
-    let located = save::Located { workspace_id: ws, id: &input.document_id, path: &entry.path };
-    save::store(ports, &record, located, &writes).await?;
+    let mut writes = claimed(&opened.loaded);
+    writes.extend(save::writes(&opened.loaded.canvas, after, board));
+    save::store(ports, opened.record, opened.located(input), &writes).await?;
     let touched = board.touched();
     announce(ports, input, &touched).await;
     Ok(CanvasEditOutput {
@@ -406,7 +462,57 @@ async fn edit<P: Ports>(ports: &P, input: &CanvasEditInput) -> Result<CanvasEdit
         touched,
         geometry: board.geometry(),
         snapshot,
+        proposed: None,
     })
+}
+
+/// `commitAsProposal`: the difference the batch would make stored as a
+/// proposal, and nobody told, since nothing changed for a watching page;
+/// the answer's board is the one as loaded.
+async fn propose<P: Ports>(
+    ports: &P,
+    input: &CanvasEditInput,
+    opened: &Opened<'_>,
+    board: &Board,
+    after: &SpatialCanvas,
+) -> Result<CanvasEditOutput, Halt> {
+    let loaded = &opened.loaded;
+    let changes = propose::changes(&loaded.canvas, after)?;
+    if changes.is_empty() {
+        let detail = "this batch would change nothing, so there is nothing to propose";
+        return Err(refused(input.ops.len().saturating_sub(1), "batch", detail.to_owned()));
+    }
+    let hosted = opened.hosted(input);
+    let held = proposals(hosted)?;
+    let continuing = input.proposal_id.as_deref().and_then(|id| proposal::find(&held, id));
+    let now = ports.clock().now_iso().map_err(|e| Refusal::from(&e))?;
+    let asked =
+        proposal::Asked { id: input.proposal_id.as_deref(), author: input.author.as_deref() };
+    let stored = proposal::Stored::of(asked, continuing, &held, &now);
+    stored.refuse_growth(&held, &changes)?;
+    let snapshot =
+        project_canvas(&input.document_id, &loaded.canvas, &board.node_locks, &board.edge_locks)
+            .map_err(|pending| Halt::Pending(CanvasEditPending::Snapshot(pending)))?;
+    let mut writes = claimed(loaded);
+    writes.push(stored.write(changes));
+    save::store(ports, opened.record, opened.located(input), &writes).await?;
+    let proposed = proposal::find(&proposals(hosted)?, &stored.id).cloned().ok_or(UNDECIDED)?;
+    Ok(CanvasEditOutput {
+        document_id: input.document_id.clone(),
+        applied: 0,
+        touched: board.touched(),
+        geometry: board.geometry(),
+        snapshot,
+        proposed: Some(proposed),
+    })
+}
+
+/// The proposals the document holds, each as the reader answers it.
+fn proposals(hosted: Hosted<'_>) -> Result<Vec<Value>, Halt> {
+    match hosted.read(QueryName::Proposals, &[])? {
+        Value::Seq(held) => Ok(held),
+        _ => Err(UNDECIDED),
+    }
 }
 
 /// The canvas the batch leaves, judged whole: a stored edge whose end names

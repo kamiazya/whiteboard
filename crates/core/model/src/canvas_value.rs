@@ -63,7 +63,9 @@ fn arrow_value(end: Option<Arrowhead>) -> Option<Value> {
     end.map(|e| text(e.as_str()))
 }
 
-fn node_value(n: &SpatialNode) -> Value {
+/// The value of a node.
+#[must_use]
+pub fn node_value(n: &SpatialNode) -> Value {
     let embed = n.embed.as_ref().map(|e| {
         object(vec![
             ("documentId", Some(text(&e.document_id))),
@@ -103,7 +105,9 @@ fn edge_end_value(e: &EdgeEnd) -> Value {
     ])
 }
 
-fn edge_value(e: &CanvasEdge) -> Value {
+/// The value of an edge.
+#[must_use]
+pub fn edge_value(e: &CanvasEdge) -> Value {
     object(vec![
         ("id", Some(text(&e.id))),
         ("from", Some(edge_end_value(&e.from))),
@@ -132,7 +136,9 @@ fn line_end_value(e: &LineEnd) -> Value {
     }
 }
 
-fn line_value(l: &CanvasLine) -> Value {
+/// The value of a line.
+#[must_use]
+pub fn line_value(l: &CanvasLine) -> Value {
     object(vec![
         ("id", Some(text(&l.id))),
         ("from", Some(line_end_value(&l.from))),

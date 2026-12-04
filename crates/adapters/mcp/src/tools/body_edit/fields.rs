@@ -121,14 +121,14 @@ pub(super) const CHANGE_ID: Checked = Checked {
 };
 
 /// A proposal's id: optional.
-pub(super) const PROPOSAL_ID: Checked = Checked {
+pub(in crate::tools) const PROPOSAL_ID: Checked = Checked {
     issues: |path, value| optional(value, |held| string_issues(path, held, NEW_ID)),
     aborts: None,
 };
 
 /// An actor: `okfActorInputSchema`, a non-blank single-line string. Its
 /// refinement is judged before the bound that follows it, and beside it.
-pub(super) const AUTHOR: Checked = Checked {
+pub(in crate::tools) const AUTHOR: Checked = Checked {
     issues: |path, value| {
         optional(value, |held| {
             let bounds = Bounds {
