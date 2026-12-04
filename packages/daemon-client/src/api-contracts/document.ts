@@ -500,7 +500,6 @@ export type DuplicateDocumentRequest = z.infer<typeof duplicateDocumentRequestSc
 export type DuplicateDocumentResponse = z.infer<typeof duplicateDocumentResponseSchema>
 export type UpdateDocumentResponse = z.infer<typeof updateDocumentResponseSchema>
 export type DeleteDocumentResponse = z.infer<typeof deleteDocumentResponseSchema>
-export type TrashEntrySummary = z.infer<typeof trashEntrySummarySchema>
 export type ListTrashResponse = z.infer<typeof listTrashResponseSchema>
 export type RestoreTrashResponse = z.infer<typeof restoreTrashResponseSchema>
 export type PurgeTrashEntryResponse = z.infer<typeof purgeTrashEntryResponseSchema>
