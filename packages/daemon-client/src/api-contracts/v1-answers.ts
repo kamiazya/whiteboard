@@ -30,5 +30,4 @@ export type DocumentBacklinksResponse = z.infer<typeof documentBacklinksResponse
 export type DocumentSearchResponse = z.infer<typeof documentSearchResponseSchema>
 export type WorkspaceDocumentTagsResponse = z.infer<typeof workspaceDocumentTagsResponseSchema>
 export type DocumentOkfV1Response = z.infer<typeof documentOkfV1ResponseSchema>
-export type SetTagLibraryResponse = z.infer<typeof setTagLibraryResponseSchema>
 export type LinkifyMentionsResponse = z.infer<typeof linkifyMentionsResponseSchema>
