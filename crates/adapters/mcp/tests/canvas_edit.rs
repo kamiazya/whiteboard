@@ -406,9 +406,11 @@ fn a_workspace_keeping_a_stencil_library_leaves_what_would_read_it_pending() {
         "ops": [{ "op": "document.create", "path": "stencils", "kind": "spatial" }] });
     let created = called(&server, "wb_workspace_edit", &library);
     assert_eq!(created["result"]["isError"], Value::Null, "{created}");
-    for ops in [&stencilled, &taking] {
-        let answer = called(&server, "wb_canvas_edit", &on(&record, "empty", ops, &apply));
-        assert!(pending(&answer), "{answer}");
+    // Each on a board that holds no facets a stencil left, which would be
+    // pending whatever the library.
+    for (path, ops) in [("plain", &stencilled), ("board", &taking)] {
+        let answer = called(&server, "wb_canvas_edit", &on(&record, path, ops, &apply));
+        assert!(pending(&answer), "{path}: {answer}");
     }
     let plain = json!([{ "op": "node.add", "node": { "type": "group" }, "stencil": null }]);
     let answer = called(&server, "wb_canvas_edit", &on(&record, "plain", &plain, &apply));
