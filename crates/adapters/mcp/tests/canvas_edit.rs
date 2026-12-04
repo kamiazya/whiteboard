@@ -317,8 +317,7 @@ fn every_recorded_call_is_answered_as_the_daemon_answered_it() {
     let before: Value = serde_json::from_str(lines.next().expect("a start")).expect("JSON");
     let identity =
         Identity { name: "whiteboard".into(), version: "0".into(), instructions: String::new() };
-    let held = fakes(&record);
-    let ports = &held;
+    let ports = &fakes(&record);
     let server = Server::new(identity, OpsCatalogue::new(ports));
     let mut expected = [doubles(&before["records"][W]), doubles(&before["records"][C])];
     held_to(ports, &expected, 0, "before any call");
