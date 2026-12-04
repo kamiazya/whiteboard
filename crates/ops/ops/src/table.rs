@@ -1,9 +1,9 @@
 //! The operation table: every operation this crate answers, as data.
 
 use crate::{
-    BodyEdit, CanvasSnapshot, DocumentGet, DocumentList, DocumentResolve, DocumentSearch,
-    FacetList, FacetSet, Operation, Row, ThreadEdit, VersionList, VersionRestore, VersionSave,
-    ViewportSet, WorkspaceEdit,
+    BodyEdit, CanvasEdit, CanvasSnapshot, DocumentGet, DocumentList, DocumentResolve,
+    DocumentSearch, FacetList, FacetSet, Operation, Row, ThreadEdit, VersionList, VersionRestore,
+    VersionSave, ViewportSet, WorkspaceEdit,
 };
 
 /// Visits each operation by type, so a caller reaches its `execute` and its
@@ -39,7 +39,8 @@ table!(
     ThreadEdit,
     BodyEdit,
     WorkspaceEdit,
-    CanvasSnapshot
+    CanvasSnapshot,
+    CanvasEdit
 );
 
 #[cfg(test)]

@@ -115,7 +115,7 @@ fn renames(value: Option<&Value>) -> Vec<(String, String)> {
 
 /// A JSON value as the plain tree an operation reads: a number the double
 /// `JSON.parse` reads it as.
-fn plain(value: &Value) -> Plain {
+pub(super) fn plain(value: &Value) -> Plain {
     match value {
         Value::Null => Plain::Null,
         Value::Bool(flag) => Plain::Bool(*flag),

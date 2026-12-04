@@ -39,6 +39,7 @@
 
 mod address;
 mod body_edit;
+mod canvas_edit;
 mod canvas_snapshot;
 mod content;
 mod document_get;
@@ -67,6 +68,10 @@ pub use address::{
 pub use body_edit::{
     BodyEdit, BodyEditAnswer, BodyEditInput, BodyEditMode, BodyEditOutput, BodyEditPending,
     BodyReplace, MAX_PASSAGES,
+};
+pub use canvas_edit::{
+    CanvasEdit, CanvasEditAnswer, CanvasEditInput, CanvasEditMode, CanvasEditOutput,
+    CanvasEditPending, CanvasOp, DraftKind, Drawn, Dressing, NodeDraft, NodePatch, Placed, Target,
 };
 pub use canvas_snapshot::{
     CanvasSnapshot, CanvasSnapshotAnswer, CanvasSnapshotInput, CanvasSnapshotOutput,

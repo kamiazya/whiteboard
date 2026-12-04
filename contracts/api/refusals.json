@@ -2450,6 +2450,26 @@
       "source": "ThreadEditError"
     },
     {
+      "name": "CanvasEditOpRefused",
+      "code": "canvas_edit_op_refused",
+      "status": 400,
+      "description": "One op of a `wb_canvas_edit` batch that cannot be applied to the canvas as it stands, or the canvas the batch would leave (op `batch`); the batch is refused whole, so nothing of it was written.",
+      "message": "ops[{opIndex}] ({op}) could not be applied: {detail}. Nothing was written.",
+      "params": {
+        "opIndex": "integer",
+        "op": "string",
+        "detail": "string"
+      },
+      "example": {
+        "opIndex": 0,
+        "op": "node.patch",
+        "detail": "node \"n1\" is not on the canvas"
+      },
+      "exampleText": "ops[0] (node.patch) could not be applied: node \"n1\" is not on the canvas. Nothing was written.",
+      "surfaces": ["mcp-tools"],
+      "source": "CanvasEditError"
+    },
+    {
       "name": "DocumentMoveNeedsTarget",
       "code": "document_move_needs_target",
       "status": 400,

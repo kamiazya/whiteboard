@@ -1,3 +1,7 @@
+import {
+  CanvasEditOpRefused,
+  REFUSAL_CODE_CANVAS_EDIT_OP_REFUSED,
+} from '@kamiazya/whiteboard-model'
 import type { z } from 'zod'
 
 /**
@@ -12,12 +16,14 @@ import type { z } from 'zod'
  * batch needs to know WHICH op it got wrong.
  */
 export class CanvasEditError extends Error {
+  readonly code = REFUSAL_CODE_CANVAS_EDIT_OP_REFUSED
+
   constructor(
     readonly opIndex: number,
     readonly op: string,
     detail: string,
   ) {
-    super(`ops[${opIndex}] (${op}) could not be applied: ${detail}. Nothing was written.`)
+    super(CanvasEditOpRefused(opIndex, op, detail))
     this.name = 'CanvasEditError'
   }
 }

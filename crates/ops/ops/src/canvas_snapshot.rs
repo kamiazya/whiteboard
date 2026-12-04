@@ -146,6 +146,24 @@ fn read(
     project::project(&input.document_id, canvas, &node_locks, &edge_locks)
 }
 
+/// The snapshot of a canvas a writer holds rather than reads (the board
+/// after a `wb_canvas_edit` batch), or what this crate does not answer of it.
+pub(crate) fn project_canvas(
+    document_id: &str,
+    canvas: &whiteboard_model::spatial::SpatialCanvas,
+    node_locks: &std::collections::BTreeSet<String>,
+    edge_locks: &std::collections::BTreeSet<String>,
+) -> Result<CanvasSnapshotOutput, SnapshotPending> {
+    let locks = |set: &std::collections::BTreeSet<String>| set.iter().cloned().collect::<Vec<_>>();
+    let value = whiteboard_model::canvas_value::canvas_value(canvas);
+    project::project(document_id, &value, &locks(node_locks), &locks(edge_locks)).map_err(|halt| {
+        match halt {
+            Halt::Pending(pending) => pending,
+            Halt::Refused(_) => SnapshotPending::UndecidedRead,
+        }
+    })
+}
+
 /// A lock set as the engine answers it: a list of ids.
 fn ids(answer: Value) -> Result<Vec<String>, Halt> {
     let Value::Seq(items) = answer else {

@@ -37,6 +37,7 @@ import {
   UnreadableDocumentMetaError,
 } from './operations/sync-write-refusals.js'
 import { NotASpatialDocumentError } from './render/not-a-spatial-document-error.js'
+import { CanvasEditError } from './tools/canvas-edit-error.js'
 import {
   DocumentNameConflictError,
   WorkspaceDocumentNotFoundError,
@@ -471,6 +472,7 @@ const FACTORIES: Factories = {
   InvalidRestoreTargetPath: (p) => new InvalidRestoreTargetPathError(p.targetPath),
   RestoredDocumentIdMissing: (p) => new RestoredDocumentIdMissingError(p.targetPath),
   ThreadEditOpRefused: (p) => new ThreadEditError(p.opIndex, p.op, p.detail),
+  CanvasEditOpRefused: (p) => new CanvasEditError(p.opIndex, p.op, p.detail),
   DocumentMoveNeedsTarget: () => new DocumentMoveNeedsTargetError(),
   WorkspaceEditOpRefused: (p) =>
     new WorkspaceEditError(p.opIndex, p.op, p.applied, new Error(p.detail)),

@@ -1,0 +1,362 @@
+//! `wb_canvas_edit` held to what the daemon answered over boards.
+//!
+//! `packages/mcp-server/src/server/mcp/oracle/canvas-edit.jsonl` is recorded
+//! by `canvas-edit.oracle.test.ts` beside it: its first row is the record
+//! (two workspaces, `W` and the crowd's `C`, whose records the snapshots
+//! hold, with the registry rows that address them, the handles a refusal
+//! may name, the ids of the documents by name, and the replica and the
+//! instant the recorder scripted the daemon with), the second the stored
+//! records before any call, and every row after it one `tools/call`: the
+//! result the TypeScript server drew, what it told the watching pages (the
+//! activity, and the viewport requests), the documents it reported written,
+//! and the stored record of the workspace it addressed when the call moved
+//! it (its value, version vector and frontiers). Every answered row is
+//! compared whole, its text byte for byte, and so is what it told and what
+//! it stored; a row this crate leaves pending is named in [`PENDING`] and
+//! answered as a pending tool that told nothing and stored nothing.
+
+use serde_json::{Value, json};
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen_test::wasm_bindgen_test as test;
+use whiteboard_crdt::{deep_value, frontier_pairs, import_bytes, version_pairs};
+use whiteboard_mcp::{Identity, OpsCatalogue, Server};
+use whiteboard_model::encoding::base64_to_bytes;
+use whiteboard_ops::Ports;
+use whiteboard_port_fakes::{
+    FixedCaller, FixedClock, KeyedLock, MemoryRecordStore, MemoryRegistry, MemoryVersionStore,
+    RecordingNotifier, RecordingObserver, SeqIdMint, block_on,
+};
+use whiteboard_ports::{ViewportMode, WorkspaceEntry, WorkspaceRecordStore};
+
+const CASES: &str =
+    include_str!("../../../../packages/mcp-server/src/server/mcp/oracle/canvas-edit.jsonl");
+const W: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+const C: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
+
+/// The recorded calls this crate leaves pending, each recorded last, since
+/// several of them the TypeScript answers by writing.
+///
+/// Arguments this binding does not judge: a stencil (resolved through the
+/// workspace's library), facets on an op, a link node (whose URL Zod judges),
+/// a proposal's id or author, and the SDK's refusals of ops no recording
+/// words. A proposal, by default and asked for. A text node, which a
+/// measurer sizes and judges (the measurement port is an open owner
+/// decision). A node placed inside a group and `region.set`, whose in-group
+/// packer is not ported. A batch that changes two roots of the document
+/// (nodes and edges, nodes and their locks, or the kind an unkinded board is
+/// claimed with and its locks), whose write order is an open owner decision. And a board whose facets hold several keys, which npm
+/// loro's hash map orders.
+const PENDING: &[&str] = &[
+    "a stencil",
+    "facets on an edge",
+    "a link node",
+    "a proposal id",
+    "an author",
+    "ops that are no list",
+    "no ops",
+    "an op this tool does not take",
+    "a splice whose lines run backwards",
+    "a facets stored in an order only npm loro knows",
+    "a text node, which a measurer sizes",
+    "a text node resized, which a measurer judges",
+    "a node placed inside a group",
+    "a region set",
+    "a proposal by default",
+    "a proposal asked for",
+    "a lock on a board that states no kind, two roots",
+    "a node its edges go with",
+    "a lock and a move, two roots",
+    "a node and an edge, two roots",
+];
+
+struct Fakes {
+    records: MemoryRecordStore,
+    registry: MemoryRegistry,
+    caller: FixedCaller,
+    versions: MemoryVersionStore,
+    lock: KeyedLock,
+    clock: FixedClock,
+    mint: SeqIdMint,
+    notifier: RecordingNotifier,
+    observer: RecordingObserver,
+}
+
+/// The fakes are lent to the server, so the test reads what a call left.
+impl Ports for &Fakes {
+    type Records = MemoryRecordStore;
+    type Registry = MemoryRegistry;
+    type Caller = FixedCaller;
+    type Versions = MemoryVersionStore;
+    type Lock = KeyedLock;
+    type Clock = FixedClock;
+    type Mint = SeqIdMint;
+    type Notifier = RecordingNotifier;
+    type Observer = RecordingObserver;
+
+    fn records(&self) -> &MemoryRecordStore {
+        &self.records
+    }
+
+    fn registry(&self) -> &MemoryRegistry {
+        &self.registry
+    }
+
+    fn caller(&self) -> &FixedCaller {
+        &self.caller
+    }
+
+    fn versions(&self) -> &MemoryVersionStore {
+        &self.versions
+    }
+
+    fn lock(&self) -> &KeyedLock {
+        &self.lock
+    }
+
+    fn clock(&self) -> &FixedClock {
+        &self.clock
+    }
+
+    fn mint(&self) -> &SeqIdMint {
+        &self.mint
+    }
+
+    fn notifier(&self) -> &RecordingNotifier {
+        &self.notifier
+    }
+
+    fn observer(&self) -> &RecordingObserver {
+        &self.observer
+    }
+}
+
+#[cfg(test)]
+fn text(row: &Value, key: &str) -> Option<String> {
+    row.get(key).map(|v| v.as_str().expect("a string").to_owned())
+}
+
+#[cfg(test)]
+fn bytes(base64: &Value) -> Vec<u8> {
+    base64_to_bytes(base64.as_str().expect("base64 text")).expect("base64")
+}
+
+#[cfg(test)]
+fn entry(row: &Value) -> WorkspaceEntry {
+    WorkspaceEntry {
+        workspace_id: text(row, "workspaceId").expect("an id"),
+        namespace: text(row, "namespace"),
+        segment: text(row, "segment"),
+    }
+}
+
+#[cfg(test)]
+/// The store keeps a write by merging it into the record, as the keeper does.
+fn merge(record: &[u8], update: &[u8]) -> Result<Vec<u8>, String> {
+    let doc = import_bytes(record).map_err(|e| e.0)?;
+    doc.import(update).map_err(|e| e.to_string())?;
+    doc.export(whiteboard_crdt::ExportMode::Snapshot).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+fn fakes(record: &Value) -> Fakes {
+    let registry = record["registry"]
+        .as_array()
+        .expect("registry rows")
+        .iter()
+        .fold(MemoryRegistry::new(), |registry, row| registry.holding(entry(row)));
+    let known = record["known"].as_array().expect("known handles");
+    let caller = FixedCaller::new()
+        .in_namespace(record["callerNamespace"].as_str().expect("a namespace"))
+        .knowing(known.iter().map(|h| h.as_str().expect("a handle").to_owned()).collect());
+    let peer: u64 = record["peer"].as_str().expect("a peer").parse().expect("a peer id");
+    Fakes {
+        records: MemoryRecordStore::new()
+            .holding(W, bytes(&record["snapshots"][W]))
+            .holding(C, bytes(&record["snapshots"][C]))
+            .merging_with(merge),
+        registry,
+        caller,
+        versions: MemoryVersionStore::new(),
+        lock: KeyedLock::new(),
+        clock: FixedClock::new(record["at"]["ms"].as_f64().expect("milliseconds")),
+        mint: SeqIdMint::one_peer(peer),
+        notifier: RecordingNotifier::new(),
+        observer: RecordingObserver::new(),
+    }
+}
+
+#[cfg(test)]
+/// A model value as JSON, every number a double, as [`doubles`] reads the
+/// recording.
+fn as_json(value: &whiteboard_model::Value) -> Value {
+    use whiteboard_model::Value as Plain;
+    match value {
+        Plain::Null => Value::Null,
+        Plain::Bool(flag) => Value::Bool(*flag),
+        Plain::Number(n) => json!(n),
+        Plain::String(text) => Value::from(text.as_str()),
+        Plain::Seq(items) => Value::Array(items.iter().map(as_json).collect()),
+        Plain::Map(entries) => {
+            Value::Object(entries.iter().map(|(k, v)| (k.clone(), as_json(v))).collect())
+        }
+        Plain::BigInt(digits) => json!(digits.parse::<f64>().expect("digits")),
+    }
+}
+
+#[cfg(test)]
+/// A recorded value with every number read as a double, so an integer
+/// `JSON.parse` wrote and the double a record holds compare by value.
+fn doubles(value: &Value) -> Value {
+    match value {
+        Value::Number(n) => json!(n.as_f64().expect("a number")),
+        Value::Array(items) => Value::Array(items.iter().map(doubles).collect()),
+        Value::Object(members) => {
+            Value::Object(members.iter().map(|(k, v)| (k.clone(), doubles(v))).collect())
+        }
+        other => other.clone(),
+    }
+}
+
+#[cfg(test)]
+/// The stored record of `workspace` as the recorder reads it back: its
+/// version vector and frontiers, and its value when `whole`. A call moves the
+/// record it addresses and no other, and a record that did not move has the
+/// version it had, so the value of the other is read only where it can differ.
+fn stored(ports: &Fakes, workspace: &str, whole: bool) -> Value {
+    let held = block_on(ports.records.load(workspace)).expect("a load").expect("the record");
+    let doc = import_bytes(&held).expect("a record");
+    let pairs = |pairs: Vec<(String, i64)>| {
+        Value::Array(pairs.into_iter().map(|(peer, counter)| json!([peer, counter])).collect())
+    };
+    let value = if whole { as_json(&deep_value(&doc)) } else { Value::Null };
+    doubles(&json!({
+        "value": value,
+        "version": pairs(version_pairs(&doc)),
+        "frontiers": pairs(frontier_pairs(&doc)),
+    }))
+}
+
+#[cfg(test)]
+/// Both records held to what they should be after `case`: the one the call
+/// addressed whole, the other by its version.
+fn held_to(ports: &Fakes, expected: &[Value; 2], addressed: usize, case: &str) {
+    for (at, workspace) in [W, C].into_iter().enumerate() {
+        let mut want = expected[at].clone();
+        if at != addressed {
+            want["value"] = Value::Null;
+        }
+        assert_eq!(
+            stored(ports, workspace, at == addressed),
+            want,
+            "{case}: the stored record of {workspace}"
+        );
+    }
+}
+
+#[cfg(test)]
+/// What a call told the watching pages, as the recorder writes it.
+fn activity(ports: &Fakes) -> Value {
+    let told = ports.notifier.take_activity().into_iter().map(|told| {
+        json!({
+            "workspaceId": told.workspace_id,
+            "documentId": told.document_id,
+            "touched": {
+                "nodes": told.touched.nodes,
+                "edges": told.touched.edges,
+                "lines": told.touched.lines,
+                "comments": told.touched.comments,
+            },
+            "summary": told.summary,
+        })
+    });
+    Value::Array(told.collect())
+}
+
+#[cfg(test)]
+fn written(ports: &Fakes) -> Value {
+    let told = ports.observer.take().into_iter().map(|written| {
+        json!({
+            "workspaceId": written.workspace_id,
+            "documentId": written.document_id,
+            "path": written.path,
+        })
+    });
+    Value::Array(told.collect())
+}
+
+#[cfg(test)]
+/// The viewport requests a call handed over, as the recorder writes them.
+fn viewport(ports: &Fakes, from: usize) -> Value {
+    let told = ports.notifier.requests().into_iter().skip(from).map(|request| {
+        let mut held = serde_json::Map::new();
+        held.insert("workspaceId".into(), json!(request.workspace_id));
+        held.insert("documentId".into(), json!(request.document_id));
+        if let Some(mode) = request.mode {
+            let mode = if mode == ViewportMode::Fit { "fit" } else { "move" };
+            held.insert("mode".into(), json!(mode));
+        }
+        if let Some(ids) = request.element_ids {
+            held.insert("elementIds".into(), json!(ids));
+        }
+        Value::Object(held)
+    });
+    Value::Array(told.collect())
+}
+
+#[cfg(test)]
+/// A pending call: answered as a pending tool that told no page, moved no
+/// viewport and reported no write.
+fn held_pending(ports: &Fakes, answer: &Value, requested: usize, case: &str) {
+    let message = &answer["error"]["message"];
+    assert_eq!(message, &json!("Tool wb_canvas_edit not found"), "{case} is pending");
+    assert_eq!(activity(ports), json!([]), "{case}: a pending call told no page");
+    assert_eq!(viewport(ports, requested), json!([]), "{case}: and moved no viewport");
+    assert_eq!(written(ports), json!([]), "{case}: a pending call reported no write");
+}
+
+#[test]
+fn every_recorded_call_is_answered_as_the_daemon_answered_it() {
+    let mut lines = CASES.lines();
+    let record: Value = serde_json::from_str(lines.next().expect("a record")).expect("JSON");
+    let before: Value = serde_json::from_str(lines.next().expect("a start")).expect("JSON");
+    let identity =
+        Identity { name: "whiteboard".into(), version: "0".into(), instructions: String::new() };
+    let held = fakes(&record);
+    let ports = &held;
+    let server = Server::new(identity, OpsCatalogue::new(ports));
+    let mut expected = [doubles(&before["records"][W]), doubles(&before["records"][C])];
+    held_to(ports, &expected, 0, "before any call");
+    held_to(ports, &expected, 1, "before any call");
+    let (mut answered, mut pending, mut edited, mut followed) = (0, 0, 0, 0);
+    for (id, line) in lines.enumerate() {
+        let row: Value = serde_json::from_str(line).expect("a JSON row");
+        let case = row["case"].as_str().expect("a case");
+        let message =
+            json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": row["params"] });
+        let requested = ports.notifier.requests().len();
+        let answer = block_on(server.handle(&message)).expect("an answer");
+        let addressed = usize::from(matches!(
+            row["params"]["arguments"]["workspaceId"].as_str(),
+            Some(C | "crowd")
+        ));
+        if PENDING.contains(&case) {
+            held_pending(ports, &answer, requested, case);
+            held_to(ports, &expected, addressed, case);
+            pending += 1;
+            continue;
+        }
+        assert_eq!(answer["result"], row["answer"], "{case}");
+        assert_eq!(activity(ports), row["activity"], "{case}: what the pages were told");
+        assert_eq!(viewport(ports, requested), row["viewport"], "{case}: the viewport asked for");
+        assert_eq!(written(ports), row["written"], "{case}: what was reported written");
+        if let Some(moved) = row.get("record") {
+            expected[usize::from(row["in"] == C)] = doubles(moved);
+        }
+        held_to(ports, &expected, addressed, case);
+        answered += 1;
+        edited += usize::from(row["answer"]["structuredContent"]["snapshot"].is_object());
+        followed += usize::from(row["viewport"].as_array().is_some_and(|told| !told.is_empty()));
+    }
+    assert_eq!((answered, pending), (95, 20), "the recording's calls, answered and pending");
+    assert_eq!((edited, followed), (42, 25), "the calls that edited, and those that moved a view");
+}

@@ -1,0 +1,462 @@
+//! `wb_canvas_edit`: a batch of edits to one spatial canvas as one
+//! transaction (server-core's `createCanvasEditTool`), under one hold of the
+//! workspace's write lock.
+//!
+//! Every op runs against a working copy of the board as loaded, and the first
+//! that cannot be applied refuses the batch with nothing kept. What the batch
+//! leaves is written to the document as a copy of its own and stored once,
+//! then told to the pages watching it.
+//!
+//! What is not answered yet is [`CanvasEditPending`]: a batch stored as a
+//! PROPOSAL, a text node a measurer would size or judge (the measurement
+//! port is an open owner decision), a node placed inside a group and
+//! `region.set` (the in-group packer is not ported), a write the content
+//! sync declines (one
+//! that changes more than one root of the document, whose order is an open
+//! owner decision), and an answer spelling facets whose order only npm loro's
+//! hash map knows.
+
+mod board;
+mod handlers;
+mod save;
+mod summary;
+
+use whiteboard_api_contracts::Refusal;
+use whiteboard_model::Value;
+use whiteboard_model::canvas_value::canvas_of;
+use whiteboard_model::checks::{PathStep, spatial_canvas_integrity};
+use whiteboard_model::crdt::QueryName;
+use whiteboard_model::spatial::{
+    BackgroundStyle, CanvasColor, CanvasPoint, EdgeEnd, LineEnd, SpatialCanvas,
+};
+use whiteboard_ports::{
+    AgentActivity, ClientNotifier, IdMint, Touched, ViewportMode, ViewportRequest, WorkspaceLock,
+};
+
+use crate::canvas_snapshot::{CanvasSnapshotOutput, SnapshotPending, project_canvas};
+use crate::content::field;
+use crate::document_get::Stop;
+use crate::document_get::engine::{Fault, Hosted};
+use crate::document_resolve::resolve_in;
+use crate::record::load_record;
+use crate::{Contract, Operation, Ports, Row};
+use board::Board;
+
+/// Which node or edge ops a selector names: one id, every one inside a
+/// group, or every one on the canvas.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    Id(String),
+    Within(String),
+    All,
+}
+
+/// What a drafted node shows.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DraftKind {
+    Text(String),
+    File { file: String, subpath: Option<String> },
+    Group { label: Option<String>, background: Option<String>, style: Option<BackgroundStyle> },
+}
+
+/// A node to add; geometry the caller left out is decided for it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NodeDraft {
+    pub id: Option<String>,
+    pub kind: DraftKind,
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+    pub width: Option<f64>,
+    pub height: Option<f64>,
+    pub color: Option<CanvasColor>,
+}
+
+/// What a `node.patch` changes.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct NodePatch {
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+    pub width: Option<f64>,
+    pub height: Option<f64>,
+    pub color: Option<CanvasColor>,
+    pub label: Option<String>,
+}
+
+/// The fields an edge or a line carries beside its ends, each changed when
+/// given.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Dressing {
+    pub color: Option<CanvasColor>,
+    pub label: Option<String>,
+    pub bends: Option<Vec<CanvasPoint>>,
+}
+
+/// An edge or a line: its id when the caller named one, its ends and its
+/// dressing. A patch is the same shape with each end optional.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Drawn<End> {
+    pub id: Option<String>,
+    pub from: End,
+    pub to: End,
+    pub dressing: Dressing,
+}
+
+/// One op of a batch.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CanvasOp {
+    /// `within` is the group it names. A stencil is not read: resolving one
+    /// reads the workspace's library, which a binding leaves pending.
+    NodeAdd {
+        node: NodeDraft,
+        within: Option<String>,
+    },
+    NodePatch {
+        target: Target,
+        patch: NodePatch,
+    },
+    /// `startLine` and `endLine` as the caller counted them.
+    NodeSplice {
+        id: String,
+        start_line: f64,
+        end_line: f64,
+        replacement: String,
+    },
+    NodeRemove(Target),
+    EdgeAdd(Drawn<EdgeEnd>),
+    EdgePatch {
+        id: String,
+        patch: Drawn<Option<EdgeEnd>>,
+    },
+    EdgeRemove(Target),
+    LineAdd(Drawn<LineEnd>),
+    LinePatch {
+        id: String,
+        patch: Drawn<Option<LineEnd>>,
+    },
+    LineRemove(String),
+    NodeLock {
+        target: Target,
+        locked: bool,
+    },
+    EdgeLock {
+        target: Target,
+        locked: bool,
+    },
+    Tidy {
+        scope: Option<Vec<String>>,
+        within: Option<String>,
+    },
+    RegionSet,
+}
+
+impl CanvasOp {
+    /// The verb, as a refusal names it.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::NodeAdd { .. } => "node.add",
+            Self::NodePatch { .. } => "node.patch",
+            Self::NodeSplice { .. } => "node.splice",
+            Self::NodeRemove(_) => "node.remove",
+            Self::EdgeAdd(_) => "edge.add",
+            Self::EdgePatch { .. } => "edge.patch",
+            Self::EdgeRemove(_) => "edge.remove",
+            Self::LineAdd(_) => "line.add",
+            Self::LinePatch { .. } => "line.patch",
+            Self::LineRemove(_) => "line.remove",
+            Self::NodeLock { .. } => "node.lock",
+            Self::EdgeLock { .. } => "edge.lock",
+            Self::Tidy { .. } => "tidy",
+            Self::RegionSet => "region.set",
+        }
+    }
+
+    /// Whether a proposal can carry the op (`isProposableOp`): content, which
+    /// a lock, a tidy and `region.set` are not.
+    const fn proposable(&self) -> bool {
+        !matches!(self, Self::NodeLock { .. } | Self::EdgeLock { .. } | Self::Tidy { .. })
+            && !matches!(self, Self::RegionSet)
+    }
+}
+
+/// Whether the batch changes the document or proposes a change to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CanvasEditMode {
+    Apply,
+    Propose,
+}
+
+/// The workspace, already resolved to its canonical id, the document, the
+/// ops in order, the mode the caller gave, and whether a watching page's
+/// viewport follows what the batch touched.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CanvasEditInput {
+    pub workspace_id: String,
+    pub document_id: String,
+    pub ops: Vec<CanvasOp>,
+    pub mode: Option<CanvasEditMode>,
+    pub follow: bool,
+}
+
+/// Where a node the batch positioned without being told ended up.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Placed {
+    pub id: String,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// The batch's answer: what it touched, each kind sorted; where it placed
+/// what the caller left unplaced, by id; and the board after it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CanvasEditOutput {
+    pub document_id: String,
+    pub applied: usize,
+    pub touched: Touched,
+    pub geometry: Vec<Placed>,
+    pub snapshot: CanvasSnapshotOutput,
+}
+
+/// What this crate does not answer yet, which a binding answers as a pending
+/// tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CanvasEditPending {
+    /// The batch is stored as a proposal.
+    Proposal,
+    /// A text node's size, which a text measurer decides.
+    Measurement,
+    /// A node placed inside a group, or a group's membership declared.
+    Placement,
+    /// A write the content sync declines: more than one root changed.
+    Declined,
+    /// What the snapshot of the board after the batch leaves pending: facets
+    /// in an order only npm loro's hash map knows, or a text cut inside a
+    /// surrogate pair.
+    Snapshot(SnapshotPending),
+    /// A read or a write this crate's reading of the engine does not hold.
+    Undecided,
+}
+
+/// The call's answer, or the part of it this crate does not answer yet.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CanvasEditAnswer {
+    Edited(Box<CanvasEditOutput>),
+    Pending(CanvasEditPending),
+}
+
+/// `createCanvasEditTool`'s execute, which only `wb_canvas_edit` calls.
+#[derive(Debug, Clone, Copy)]
+pub struct CanvasEdit;
+
+/// Why a batch stops before answering.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Halt {
+    Refused(Refusal),
+    Pending(CanvasEditPending),
+}
+
+impl From<Refusal> for Halt {
+    fn from(refusal: Refusal) -> Self {
+        Self::Refused(refusal)
+    }
+}
+
+impl From<Fault> for Halt {
+    fn from(fault: Fault) -> Self {
+        match fault {
+            Fault::Retired(found) => Self::Refused(Refusal::RetiredStoredShape { found }),
+            Fault::Stop(Stop::Refused(refusal)) => Self::Refused(refusal),
+            Fault::Stop(Stop::Pending(_)) => Self::Pending(CanvasEditPending::Undecided),
+        }
+    }
+}
+
+const UNDECIDED: Halt = Halt::Pending(CanvasEditPending::Undecided);
+
+/// One op refused: where it stands in the batch and why.
+pub(crate) fn refused(index: usize, op: &str, detail: String) -> Halt {
+    Halt::Refused(Refusal::CanvasEditOpRefused {
+        detail,
+        op: op.to_owned(),
+        op_index: u64::try_from(index).unwrap_or(u64::MAX),
+    })
+}
+
+impl Operation for CanvasEdit {
+    type Input = CanvasEditInput;
+    type Output = CanvasEditAnswer;
+
+    const ROW: Row = Row {
+        name: "canvasEdit",
+        tool: Some("wb_canvas_edit"),
+        route: None,
+        input: Contract { schema: "canvasEditInputSchema" },
+        output: Contract { schema: "canvasEditOutputSchema" },
+    };
+
+    async fn execute<P: Ports>(
+        ports: &P,
+        input: CanvasEditInput,
+    ) -> Result<CanvasEditAnswer, Refusal> {
+        let _held = ports.lock().lock(&input.workspace_id).await;
+        match edit(ports, &input).await {
+            Ok(output) => Ok(CanvasEditAnswer::Edited(Box::new(output))),
+            Err(Halt::Refused(refusal)) => Err(refusal),
+            Err(Halt::Pending(pending)) => Ok(CanvasEditAnswer::Pending(pending)),
+        }
+    }
+}
+
+/// `decideProposing`: an omitted mode proposes a batch every op of which a
+/// proposal can carry; an explicit propose refuses the first op it cannot.
+/// Either way a proposal is pending here.
+fn refuse_proposing(input: &CanvasEditInput) -> Result<(), Halt> {
+    let proposing = match input.mode {
+        None => input.ops.iter().all(CanvasOp::proposable),
+        Some(CanvasEditMode::Propose) => true,
+        Some(CanvasEditMode::Apply) => false,
+    };
+    if !proposing {
+        return Ok(());
+    }
+    if let Some((index, op)) = input.ops.iter().enumerate().find(|(_, op)| !op.proposable()) {
+        let detail = "a proposal cannot carry this verb: it has no single anchor to follow, \
+            or it changes what it was not asked about, so nobody could adopt part of it";
+        return Err(refused(index, op.name(), detail.to_owned()));
+    }
+    Err(Halt::Pending(CanvasEditPending::Proposal))
+}
+
+/// The detail a markdown document is refused with.
+const NOT_A_CANVAS: &str = "This edits a JSON Canvas, and its only node holds its OKF body. Write its content through `wb_workspace_edit`'s `document.set` op, or a passage of its body through wb_body_edit.";
+
+/// What the document holds before the batch: its canvas, whether it states a
+/// kind at all, and its lock sets, read in the TypeScript's order.
+struct Loaded {
+    canvas: SpatialCanvas,
+    kinded: bool,
+    node_locks: Vec<String>,
+    edge_locks: Vec<String>,
+}
+
+fn load(hosted: Hosted<'_>, document_id: &str) -> Result<Loaded, Halt> {
+    let read = hosted.read(QueryName::SpatialCanvas, &[])?;
+    let canvas = field(&read, "canvas").and_then(canvas_of).ok_or(UNDECIDED)?;
+    let kind = match hosted.read(QueryName::DocumentKind, &[])? {
+        Value::String(kind) => Some(kind),
+        _ => None,
+    };
+    if let Some(kind) = kind.as_ref().filter(|kind| *kind != "spatial") {
+        return Err(Halt::Refused(Refusal::DocumentKindMismatch {
+            detail: NOT_A_CANVAS.to_owned(),
+            document_id: document_id.to_owned(),
+            kind: kind.clone(),
+        }));
+    }
+    Ok(Loaded {
+        canvas,
+        kinded: kind.is_some(),
+        node_locks: ids(hosted.read(QueryName::NodeLocks, &[])?)?,
+        edge_locks: ids(hosted.read(QueryName::EdgeLocks, &[])?)?,
+    })
+}
+
+/// A lock set as the engine answers it: a list of ids.
+fn ids(answer: Value) -> Result<Vec<String>, Halt> {
+    let Value::Seq(items) = answer else { return Err(UNDECIDED) };
+    items
+        .into_iter()
+        .map(|item| match item {
+            Value::String(id) => Ok(id),
+            _ => Err(UNDECIDED),
+        })
+        .collect()
+}
+
+/// The batch decided, stored and told.
+async fn edit<P: Ports>(ports: &P, input: &CanvasEditInput) -> Result<CanvasEditOutput, Halt> {
+    refuse_proposing(input)?;
+    let ws = input.workspace_id.as_str();
+    let peer = ports.mint().peer_id();
+    let (bytes, _) = load_record(ports.records(), ws).await.map_err(|e| Refusal::from(&e))?;
+    let record = whiteboard_workspace_index::WorkspaceRecord::open_as(&bytes, peer)
+        .map_err(|_| UNDECIDED)?;
+    let entry = resolve_in(&record, ws, &input.document_id)?;
+    let hosted = Hosted { record: &record, document_id: &input.document_id };
+    let loaded = load(hosted, &input.document_id)?;
+    let mut board = Board::new(&loaded.canvas, &loaded.node_locks, &loaded.edge_locks);
+    for (index, op) in input.ops.iter().enumerate() {
+        handlers::apply(&mut board, op, index)?;
+        board.refuse_growth(&loaded.canvas, index, op.name())?;
+    }
+    let after = board.canvas(&loaded.canvas);
+    refuse_invalid(&after, input.ops.len())?;
+    let snapshot = project_canvas(&input.document_id, &after, &board.node_locks, &board.edge_locks)
+        .map_err(|pending| Halt::Pending(CanvasEditPending::Snapshot(pending)))?;
+    let writes = save::writes(&loaded.canvas, &after, &board, loaded.kinded);
+    let located = save::Located { workspace_id: ws, id: &input.document_id, path: &entry.path };
+    save::store(ports, &record, located, &writes).await?;
+    let touched = board.touched();
+    announce(ports, input, &touched).await;
+    Ok(CanvasEditOutput {
+        document_id: input.document_id.clone(),
+        applied: input.ops.len(),
+        touched,
+        geometry: board.geometry(),
+        snapshot,
+    })
+}
+
+/// The canvas the batch leaves, judged whole: a stored edge whose end names
+/// no node refuses every batch, as the TypeScript's parse of it does.
+fn refuse_invalid(after: &SpatialCanvas, ops: usize) -> Result<(), Halt> {
+    let issues = spatial_canvas_integrity(after);
+    if issues.is_empty() {
+        return Ok(());
+    }
+    let said: Vec<String> = issues
+        .iter()
+        .map(|issue| {
+            let path: Vec<String> = issue
+                .path
+                .iter()
+                .map(|step| match step {
+                    PathStep::Key(key) => (*key).to_owned(),
+                    PathStep::Index(at) => at.to_string(),
+                })
+                .collect();
+            format!("{}: {}", path.join("."), issue.message)
+        })
+        .collect();
+    let detail = format!("the resulting canvas is not valid: {}", said.join("; "));
+    Err(refused(ops.saturating_sub(1), "batch", detail))
+}
+
+/// `announceEdit`: the activity, then the viewport onto the nodes the batch
+/// touched, unless the caller turned following off or no node was touched.
+async fn announce<P: Ports>(ports: &P, input: &CanvasEditInput, touched: &Touched) {
+    ports.notifier().agent_activity(&AgentActivity {
+        workspace_id: input.workspace_id.clone(),
+        document_id: input.document_id.clone(),
+        touched: touched.clone(),
+        summary: summary::of(&input.ops),
+    });
+    if !input.follow || touched.nodes.is_empty() {
+        return;
+    }
+    let request = ViewportRequest {
+        workspace_id: input.workspace_id.clone(),
+        document_id: input.document_id.clone(),
+        mode: Some(ViewportMode::Fit),
+        element_ids: Some(touched.nodes.clone()),
+        scroll_x: None,
+        scroll_y: None,
+        zoom: None,
+    };
+    ports.notifier().request_viewport(&request).await;
+}
+
+#[cfg(test)]
+mod tests;
