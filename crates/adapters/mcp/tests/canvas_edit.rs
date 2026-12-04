@@ -355,10 +355,10 @@ fn every_recorded_call_is_answered_as_the_daemon_answered_it() {
         edited += usize::from(row["answer"]["structuredContent"]["snapshot"].is_object());
         followed += usize::from(row["viewport"].as_array().is_some_and(|told| !told.is_empty()));
     }
-    assert_eq!((answered, pending), (130, 16), "the recording's calls, answered and pending");
+    assert_eq!((answered, pending), (134, 16), "the recording's calls, answered and pending");
     seen.sort_unstable();
     let mut named: Vec<&str> = PENDING.to_vec();
     named.sort_unstable();
     assert_eq!(seen, named, "every pending case replayed exactly once");
-    assert_eq!((edited, followed), (61, 34), "the calls that edited, and those that moved a view");
+    assert_eq!((edited, followed), (64, 36), "the calls that edited, and those that moved a view");
 }

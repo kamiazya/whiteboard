@@ -11,13 +11,8 @@
 
 use whiteboard_model::Value;
 use whiteboard_model::canvas_value::{edge_value, line_value, node_value};
-use whiteboard_model::node_content::{
-    frame_background, frame_background_style, frame_label, node_file, node_subpath, node_text,
-    node_url,
-};
-use whiteboard_model::spatial::{
-    BackgroundStyle, CanvasEdge, CanvasLine, SpatialCanvas, SpatialNode,
-};
+use whiteboard_model::node_content::{node_file, node_subpath, node_text, node_url};
+use whiteboard_model::spatial::{CanvasEdge, CanvasLine, SpatialCanvas, SpatialNode};
 
 use super::{CanvasEditPending, Halt};
 use crate::content::field;
@@ -54,8 +49,10 @@ struct Element<'a> {
     node: Option<&'a SpatialNode>,
 }
 
-/// `nodePatchField`: a content key read out of the resource or the frame,
-/// any other as the node stores it.
+/// `nodePatchField`: a content key read out of the resource, any other as
+/// the node stores it. A frame's caption and background are read as stored
+/// too: only a frame may hold them, so the frame's own reading of them is
+/// the stored one.
 fn read(element: &Element<'_>, key: &str) -> Option<Value> {
     let text = |held: Option<&str>| held.map(|held| Value::String(held.to_owned()));
     let Some(node) = element.node else { return field(&element.value, key).cloned() };
@@ -64,9 +61,6 @@ fn read(element: &Element<'_>, key: &str) -> Option<Value> {
         "file" => text(node_file(node)),
         "url" => text(node_url(node)),
         "subpath" => text(node_subpath(node)),
-        "label" => text(frame_label(node)),
-        "background" => text(frame_background(node)),
-        "backgroundStyle" => text(frame_background_style(node).map(BackgroundStyle::as_str)),
         _ => field(&element.value, key).cloned(),
     }
 }

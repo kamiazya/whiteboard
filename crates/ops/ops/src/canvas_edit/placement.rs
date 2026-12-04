@@ -69,144 +69,82 @@ fn bucket_span(top: f64, bottom: f64) -> Option<(f64, f64)> {
     (safe(first) && safe(last) && last - first <= MAX_BUCKETS_PER_RECT).then_some((first, last))
 }
 
-/// The buckets of a span, each named as a `Map` keys a number: `-0` is `0`.
+/// The buckets of a span, each named by its index's bits. No index is `-0`,
+/// since no row and no rect edge sums to it, so the bits name a bucket as a
+/// `Map` keys its number. A span reaches at most 33 buckets.
 fn buckets_of((first, last): (f64, f64)) -> impl Iterator<Item = u64> {
-    std::iter::successors(Some(first), |at| Some(at + 1.0))
+    (0_u8..=33)
+        .map(move |step| first + f64::from(step))
         .take_while(move |at| *at <= last)
-        .map(|at| (at + 0.0).to_bits())
+        .map(f64::to_bits)
 }
 
-/// Indices sorted by their rect's left edge, a tie kept in order.
+/// Indices sorted by their rect's left edge. Which of two rects with one
+/// left edge comes first is not observable: the sweep answers the
+/// earliest taken of those crowding a candidate whatever order they enter.
 fn by_left(mut indices: Vec<usize>, rects: &[Rect]) -> Vec<usize> {
     // `a.x - b.x`: a zero and its negative are a tie, and no left edge is NaN.
     indices.sort_by(|a, b| rects[*a].x.partial_cmp(&rects[*b].x).unwrap_or(Ordering::Equal));
     indices
 }
 
-/// Two lists in left-edge order merged into one, a tie taken from `a`.
-fn merge_by_left(a: Vec<usize>, b: Vec<usize>, rects: &[Rect]) -> Vec<usize> {
-    let mut out = Vec::with_capacity(a.len() + b.len());
-    let (mut a, mut b) = (a.into_iter().peekable(), b.into_iter().peekable());
-    while let (Some(&left), Some(&right)) = (a.peek(), b.peek()) {
-        if rects[left].x <= rects[right].x {
-            out.push(left);
-            a.next();
-        } else {
-            out.push(right);
-            b.next();
-        }
-    }
-    out.extend(a);
-    out.extend(b);
-    out
-}
-
-/// One bucket's rect indices: filled unsorted while a box's held rects are
-/// loaded, sorted once when first read, and a later rect inserted where its
-/// left edge goes.
-#[derive(Default)]
-struct Bucket {
-    indices: Vec<usize>,
-    unsorted: bool,
-}
-
-impl Bucket {
-    fn add(&mut self, index: usize, rects: &[Rect]) {
-        if self.unsorted || self.indices.is_empty() {
-            self.indices.push(index);
-            self.unsorted = self.indices.len() > 1;
-            return;
-        }
-        let x = rects[index].x;
-        let at = self.indices.partition_point(|held| rects[*held].x <= x);
-        self.indices.insert(at, index);
-    }
-
-    fn in_order(&mut self, rects: &[Rect]) -> Vec<usize> {
-        if self.unsorted {
-            self.indices = by_left(std::mem::take(&mut self.indices), rects);
-            self.unsorted = false;
-        }
-        self.indices.clone()
-    }
-}
-
 /// `TakenRows`: the rects a box has taken, each in every bucket its
-/// gutter-widened vertical extent touches.
+/// gutter-widened vertical extent touches, or in the list every row reads
+/// when it reaches past the bucket limit.
 #[derive(Default)]
 struct Taken {
     rects: Vec<Rect>,
-    buckets: BTreeMap<u64, Bucket>,
-    tall: Bucket,
-    /// Per rect, the last row that read it: a rect in two buckets is read
-    /// once.
-    read_in_row: Vec<usize>,
-    rows_read: usize,
+    buckets: BTreeMap<u64, Vec<usize>>,
+    tall: Vec<usize>,
 }
 
 impl Taken {
     fn add(&mut self, rect: Rect) {
         let index = self.rects.len();
         self.rects.push(rect);
-        self.read_in_row.push(0);
         let Some(span) = bucket_span(rect.y - GUTTER, rect.y + rect.height + GUTTER) else {
-            self.tall.add(index, &self.rects);
+            self.tall.push(index);
             return;
         };
         for bucket in buckets_of(span) {
-            self.buckets.entry(bucket).or_default().add(index, &self.rects);
+            self.buckets.entry(bucket).or_default().push(index);
         }
     }
 
     /// The rects crowding a candidate of `size` anywhere in the row at `y`,
-    /// as a sweep along it.
-    fn row(&mut self, y: f64, size: (f64, f64)) -> Sweep {
-        self.rows_read += 1;
-        let sources = match bucket_span(y, y + size.1) {
-            None => vec![by_left((0..self.rects.len()).collect(), &self.rects)],
-            Some(span) => {
-                let mut sources = vec![self.tall.in_order(&self.rects)];
-                for bucket in buckets_of(span) {
-                    if let Some(row) = self.buckets.get_mut(&bucket) {
-                        sources.push(row.in_order(&self.rects));
-                    }
-                }
-                sources
+    /// as a sweep along it: those of the buckets the row reaches (or of the
+    /// whole box, when the row has no bucket) that crowd it vertically,
+    /// which does not depend on where along the row a candidate stands. A
+    /// rect read in two buckets is entered twice, which answers as once.
+    fn row(&self, y: f64, size: (f64, f64)) -> Sweep {
+        let every: Vec<usize>;
+        let sources: Vec<&[usize]> = match bucket_span(y, y + size.1) {
+            None => {
+                every = (0..self.rects.len()).collect();
+                vec![&every]
             }
+            Some(span) => std::iter::once(self.tall.as_slice())
+                .chain(
+                    buckets_of(span)
+                        .filter_map(|bucket| self.buckets.get(&bucket))
+                        .map(Vec::as_slice),
+                )
+                .collect(),
         };
-        let read = sources.iter().map(Vec::len).sum();
-        let mut members = Vec::new();
-        for source in sources {
-            let in_row = self.in_row(source, y, size.1);
-            members = merge_by_left(members, in_row, &self.rects);
-        }
-        Sweep { by_left: members, entered: 0, active: BinaryHeap::new(), width: size.0, read }
-    }
-
-    /// The rects of `source` this row has not read yet that crowd it
-    /// vertically, which does not depend on where along the row a candidate
-    /// stands.
-    fn in_row(&mut self, source: Vec<usize>, y: f64, height: f64) -> Vec<usize> {
-        let stamp = self.rows_read;
-        source
-            .into_iter()
-            .filter(|index| {
-                if self.read_in_row[*index] == stamp {
-                    return false;
-                }
-                self.read_in_row[*index] = stamp;
-                let rect = &self.rects[*index];
-                y < rect.y + rect.height + GUTTER && rect.y < y + height + GUTTER
-            })
-            .collect()
+        let read = sources.iter().map(|source| source.len()).sum();
+        let crowding = sources.concat().into_iter().filter(|index| {
+            let rect = &self.rects[*index];
+            y < rect.y + rect.height + GUTTER && rect.y < y + size.1 + GUTTER
+        });
+        let by_left = by_left(crowding.collect(), &self.rects).into_iter().peekable();
+        Sweep { by_left, active: BinaryHeap::new(), width: size.0, read }
     }
 }
 
 /// `RowSweep`: one row's crowding rects, answering the EARLIEST taken that
 /// crowds a candidate moving only right.
 struct Sweep {
-    by_left: Vec<usize>,
-    entered: usize,
+    by_left: std::iter::Peekable<std::vec::IntoIter<usize>>,
     active: BinaryHeap<Reverse<usize>>,
     width: f64,
     /// How many bucket entries building this row read.
@@ -216,12 +154,10 @@ struct Sweep {
 impl Sweep {
     /// `x` must not decrease between calls.
     fn first_crowding(&mut self, x: f64, rects: &[Rect]) -> Option<Rect> {
-        while let Some(&next) = self.by_left.get(self.entered) {
-            if rects[next].x.partial_cmp(&(x + self.width + GUTTER)) != Some(Ordering::Less) {
-                break;
-            }
+        while let Some(next) = self.by_left.next_if(|next| {
+            rects[*next].x.partial_cmp(&(x + self.width + GUTTER)) == Some(Ordering::Less)
+        }) {
             self.active.push(Reverse(next));
-            self.entered += 1;
         }
         while let Some(&Reverse(top)) = self.active.peek() {
             let rect = rects[top];
@@ -253,7 +189,7 @@ enum Walk {
 /// One row's walk from `row` to `right`; `None` once the meter runs out.
 fn walk_row(
     size: (f64, f64),
-    taken: &mut Taken,
+    taken: &Taken,
     row: RowCursor,
     right: f64,
     meter: &mut Meter,
@@ -304,7 +240,7 @@ pub(super) fn place_within(
     for size in sizes {
         let mut row = from;
         let (at, resume) = loop {
-            match walk_row(*size, &mut taken, row, right, meter)? {
+            match walk_row(*size, &taken, row, right, meter)? {
                 Walk::Found(at, resume) => break (at, resume),
                 Walk::Full(next_row) => row = RowCursor { y: next_row, ..start },
             }

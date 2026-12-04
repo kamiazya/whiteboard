@@ -874,7 +874,39 @@ function placements3(ids: Ids, _crowded: Ids): Asked[] {
       'an edge between members',
       board([{ op: 'edge.add', edge: { id: 'rk', from: { node: 'ra1' }, to: { node: 'nf' } } }]),
     ],
+    ['a region keeping its edges when it lists none', board([region(['ra1', 'nf'])])],
     ['a region keeping no edge', board([region(['ra1', 'nf'], { edges: [] })])],
+  ]
+}
+
+/** Groups at the cursor put around members, and what is a wall to them (4). */
+function placements4(ids: Ids, _crowded: Ids): Asked[] {
+  const board = on(ids, 'board')
+  return [
+    [
+      'a group at the cursor that would reach a bystander',
+      board([
+        { op: 'node.add', node: { id: 'bw', type: 'group' } },
+        { op: 'region.set', within: 'bw', nodes: ['ra1', 'cn'] },
+      ]),
+    ],
+    [
+      'groups at the cursor are no walls to each other',
+      board([
+        fileAt('qa', -20000, 100000),
+        fileAt('qb', -19500, 100000),
+        { op: 'node.add', node: { id: 'ug1', type: 'group', height: 500 } },
+        { op: 'node.add', node: { id: 'ug2', type: 'group' } },
+        { op: 'region.set', within: 'ug1', nodes: ['qb'] },
+      ]),
+    ],
+    [
+      'a group at the cursor put around members of a group it nests in',
+      board([
+        { op: 'node.add', node: { id: 'ng', type: 'group' } },
+        { op: 'region.set', within: 'ng', nodes: ['pin', 'n7'] },
+      ]),
+    ],
   ]
 }
 
@@ -983,6 +1015,7 @@ export function calls(record: Message): Asked[] {
     ...placements1(ids, crowded),
     ...placements2(ids, crowded),
     ...placements3(ids, crowded),
+    ...placements4(ids, crowded),
     ...pending1(ids, crowded),
     ...pending2(ids, crowded),
   ]

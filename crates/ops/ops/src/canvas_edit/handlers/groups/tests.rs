@@ -7,9 +7,10 @@ use wasm_bindgen_test::wasm_bindgen_test as test;
 use whiteboard_model::spatial::{SpatialCanvas, SpatialNode};
 
 use super::super::super::board::Board;
+use super::super::super::board::Unplaced;
 use super::super::super::placement::Meter;
 use super::super::Stop;
-use super::place_inside;
+use super::{hold_chosen_position, place_around, place_inside};
 
 fn group() -> SpatialNode {
     SpatialNode { id: "g".to_owned(), width: 400.0, height: 300.0, ..SpatialNode::default() }
@@ -44,4 +45,83 @@ fn placing_refuses_once_the_batch_has_spent_its_work() {
     let spent = place_inside(&mut board, &group(), &[(10.0, 10.0)]).map_err(refusal);
     let said = "placing inside \"g\" took more work than a batch may spend finding room in groups; give the node explicit x/y, or place the rest in another call";
     assert_eq!(spent, Err(said.to_owned()));
+}
+
+#[test]
+fn a_node_positioned_flush_with_a_groups_far_edges_does_not_grow_it() {
+    let at = |x: f64, y: f64| SpatialNode {
+        id: "n".to_owned(),
+        x,
+        y,
+        width: 100.0,
+        height: 50.0,
+        ..SpatialNode::default()
+    };
+    for (x, y) in [(300.0, 0.0), (0.0, 250.0), (300.0, 250.0)] {
+        let mut board = board();
+        assert!(hold_chosen_position(&mut board, &group(), &at(x, y)).is_ok());
+        assert_eq!(board.node_at("g").map(|g| (g.width, g.height)), Some((400.0, 300.0)));
+        assert!(board.touched_nodes.is_empty(), "({x}, {y}) is inside");
+    }
+    let mut board = board();
+    assert!(hold_chosen_position(&mut board, &group(), &at(300.5, 250.5)).is_ok());
+    assert_eq!(board.node_at("g").map(|g| (g.width, g.height)), Some((440.5, 340.5)));
+}
+
+#[test]
+fn a_node_placed_within_a_gutter_of_the_bottom_grows_the_group_to_keep_it() {
+    let short = SpatialNode { height: 100.0, ..group() };
+    let mut board = Board::new(
+        &SpatialCanvas { nodes: vec![short.clone()], ..SpatialCanvas::default() },
+        &[],
+        &[],
+    );
+    assert_eq!(place_inside(&mut board, &short, &[(10.0, 30.0)]).ok(), Some(vec![(40.0, 40.0)]));
+    assert_eq!(board.node_at("g").map(|g| (g.width, g.height)), Some((400.0, 110.0)));
+}
+
+#[test]
+fn a_group_at_the_cursor_keeps_a_width_it_was_given_past_its_members() {
+    let member = SpatialNode {
+        id: "m".to_owned(),
+        x: 1000.0,
+        width: 100.0,
+        height: 50.0,
+        ..SpatialNode::default()
+    };
+    let mut board = board();
+    let given = Unplaced { width: Some(1000.0), height: None, placed: false };
+    let placed = place_around(&mut board, &group(), &[member], given).ok();
+    let box_of = placed.map(|g| (g.x, g.y, g.width, g.height));
+    assert_eq!(box_of, Some((960.0, -40.0, 1000.0, 130.0)));
+}
+
+#[test]
+fn a_frame_the_box_nests_in_is_no_wall_at_the_boxs_own_size() {
+    let node = |id: &str, x: f64, y: f64, side: f64| SpatialNode {
+        id: id.to_owned(),
+        x,
+        y,
+        width: side,
+        height: side,
+        ..SpatialNode::default()
+    };
+    let (frame, member) = (node("f", 0.0, 0.0, 500.0), node("m", 100.0, 100.0, 50.0));
+    let member = SpatialNode {
+        resource: Some(whiteboard_model::spatial::NodeResource {
+            mime_type: "application/octet-stream".to_owned(),
+            location: Some("m.md".to_owned()),
+            ..Default::default()
+        }),
+        ..member
+    };
+    let cursor = node("c", 0.0, 1000.0, 600.0);
+    let canvas = SpatialCanvas {
+        nodes: vec![frame, member.clone(), cursor.clone()],
+        ..SpatialCanvas::default()
+    };
+    let mut board = Board::new(&canvas, &[], &[]);
+    let placed = place_around(&mut board, &cursor, &[member], Unplaced::default()).ok();
+    let box_of = placed.map(|g| (g.x, g.y, g.width, g.height));
+    assert_eq!(box_of, Some((60.0, 60.0, 130.0, 130.0)));
 }

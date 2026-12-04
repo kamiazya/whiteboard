@@ -101,3 +101,33 @@ fn changes_are_ordered_by_id_in_code_units() {
     let want = ["node:a", "node:b", "node:\u{10000}", "node:\u{ff21}"];
     assert_eq!(ids(&diffed), want.map(str::to_owned).to_vec());
 }
+
+#[test]
+fn every_content_key_is_read_in_the_patchs_vocabulary() {
+    let shown = |mime: &str, url: &str, subpath: Option<&str>| SpatialNode {
+        resource: Some(NodeResource {
+            mime_type: mime.to_owned(),
+            location: Some(url.to_owned()),
+            subpath: subpath.map(str::to_owned),
+            ..NodeResource::default()
+        }),
+        ..frame("k")
+    };
+    let patched = |before: SpatialNode, after: SpatialNode| {
+        let diffed = changes(&board(vec![before]), &board(vec![after])).ok().unwrap_or_default();
+        diffed.first().and_then(|change| field(change, "patch").cloned())
+    };
+    let one = |key: &str, value: &str| {
+        Some(Value::Map(vec![(key.to_owned(), Value::String(value.to_owned()))]))
+    };
+    let link = |url: &str| shown("text/uri-list", url, None);
+    assert_eq!(patched(link("a"), link("b")), one("url", "b"));
+    let file = |subpath| shown("application/octet-stream", "a.md", subpath);
+    assert_eq!(patched(file(None), file(Some("#s"))), one("subpath", "#s"));
+    let mut dressed = frame("k");
+    dressed.background = Some("bg.png".to_owned());
+    assert_eq!(patched(frame("k"), dressed.clone()), one("background", "bg.png"));
+    let mut styled = dressed.clone();
+    styled.background_style = Some(whiteboard_model::spatial::BackgroundStyle::Repeat);
+    assert_eq!(patched(dressed, styled), one("backgroundStyle", "repeat"));
+}

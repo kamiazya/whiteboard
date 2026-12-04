@@ -120,9 +120,11 @@ pub(super) fn place_inside(
 
 /// The box covering `rects`.
 fn bounds_of(rects: &[Rect]) -> Option<Rect> {
-    let first = rects.first()?;
-    let (mut left, mut top) = (first.x, first.y);
-    let (mut right, mut bottom) = (first.x + first.width, first.y + first.height);
+    if rects.is_empty() {
+        return None;
+    }
+    let (mut left, mut top) = (f64::INFINITY, f64::INFINITY);
+    let (mut right, mut bottom) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
     for rect in rects {
         left = left.min(rect.x);
         top = top.min(rect.y);

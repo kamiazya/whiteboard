@@ -38,7 +38,7 @@ struct Layout {
     work: u64,
 }
 
-fn layouts() -> Vec<Layout> {
+fn ordinary() -> Vec<Layout> {
     vec![
         Layout {
             name: "occupied",
@@ -64,6 +64,11 @@ fn layouts() -> Vec<Layout> {
             at: vec![(40.0, 130.0), (130.0, 130.0)],
             work: 11,
         },
+    ]
+}
+
+fn crowded() -> Vec<Layout> {
+    vec![
         Layout {
             name: "crowd",
             area: r(0.0, 0.0, 640.0, 1300.0),
@@ -103,14 +108,64 @@ fn layouts() -> Vec<Layout> {
             work: 9,
         },
         Layout {
-            name: "negative",
-            area: r(-1000.0, -700.0, 600.0, 400.0),
-            sizes: &[(90.0, 40.0), (90.0, 40.0), (90.0, 40.0), (300.0, 100.0)],
-            occupied: vec![r(-950.0, -650.0, 30.0, 400.0), r(-700.0, -600.0, 40.0, 40.0)],
-            at: vec![(-880.0, -660.0), (-620.0, -660.0), (-490.0, -660.0), (-880.0, -520.0)],
-            work: 35,
+            name: "vertical",
+            area: r(0.0, 0.0, 400.0, 400.0),
+            sizes: &[(100.0, 50.0)],
+            occupied: vec![r(100.0, -20.0, 50.0, 20.0), r(100.0, 130.0, 50.0, 50.0)],
+            at: vec![(40.0, 40.0)],
+            work: 3,
         },
     ]
+}
+
+fn crowding() -> Vec<Layout> {
+    vec![
+        // A rect at the candidate's far edge and gutter does not crowd it.
+        Layout {
+            name: "entering",
+            area: r(0.0, 0.0, 400.0, 300.0),
+            sizes: &[(100.0, 50.0)],
+            occupied: vec![r(180.0, 40.0, 50.0, 50.0)],
+            at: vec![(40.0, 40.0)],
+            work: 2,
+        },
+        // A node flush with the right edge after a step still fits the row.
+        Layout {
+            name: "flush",
+            area: r(0.0, 0.0, 300.0, 300.0),
+            sizes: &[(160.0, 50.0)],
+            occupied: vec![r(40.0, 40.0, 60.0, 50.0)],
+            at: vec![(140.0, 40.0)],
+            work: 3,
+        },
+        Layout {
+            name: "bucketed",
+            area: r(0.0, 475.0, 400.0, 400.0),
+            sizes: &[(50.0, 10.0)],
+            occupied: vec![r(40.0, 460.0, 50.0, 20.0)],
+            at: vec![(130.0, 515.0)],
+            work: 3,
+        },
+    ]
+}
+
+fn bucketed() -> Vec<Layout> {
+    vec![
+        // And one whose top less the gutter reaches the bucket before crowds
+        // a row in it.
+        Layout {
+            name: "above",
+            area: r(0.0, 430.0, 400.0, 400.0),
+            sizes: &[(50.0, 10.0)],
+            occupied: vec![r(40.0, 515.0, 50.0, 20.0)],
+            at: vec![(130.0, 470.0)],
+            work: 3,
+        },
+    ]
+}
+
+fn layouts() -> Vec<Layout> {
+    [ordinary(), crowded(), crowding(), bucketed()].into_iter().flatten().collect()
 }
 
 #[test]
@@ -175,6 +230,14 @@ fn boxes_overlap_only_when_they_share_area() {
 fn a_group_is_unplaceable_where_a_step_no_longer_moves_a_coordinate() {
     let near = r(1e15, 1e15, 10.0, 10.0);
     assert_eq!(unplaceable_within("g", &near, &[(10.0, 10.0)]), None);
+    // At 5e16 a step still moves a coordinate (its spacing is 8), where
+    // forty times it would not.
+    assert_eq!(unplaceable_within("g", &r(5e16, 5e16, 1.0, 1.0), &[(10.0, 10.0)]), None);
+    assert_eq!(
+        unplaceable_within("g", &r(0.0, 0.0, 1.0, 1.0), &[(1.0, 1.0)]),
+        None,
+        "a step of one"
+    );
     assert_eq!(unplaceable_within("g", &r(1e21, 0.0, 1.0, 1.0), &[]), None, "nothing to place");
     let far = |x: f64, y: f64| unplaceable_within("g", &r(x, y, 1.0, 1.0), &[(10.0, 10.0)]);
     let said = "group \"g\" at (0, 1e+21) is too far from the origin to place nodes inside it: at that magnitude adding a node's size does not move a coordinate. Give the node explicit x/y, or move the group nearer the origin";
@@ -196,4 +259,8 @@ fn a_node_outside_a_group_is_told_each_edge_it_is_over() {
     );
     let left = outside_detail("n", (-1.0, 5.0), ("g", 0.0, 0.0));
     assert!(left.contains(": left edge -1 is before the group's 0. The group"), "{left}");
+    let top = outside_detail("n", (0.0, -1.0), ("g", 0.0, 0.0));
+    assert!(top.contains(": top edge -1 is above the group's 0. The group"), "{top}");
+    let level = outside_detail("n", (-1.0, 0.0), ("g", 0.0, 0.0));
+    assert!(!level.contains("top edge"), "{level}");
 }
