@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen_test::wasm_bindgen_test as test;
 
-use super::admits;
+use super::{Verdict, admits, judge};
 
 /// `base` with `key` set to `value`, or removed when `value` is absent.
 fn with(base: &Value, key: &str, value: Option<Value>) -> Value {
@@ -46,6 +46,7 @@ fn a_node_draft_is_held_to_its_kind() {
     for admitted in [&file, &group, &text] {
         assert!(admits(admitted), "{admitted}");
     }
+    assert!(admits(&with(&file, "stencil", Some(json!("visual.data-store2")))));
     assert!(admits(&inside(&text, "node", "text", Some(long(8192)))));
     assert!(admits(&inside(&file, "node", "file", Some(long(8192)))));
     assert!(admits(&inside(&file, "node", "id", Some(long(256)))));
@@ -53,7 +54,8 @@ fn a_node_draft_is_held_to_its_kind() {
     refuses(&[
         json!("node.add"),
         json!({ "node": file["node"] }),
-        with(&file, "stencil", Some(json!("visual.datastore"))),
+        with(&file, "stencil", Some(json!("visual"))),
+        with(&file, "stencil", Some(json!(1))),
         with(&file, "within", Some(json!(""))),
         with(&file, "within", Some(json!(1))),
         with(&file, "extra", Some(json!(1))),
@@ -105,7 +107,7 @@ fn a_target_is_exactly_one_of_an_id_a_group_and_every_node() {
         with(&remove, "all", Some(json!(false))),
         with(&remove, "locked", Some(json!(true))),
         with(&with(&remove, "all", None), "within", Some(json!(""))),
-        with(&patch, "stencil", Some(json!("visual.datastore"))),
+        with(&patch, "stencil", Some(json!("Visual.datastore"))),
         with(&patch, "patch", None),
         with(&patch, "extra", Some(json!(1))),
         with(&patch, "within", None),
@@ -169,7 +171,7 @@ fn an_edge_names_nodes_at_both_ends() {
     refuses(&[
         inside(&edge, "edge", "to", None),
         inside(&edge, "edge", "id", Some(long(257))),
-        inside(&edge, "edge", "facets", Some(json!({}))),
+        inside(&edge, "edge", "facets", Some(json!({ "a.b/v1": 1, "c.d/v1": 2 }))),
         inside(&edge, "edge", "color", Some(json!("8"))),
         inside(&edge, "edge", "label", Some(long(1025))),
         inside(&edge, "edge", "bends", Some(json!([]))),
@@ -248,4 +250,131 @@ fn a_tidy_and_a_region_name_their_nodes() {
         json!({ "op": "comment.add" }),
         json!({ "op": 1 }),
     ]);
+}
+
+#[test]
+fn a_stencil_is_a_namespaced_id_or_null() {
+    let patch = json!({ "op": "node.patch", "id": "a", "patch": {} });
+    for id in ["a.b", "a1-.b-2", "visual.datastore"] {
+        assert!(admits(&with(&patch, "stencil", Some(json!(id)))), "{id}");
+    }
+    assert!(admits(&with(&patch, "stencil", Some(Value::Null))));
+    let refused: Vec<Value> =
+        ["", "a", "a.", ".b", "1a.b", "a.1b", "a.b.c", "aB.c", "a.b_c", "a.b c"]
+            .iter()
+            .map(|id| with(&patch, "stencil", Some(json!(id))))
+            .collect();
+    refuses(&refused);
+}
+
+#[test]
+fn a_facets_bucket_holds_one_narrow_facet_at_most() {
+    let node = json!({ "op": "node.add", "node": { "type": "group" } });
+    let bucket = |value: Value| inside(&node, "node", "facets", Some(value));
+    for admitted in [
+        json!({}),
+        json!({ "a.b/v1": null }),
+        json!({ "a.b/v1": { "k": [{ "x": 1 }, 2] } }),
+        json!({ "visual.shape/v0": { "kind": "oval" } }),
+    ] {
+        assert!(admits(&bucket(admitted.clone())), "{admitted}");
+    }
+    refuses(&[
+        bucket(json!([])),
+        bucket(json!(null)),
+        bucket(json!({ "a.b/v1": 1, "c.d/v1": 2 })),
+        bucket(json!({ "a.b": 1 })),
+        bucket(json!({ "a.b/v1": { "x": 1, "y": 2 } })),
+        bucket(json!({ "a.b/v1": [{ "x": 1, "y": 2 }] })),
+        bucket(json!({ "a.b/v1": { "__proto__": 1 } })),
+        bucket(json!({ "a.b/v1": { "k": { "__proto__": 1 } } })),
+    ]);
+    let line = json!({ "op": "line.patch", "id": "l", "patch": { "facets": { "a.b/v1": 1 } } });
+    assert!(admits(&line));
+    refuses(&[inside(&line, "patch", "facets", Some(json!(1)))]);
+}
+
+#[test]
+fn a_link_is_judged_by_its_url() {
+    let link = |url: Value| json!({ "op": "node.add", "node": { "type": "link", "url": url } });
+    let at = |url: &str| judge("ops.3", &link(json!(url)));
+    for url in ["https://example.com/b", "mailto:a@example.com", "a:b c"] {
+        assert_eq!(at(url), Verdict::Admitted, "{url}");
+    }
+    let invalid = Verdict::Refused("ops.3.node.url: Invalid URL".to_owned());
+    for url in ["example.com/b", "https://", "http://a b/"] {
+        assert_eq!(at(url), invalid, "{url}");
+    }
+    let past = format!("https://a/{}", "x".repeat(8192 - 10));
+    assert_eq!(at(&past[..8192]), Verdict::Admitted);
+    for unjudged in [
+        " https://a",
+        "https://a ",
+        "https://a\tb",
+        "https://\u{e9}",
+        "https://xn--a",
+        "http://XN--a",
+    ] {
+        assert_eq!(at(unjudged), Verdict::Unjudged, "{unjudged:?}");
+    }
+    assert_eq!(at(&format!("{past}x")), Verdict::Unjudged);
+    assert_eq!(judge("", &link(json!(1))), Verdict::Unjudged);
+    let node = |more: Value| {
+        let mut held = link(json!("https://a"));
+        if let Some(node) = held["node"].as_object_mut() {
+            node.extend(more.as_object().cloned().unwrap_or_default());
+        }
+        judge("", &held)
+    };
+    assert_eq!(node(json!({ "x": 1, "color": "2", "facets": {} })), Verdict::Admitted);
+    assert_eq!(node(json!({ "file": "a.md" })), Verdict::Unjudged);
+    assert_eq!(node(json!({ "width": -1 })), Verdict::Unjudged);
+    let beside = |key: &str, value: Value| {
+        let mut held = link(json!("nope"));
+        held[key] = value;
+        judge("", &held)
+    };
+    assert_eq!(beside("stencil", json!(1)), Verdict::Unjudged);
+    assert_eq!(beside("within", json!("")), Verdict::Unjudged);
+    assert_eq!(beside("extra", json!(1)), Verdict::Unjudged);
+}
+
+#[test]
+fn an_item_is_refused_in_the_sdk_s_words() {
+    let verbs = "'node.add' | 'node.patch' | 'node.splice' | 'node.remove' | 'edge.add' | 'edge.patch' | 'edge.remove' | 'line.add' | 'line.patch' | 'line.remove' | 'node.lock' | 'edge.lock' | 'tidy' | 'region.set'";
+    let discriminator =
+        Verdict::Refused(format!("ops.1.op: Invalid discriminator value. Expected {verbs}"));
+    for op in
+        [json!({ "op": "node.frob" }), json!({}), json!({ "op": 1 }), json!({ "op": "comment" })]
+    {
+        assert_eq!(judge("ops.1", &op), discriminator, "{op}");
+    }
+    let retired = "ops.1.op: \"comment.x\" is not a wb_canvas_edit op: comments are threads, written with wb_thread_edit (thread.add, message.add, thread.resolve).";
+    assert_eq!(judge("ops.1", &json!({ "op": "comment.x" })), Verdict::Refused(retired.to_owned()));
+    assert_eq!(
+        judge("ops.1", &json!("tidy")),
+        Verdict::Refused("ops.1: Invalid input: expected object, received string".to_owned())
+    );
+    assert_eq!(judge("ops.1", &json!({ "op": "tidy", "x": 1 })), Verdict::Unjudged);
+    assert_eq!(
+        judge("ops.1", &json!({ "op": "region.set", "within": "g", "nodes": [] })),
+        Verdict::Admitted
+    );
+}
+
+#[test]
+fn a_splice_running_backwards_is_refused_by_the_refinement() {
+    let splice = json!({ "op": "node.splice", "id": "t", "startLine": 2, "endLine": 1,
+        "replacement": "" });
+    let backwards = Verdict::Refused("ops.0: startLine must be <= endLine".to_owned());
+    assert_eq!(judge("ops.0", &splice), backwards);
+    assert_eq!(judge("ops.0", &with(&splice, "endLine", Some(json!(2)))), Verdict::Admitted);
+    for broken in [
+        with(&splice, "extra", Some(json!(1))),
+        with(&splice, "id", None),
+        with(&splice, "replacement", Some(json!(1))),
+        with(&splice, "startLine", Some(json!(-3))),
+    ] {
+        assert_eq!(judge("ops.0", &broken), Verdict::Unjudged, "{broken}");
+    }
 }

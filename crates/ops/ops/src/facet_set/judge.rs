@@ -12,7 +12,7 @@ use whiteboard_model::Value;
 /// workspace's stencil library is read for, which this crate does not answer
 /// yet. Which facets take one is asked of the registry, since that is a
 /// plugin's declaration and not this crate's.
-pub(super) fn writes_a_stencil(registry: &Registry, bucket: &[(String, Value)]) -> bool {
+pub(crate) fn writes_a_stencil(registry: &Registry, bucket: &[(String, Value)]) -> bool {
     bucket.iter().any(|(key, payload)| {
         *payload != Value::Null
             && registry
@@ -23,7 +23,7 @@ pub(super) fn writes_a_stencil(registry: &Registry, bucket: &[(String, Value)]) 
 
 /// The bucket as the sets and deletions it stands for, or the refusal its
 /// first refused key stands for.
-pub(super) fn judge(
+pub(crate) fn judge(
     registry: &Registry,
     target: FacetTarget,
     bucket: &[(String, Value)],

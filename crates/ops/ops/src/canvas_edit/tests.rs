@@ -9,6 +9,7 @@ use whiteboard_model::spatial::{
 
 use super::board::Board;
 use super::handlers::apply;
+use super::vocabulary::Vocabulary;
 use super::{CanvasOp, DraftKind, Halt, NodeDraft, NodePatch, Placed, Target};
 
 fn file(id: usize) -> SpatialNode {
@@ -62,6 +63,7 @@ fn group_draft() -> NodeDraft {
         width: None,
         height: None,
         color: None,
+        facets: None,
     }
 }
 
@@ -69,10 +71,16 @@ fn group_draft() -> NodeDraft {
 fn a_batch_patches_up_to_a_canvas_of_nodes_and_no_more() {
     let loaded = canvas(2000);
     let mut board = Board::new(&loaded, &[], &[]);
-    let every = CanvasOp::NodePatch { target: Target::All, patch: NodePatch::default() };
-    assert_eq!(apply(&mut board, &every, 0), Ok(()));
-    let one = CanvasOp::NodePatch { target: Target::Id("f0".into()), patch: NodePatch::default() };
-    let refused = apply(&mut board, &one, 1).expect_err("one node past the bound");
+    let every =
+        CanvasOp::NodePatch { target: Target::All, patch: NodePatch::default(), stencil: None };
+    assert_eq!(apply(&mut board, &Vocabulary::new(), &every, 0), Ok(()));
+    let one = CanvasOp::NodePatch {
+        target: Target::Id("f0".into()),
+        patch: NodePatch::default(),
+        stencil: None,
+    };
+    let refused =
+        apply(&mut board, &Vocabulary::new(), &one, 1).expect_err("one node past the bound");
     assert!(refusal(&refused).contains("would take it to 2001;"), "{}", refusal(&refused));
 }
 
@@ -81,8 +89,8 @@ fn the_node_ceiling_refuses_growth_past_it_and_only_growth() {
     for (loaded, refused) in [(1999, false), (2000, true), (2001, true)] {
         let loaded = canvas(loaded);
         let mut board = Board::new(&loaded, &[], &[]);
-        let add = CanvasOp::NodeAdd { node: group_draft(), within: None };
-        assert_eq!(apply(&mut board, &add, 0), Ok(()));
+        let add = CanvasOp::NodeAdd { node: group_draft(), within: None, stencil: None };
+        assert_eq!(apply(&mut board, &Vocabulary::new(), &add, 0), Ok(()));
         let grown = board.refuse_growth(&loaded, 0, "node.add");
         assert_eq!(grown.is_err(), refused, "{} nodes loaded", loaded.nodes.len());
     }
@@ -126,12 +134,21 @@ fn a_splice_may_grow_a_text_to_its_limit_and_shrink_one_past_it() {
         ..SpatialCanvas::default()
     };
     let mut board = Board::new(&loaded, &[], &[]);
-    assert_eq!(apply(&mut board, &splice("short", "y".repeat(8192)), 0), Ok(()));
-    let past = apply(&mut board, &splice("short", "y".repeat(8193)), 1).expect_err("past");
+    assert_eq!(
+        apply(&mut board, &Vocabulary::new(), &splice("short", "y".repeat(8192)), 0),
+        Ok(())
+    );
+    let past = apply(&mut board, &Vocabulary::new(), &splice("short", "y".repeat(8193)), 1)
+        .expect_err("past");
     assert!(refusal(&past).contains("8192-character limit"), "{}", refusal(&past));
-    assert_eq!(apply(&mut board, &splice("long", "z".repeat(8500)), 2), Ok(()));
-    assert_eq!(apply(&mut board, &splice("long", "y".repeat(8500)), 2), Ok(()), "no longer");
-    let longer = apply(&mut board, &splice("long", "z".repeat(8501)), 3).expect_err("grows");
+    assert_eq!(apply(&mut board, &Vocabulary::new(), &splice("long", "z".repeat(8500)), 2), Ok(()));
+    assert_eq!(
+        apply(&mut board, &Vocabulary::new(), &splice("long", "y".repeat(8500)), 2),
+        Ok(()),
+        "no longer"
+    );
+    let longer = apply(&mut board, &Vocabulary::new(), &splice("long", "z".repeat(8501)), 3)
+        .expect_err("grows");
     assert!(refusal(&longer).contains("8192-character limit"), "{}", refusal(&longer));
 }
 
@@ -145,7 +162,43 @@ fn an_unplaced_file_on_an_empty_board_takes_the_default_box_at_the_origin() {
         y: Some(5.0),
         ..group_draft()
     };
-    assert_eq!(apply(&mut board, &CanvasOp::NodeAdd { node: draft, within: None }, 0), Ok(()));
+    assert_eq!(
+        apply(
+            &mut board,
+            &Vocabulary::new(),
+            &CanvasOp::NodeAdd { node: draft, within: None, stencil: None },
+            0
+        ),
+        Ok(())
+    );
     let placed = Placed { id: "n1".into(), x: 0.0, y: 0.0, width: 260.0, height: 120.0 };
     assert_eq!(board.geometry(), vec![placed]);
+}
+
+#[test]
+fn a_bucket_is_wide_when_it_holds_several_facets_or_a_payload_of_several_keys() {
+    let bucket = |text: &str| match whiteboard_model::json::parse(text) {
+        Ok(whiteboard_model::Value::Map(entries)) => entries,
+        _ => Vec::new(),
+    };
+    assert!(!super::wide(None));
+    for narrow in ["{}", r#"{ "a.b/v1": 1 }"#, r#"{ "a.b/v1": { "x": [1, 2] } }"#] {
+        assert!(!super::wide(Some(&bucket(narrow))), "{narrow}");
+    }
+    for wide in [r#"{ "a.b/v1": 1, "c.d/v1": 2 }"#, r#"{ "a.b/v1": { "x": 1, "y": 2 } }"#] {
+        assert!(super::wide(Some(&bucket(wide))), "{wide}");
+    }
+    let wide = Some(bucket(r#"{ "a.b/v1": 1, "c.d/v1": 2 }"#));
+    let mut canvas = canvas(1);
+    assert!(!super::holds_wide_facets(&canvas));
+    canvas.nodes[0].facets.clone_from(&wide);
+    assert!(super::holds_wide_facets(&canvas), "a node's");
+    canvas.nodes[0].facets = None;
+    canvas
+        .edges
+        .push(whiteboard_model::spatial::CanvasEdge { facets: wide.clone(), ..Default::default() });
+    assert!(super::holds_wide_facets(&canvas), "an edge's");
+    canvas.edges.clear();
+    canvas.lines = Some(vec![CanvasLine { facets: wide, ..ink(0) }]);
+    assert!(super::holds_wide_facets(&canvas), "a line's");
 }

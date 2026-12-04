@@ -15,8 +15,9 @@
 //! port is an open owner decision), a write the content
 //! sync declines (one
 //! that changes more than one root of the document, whose order is an open
-//! owner decision), and an answer spelling facets whose order only npm loro's
-//! hash map knows.
+//! owner decision), an answer spelling facets whose order only npm loro's
+//! hash map knows, and a stencil or a facet naming one in a workspace that
+//! keeps a stencil library of its own.
 
 mod board;
 mod handlers;
@@ -24,6 +25,7 @@ mod placement;
 mod propose;
 mod save;
 mod summary;
+mod vocabulary;
 
 use whiteboard_api_contracts::Refusal;
 use whiteboard_model::Value;
@@ -39,14 +41,16 @@ use whiteboard_ports::{
 };
 
 use crate::body_edit::proposal;
-use crate::canvas_snapshot::{CanvasSnapshotOutput, SnapshotPending, project_canvas};
-use crate::content::field;
+use crate::canvas_snapshot::{CanvasSnapshotOutput, FacetOrder, SnapshotPending, project_canvas};
+use crate::content::{field, holds_wide_map};
 use crate::document_get::Stop;
 use crate::document_get::engine::{Fault, Hosted};
 use crate::document_resolve::resolve_in;
 use crate::record::load_record;
 use crate::{Contract, Operation, Ports, Row};
 use board::Board;
+use vocabulary::Vocabulary;
+use whiteboard_plugin_visual::stencil_library::STENCIL_LIBRARY_PATH;
 
 /// Which node or edge ops a selector names: one id, every one inside a
 /// group, or every one on the canvas.
@@ -61,8 +65,17 @@ pub enum Target {
 #[derive(Debug, Clone, PartialEq)]
 pub enum DraftKind {
     Text(String),
-    File { file: String, subpath: Option<String> },
-    Group { label: Option<String>, background: Option<String>, style: Option<BackgroundStyle> },
+    File {
+        file: String,
+        subpath: Option<String>,
+    },
+    /// A link node's URL.
+    Link(String),
+    Group {
+        label: Option<String>,
+        background: Option<String>,
+        style: Option<BackgroundStyle>,
+    },
 }
 
 /// A node to add; geometry the caller left out is decided for it.
@@ -75,6 +88,8 @@ pub struct NodeDraft {
     pub width: Option<f64>,
     pub height: Option<f64>,
     pub color: Option<CanvasColor>,
+    /// The facets bucket the draft carries, a null payload deleting its key.
+    pub facets: Option<whiteboard_model::Map>,
 }
 
 /// What a `node.patch` changes.
@@ -95,6 +110,8 @@ pub struct Dressing {
     pub color: Option<CanvasColor>,
     pub label: Option<String>,
     pub bends: Option<Vec<CanvasPoint>>,
+    /// The facets bucket given, which a patch's replaces the element's.
+    pub facets: Option<whiteboard_model::Map>,
 }
 
 /// An edge or a line: its id when the caller named one, its ends and its
@@ -110,15 +127,17 @@ pub struct Drawn<End> {
 /// One op of a batch.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CanvasOp {
-    /// `within` is the group it names. A stencil is not read: resolving one
-    /// reads the workspace's library, which a binding leaves pending.
+    /// `within` is the group it names; `stencil` the registered stencil the
+    /// node is dressed in, a `null` one read as none.
     NodeAdd {
         node: NodeDraft,
         within: Option<String>,
+        stencil: Option<String>,
     },
     NodePatch {
         target: Target,
         patch: NodePatch,
+        stencil: Option<String>,
     },
     /// `startLine` and `endLine` as the caller counted them.
     NodeSplice {
@@ -256,6 +275,9 @@ pub enum CanvasEditPending {
     Snapshot(SnapshotPending),
     /// A read or a write this crate's reading of the engine does not hold.
     Undecided,
+    /// A stencil, or a facet naming one, in a workspace that keeps a stencil
+    /// library document, whose stencils this crate does not compose.
+    StencilLibrary,
 }
 
 /// The call's answer, or the part of it this crate does not answer yet.
@@ -293,6 +315,19 @@ impl From<Fault> for Halt {
 }
 
 const UNDECIDED: Halt = Halt::Pending(CanvasEditPending::Undecided);
+const STORED_ORDER: Halt = Halt::Pending(CanvasEditPending::Snapshot(SnapshotPending::StoredOrder));
+
+/// Whether a bucket holds several facets, or a payload of several keys.
+fn wide(facets: Option<&whiteboard_model::Map>) -> bool {
+    facets.is_some_and(|facets| facets.len() > 1 || facets.iter().any(|(_, v)| holds_wide_map(v)))
+}
+
+/// Whether any element of `canvas` holds a [`wide`] bucket.
+fn holds_wide_facets(canvas: &SpatialCanvas) -> bool {
+    canvas.nodes.iter().any(|node| wide(node.facets.as_ref()))
+        || canvas.edges.iter().any(|edge| wide(edge.facets.as_ref()))
+        || canvas.lines.iter().flatten().any(|line| wide(line.facets.as_ref()))
+}
 
 /// One op refused: where it stands in the batch and why.
 pub(crate) fn refused(index: usize, op: &str, detail: String) -> Halt {
@@ -424,19 +459,33 @@ async fn edit<P: Ports>(ports: &P, input: &CanvasEditInput) -> Result<CanvasEdit
     let hosted = Hosted { record: &record, document_id: &input.document_id };
     let loaded = load(hosted, &input.document_id)?;
     let opened = Opened { record: &record, path: &entry.path, loaded };
-    let (board, after) = resolve_batch(input, &opened.loaded)?;
+    let vocabulary = Vocabulary::new();
+    if vocabulary.reads_library(&input.ops).ok_or(UNDECIDED)? && keeps_library(&record)? {
+        return Err(Halt::Pending(CanvasEditPending::StencilLibrary));
+    }
+    let (board, after) = resolve_batch(input, &vocabulary, &opened.loaded)?;
     if proposing {
         return propose(ports, input, &opened, &board, &after).await;
     }
     commit(ports, input, &opened, &board, &after).await
 }
 
+/// Whether the workspace keeps a stencil library document.
+fn keeps_library(record: &whiteboard_workspace_index::WorkspaceRecord) -> Result<bool, Halt> {
+    let entries = whiteboard_workspace_index::list_documents(record).map_err(|_| UNDECIDED)?;
+    Ok(entries.iter().any(|entry| entry.path == STENCIL_LIBRARY_PATH))
+}
+
 /// `resolveBatch`: every op run on a working copy of the board, and the
 /// canvas that results, judged whole.
-fn resolve_batch(input: &CanvasEditInput, loaded: &Loaded) -> Result<(Board, SpatialCanvas), Halt> {
+fn resolve_batch(
+    input: &CanvasEditInput,
+    vocabulary: &Vocabulary,
+    loaded: &Loaded,
+) -> Result<(Board, SpatialCanvas), Halt> {
     let mut board = Board::new(&loaded.canvas, &loaded.node_locks, &loaded.edge_locks);
     for (index, op) in input.ops.iter().enumerate() {
-        handlers::apply(&mut board, op, index)?;
+        handlers::apply(&mut board, vocabulary, op, index)?;
         board.refuse_growth(&loaded.canvas, index, op.name())?;
     }
     let after = board.canvas(&loaded.canvas);
@@ -458,7 +507,13 @@ async fn commit<P: Ports>(
     board: &Board,
     after: &SpatialCanvas,
 ) -> Result<CanvasEditOutput, Halt> {
-    let snapshot = project_canvas(&input.document_id, after, &board.node_locks, &board.edge_locks)
+    // What the batch wrote is spelt in its own order; what it loaded, in an
+    // order only the store knows when a bucket holds several keys.
+    if holds_wide_facets(&opened.loaded.canvas) {
+        return Err(STORED_ORDER);
+    }
+    let locks = (&board.node_locks, &board.edge_locks);
+    let snapshot = project_canvas(&input.document_id, after, locks, FacetOrder::Written)
         .map_err(|pending| Halt::Pending(CanvasEditPending::Snapshot(pending)))?;
     let mut writes = claimed(&opened.loaded);
     writes.extend(save::writes(&opened.loaded.canvas, after, board));
@@ -486,6 +541,11 @@ async fn propose<P: Ports>(
     after: &SpatialCanvas,
 ) -> Result<CanvasEditOutput, Halt> {
     let loaded = &opened.loaded;
+    // The proposal is read back from the store, which spells a bucket of
+    // several keys in its own order.
+    if holds_wide_facets(after) {
+        return Err(STORED_ORDER);
+    }
     let changes = propose::changes(&loaded.canvas, after)?;
     if changes.is_empty() {
         let detail = "this batch would change nothing, so there is nothing to propose";
@@ -499,9 +559,9 @@ async fn propose<P: Ports>(
         proposal::Asked { id: input.proposal_id.as_deref(), author: input.author.as_deref() };
     let stored = proposal::Stored::of(asked, continuing, &held, &now);
     stored.refuse_growth(&held, &changes)?;
-    let snapshot =
-        project_canvas(&input.document_id, &loaded.canvas, &board.node_locks, &board.edge_locks)
-            .map_err(|pending| Halt::Pending(CanvasEditPending::Snapshot(pending)))?;
+    let locks = (&board.node_locks, &board.edge_locks);
+    let snapshot = project_canvas(&input.document_id, &loaded.canvas, locks, FacetOrder::Stored)
+        .map_err(|pending| Halt::Pending(CanvasEditPending::Snapshot(pending)))?;
     let mut writes = claimed(loaded);
     writes.push(stored.write(changes));
     save::store(ports, opened.record, opened.located(input), &writes).await?;

@@ -1,9 +1,12 @@
 //! The node ops: add, patch, splice and remove.
 
+use whiteboard_facet_engine::plugin_manifest::FacetTarget;
+use whiteboard_model::Map;
 use whiteboard_model::node_content::{NodeKind, is_frame, node_kind, node_text};
 use whiteboard_model::spatial::{NodeResource, SpatialNode};
 
 use super::super::board::{Board, CANVAS_MAX_NODES, Unplaced, mint};
+use super::super::vocabulary::Vocabulary;
 use super::super::{CanvasEditPending, DraftKind, NodeDraft, NodePatch, Placed, Target};
 use super::groups::{hold_chosen_position, place_inside};
 use super::{Step, Stop, locked_detail};
@@ -13,6 +16,7 @@ use crate::js_offset::offset;
 const NODE_TEXT_MAX_CHARS: usize = 8 * 1024;
 const TEXT_MIME: &str = "text/markdown";
 const FILE_MIME: &str = "application/octet-stream";
+const LINK_MIME: &str = "text/uri-list";
 
 const MEASURED: Stop = Stop::Pending(CanvasEditPending::Measurement);
 
@@ -36,8 +40,14 @@ fn draft_size(board: &Board, draft: &NodeDraft) -> (f64, f64) {
     (width, draft.height.unwrap_or(fallback_height))
 }
 
-/// The model node a draft that is not text becomes.
-fn node_of(draft: &NodeDraft, id: String, at: (f64, f64), size: (f64, f64)) -> SpatialNode {
+/// The model node a draft that is not text becomes, carrying the facets its
+/// bucket was judged to store.
+fn node_of(
+    draft: &NodeDraft,
+    id: String,
+    (at, size): ((f64, f64), (f64, f64)),
+    facets: Option<Map>,
+) -> SpatialNode {
     let mut node = SpatialNode {
         id,
         x: at.0,
@@ -45,6 +55,7 @@ fn node_of(draft: &NodeDraft, id: String, at: (f64, f64), size: (f64, f64)) -> S
         width: size.0,
         height: size.1,
         color: draft.color.clone(),
+        facets,
         ..SpatialNode::default()
     };
     match &draft.kind {
@@ -54,6 +65,13 @@ fn node_of(draft: &NodeDraft, id: String, at: (f64, f64), size: (f64, f64)) -> S
                 mime_type: FILE_MIME.to_owned(),
                 location: Some(file.clone()),
                 subpath: subpath.clone(),
+                ..NodeResource::default()
+            });
+        }
+        DraftKind::Link(url) => {
+            node.resource = Some(NodeResource {
+                mime_type: LINK_MIME.to_owned(),
+                location: Some(url.clone()),
                 ..NodeResource::default()
             });
         }
@@ -67,9 +85,17 @@ fn node_of(draft: &NodeDraft, id: String, at: (f64, f64), size: (f64, f64)) -> S
 }
 
 /// `node.add`: the node where the caller put it, in a slot inside the group
-/// it names, or at the cursor; a group at the cursor is remembered, since a
-/// later `region.set` puts it around its members.
-pub(super) fn add(board: &mut Board, draft: &NodeDraft, within: Option<&str>) -> Step {
+/// it names, or at the cursor, then dressed in the stencil it names; a group
+/// at the cursor is remembered, since a later `region.set` puts it around its
+/// members.
+pub(super) fn add(
+    board: &mut Board,
+    vocabulary: &Vocabulary,
+    draft: &NodeDraft,
+    within: Option<&str>,
+    stencil: Option<&str>,
+) -> Step {
+    let facets = vocabulary.drafted(draft.facets.as_ref(), FacetTarget::Node)?;
     let id = draft.id.clone().unwrap_or_else(|| {
         let taken: Vec<&str> = board.nodes.iter().map(|node| node.id.as_str()).collect();
         mint(&taken, "n")
@@ -95,11 +121,11 @@ pub(super) fn add(board: &mut Board, draft: &NodeDraft, within: Option<&str>) ->
             slots.first().copied().unwrap_or_default()
         }
     };
-    let node = node_of(draft, id.clone(), at, (width, height));
+    let node = node_of(draft, id.clone(), (at, (width, height)), facets);
     if let Some(group) = group.as_ref().filter(|_| chosen.is_some()) {
         hold_chosen_position(board, group, &node)?;
     }
-    board.nodes.push(node);
+    board.nodes.push(vocabulary.dress(node, stencil, draft.color.as_ref())?);
     if chosen.is_none() {
         board.place(Placed { id: id.clone(), x: at.0, y: at.1, width, height });
     }
@@ -140,7 +166,16 @@ fn patched(node: &SpatialNode, patch: &NodePatch) -> Result<SpatialNode, Stop> {
     Ok(next)
 }
 
-pub(super) fn patch(board: &mut Board, target: &Target, patch: &NodePatch) -> Step {
+/// `node.patch`: the patch laid over every node the target names, then each
+/// dressed in the stencil the op names, after the patch so a colour it names
+/// still wins.
+pub(super) fn patch(
+    board: &mut Board,
+    vocabulary: &Vocabulary,
+    target: &Target,
+    patch: &NodePatch,
+    stencil: Option<&str>,
+) -> Step {
     let ids = board.node_targets(target)?;
     if let Some(id) = ids.iter().find(|id| board.node_locked(id)) {
         return Err(locked_detail("node", id).into());
@@ -153,11 +188,18 @@ pub(super) fn patch(board: &mut Board, target: &Target, patch: &NodePatch) -> St
         .into());
     }
     board.patched = patching;
-    for id in ids {
-        let Some(held) = board.nodes.iter().position(|node| node.id == id) else { continue };
+    for id in &ids {
+        let Some(held) = board.nodes.iter().position(|node| node.id == *id) else { continue };
         let next = patched(&board.nodes[held], patch)?;
         board.nodes[held] = next;
-        board.touched_nodes.insert(id);
+        board.touched_nodes.insert(id.clone());
+    }
+    let Some(stencil) = stencil else { return Ok(()) };
+    for node in &mut board.nodes {
+        if ids.contains(&node.id) {
+            let held = std::mem::take(node);
+            *node = vocabulary.dress(held, Some(stencil), patch.color.as_ref())?;
+        }
     }
     Ok(())
 }

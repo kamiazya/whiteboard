@@ -101,12 +101,20 @@ pub(super) fn canvas_in(answer: &Value) -> Option<&Value> {
     field(answer, "canvas").filter(|canvas| matches!(canvas, Value::Map(_)))
 }
 
+/// Whose order a canvas's facets are spelt in: the store's, which npm loro's
+/// hash map decides for a bucket of several keys, or the writer's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FacetOrder {
+    Stored,
+    Written,
+}
+
 /// The snapshot of `canvas`, the first of each list in stored order.
 pub(super) fn project(
     document_id: &str,
     canvas: &Value,
-    node_locks: &[String],
-    edge_locks: &[String],
+    (node_locks, edge_locks): (&[String], &[String]),
+    order: FacetOrder,
 ) -> Result<CanvasSnapshotOutput, Halt> {
     let nodes = items(field(canvas, "nodes"))?;
     let edges = items(field(canvas, "edges"))?;
@@ -118,15 +126,18 @@ pub(super) fn project(
     let projected: Vec<SnapshotNode> = nodes
         .iter()
         .take(SNAPSHOT_MAX_NODES)
-        .map(|value| node(value, |id| locked(node_locks, id)))
+        .map(|value| node(value, order, |id| locked(node_locks, id)))
         .collect::<Result<_, _>>()?;
     let edges_out: Vec<SnapshotEdge> = edges
         .iter()
         .take(SNAPSHOT_MAX_EDGES)
-        .map(|value| edge(value, |id| locked(edge_locks, id)))
+        .map(|value| edge(value, order, |id| locked(edge_locks, id)))
         .collect::<Result<_, _>>()?;
-    let lines_out: Vec<SnapshotLine> =
-        lines.iter().take(SNAPSHOT_MAX_EDGES).map(line).collect::<Result<_, _>>()?;
+    let lines_out: Vec<SnapshotLine> = lines
+        .iter()
+        .take(SNAPSHOT_MAX_EDGES)
+        .map(|value| line(value, order))
+        .collect::<Result<_, _>>()?;
     let cut_text = projected
         .iter()
         .any(|node| matches!(node.shown, Some(Shown::Text { truncated: true, .. })));
@@ -167,22 +178,25 @@ fn held(value: &Value, key: &str) -> Option<Value> {
 
 /// `dressing`: the facets and the tags, each only when it holds something,
 /// since an empty bucket or an empty tag list says nothing.
-fn dressing(value: &Value) -> Result<(Option<Value>, Option<Value>), Halt> {
+fn dressing(value: &Value, order: FacetOrder) -> Result<(Option<Value>, Option<Value>), Halt> {
     let tags = match field(value, "tags") {
         None => None,
         Some(Value::Seq(items)) if items.is_empty() => None,
         Some(tags @ Value::Seq(_)) => Some(tags.clone()),
         Some(_) => return Err(UNDECIDED),
     };
-    Ok((facets(value)?, tags))
+    Ok((facets(value, order)?, tags))
 }
 
-/// The facet bucket, when it holds a facet.
-fn facets(value: &Value) -> Result<Option<Value>, Halt> {
+/// The facet bucket, when it holds a facet; one spelt in an order only the
+/// store knows is pending.
+fn facets(value: &Value, order: FacetOrder) -> Result<Option<Value>, Halt> {
     match field(value, "facets") {
         None => Ok(None),
         Some(Value::Map(entries)) if entries.is_empty() => Ok(None),
-        Some(facets) if holds_wide_map(facets) => Err(Halt::Pending(SnapshotPending::StoredOrder)),
+        Some(facets) if order == FacetOrder::Stored && holds_wide_map(facets) => {
+            Err(Halt::Pending(SnapshotPending::StoredOrder))
+        }
         Some(facets @ Value::Map(_)) => Ok(Some(facets.clone())),
         Some(_) => Err(UNDECIDED),
     }
@@ -190,10 +204,14 @@ fn facets(value: &Value) -> Result<Option<Value>, Halt> {
 
 /// `projectNode`: a resource nothing claims projects as the frame its
 /// published `group` already says it is.
-fn node(value: &Value, locked: impl Fn(&str) -> bool) -> Result<SnapshotNode, Halt> {
+fn node(
+    value: &Value,
+    order: FacetOrder,
+    locked: impl Fn(&str) -> bool,
+) -> Result<SnapshotNode, Halt> {
     let model = node_of(value).ok_or(UNDECIDED)?;
     let kind = node_kind(&model);
-    let (facets, tags) = dressing(value)?;
+    let (facets, tags) = dressing(value, order)?;
     let shown = match kind.unwrap_or(NodeKind::Frame) {
         NodeKind::Text => {
             let (text, truncated) = cut(node_text(&model).unwrap_or_default())?;
@@ -241,9 +259,13 @@ fn cut(text: &str) -> Result<(String, bool), Halt> {
 }
 
 /// `projectEdge`.
-fn edge(value: &Value, locked: impl Fn(&str) -> bool) -> Result<SnapshotEdge, Halt> {
+fn edge(
+    value: &Value,
+    order: FacetOrder,
+    locked: impl Fn(&str) -> bool,
+) -> Result<SnapshotEdge, Halt> {
     let id = id_of(value)?;
-    let (facets, tags) = dressing(value)?;
+    let (facets, tags) = dressing(value, order)?;
     Ok(SnapshotEdge {
         locked: locked(&id),
         id,
@@ -258,7 +280,7 @@ fn edge(value: &Value, locked: impl Fn(&str) -> bool) -> Result<SnapshotEdge, Ha
 }
 
 /// `projectLine`: no lock and no tags, since ink has neither.
-fn line(value: &Value) -> Result<SnapshotLine, Halt> {
+fn line(value: &Value, order: FacetOrder) -> Result<SnapshotLine, Halt> {
     Ok(SnapshotLine {
         id: id_of(value)?,
         from: held(value, "from").ok_or(UNDECIDED)?,
@@ -266,6 +288,6 @@ fn line(value: &Value) -> Result<SnapshotLine, Halt> {
         label: held(value, "label"),
         color: held(value, "color"),
         bends: held(value, "bends"),
-        facets: facets(value)?,
+        facets: facets(value, order)?,
     })
 }

@@ -3,10 +3,10 @@
 //! ops read into the operation's, and what the operation leaves pending
 //! answered as a pending tool.
 //!
-//! An op is judged by [`grammar::admits`]: one it admits is read, and any
-//! other (a fault in words no recording holds, or a member no ported verb
-//! reads) is [`UNJUDGED`], so the call is answered as a pending tool rather
-//! than in words guessed.
+//! An op is judged by [`grammar::judge`]: one it admits is read, one it
+//! refuses is refused in the SDK's words, and any other (a fault in words no
+//! recording holds, or a member no ported verb reads) is [`UNJUDGED`], so the
+//! call is answered as a pending tool rather than in words guessed.
 
 mod grammar;
 
@@ -24,12 +24,15 @@ use super::body_edit::fields;
 use super::canvas_snapshot::snapshot_json;
 use super::document_list::WORKSPACE_ADDRESS;
 use super::facet_set::plain;
-use super::input::{Checked, Field, Input, Kind, Refined};
+use super::input::{Checked, Field, Input, Kind, Refined, expected, joined, length_issue};
 use super::json::Json;
 use super::thread_edit::UNJUDGED;
 
 /// `OPS_PER_CALL_MAX`.
 const OPS_MAX: usize = 200;
+/// `OPS_PER_CALL_LIMIT_PHRASE`'s refusal.
+const TOO_MANY_OPS: &str =
+    "more ops than the 200-op limit for one call; split the batch across calls";
 
 impl Binding for CanvasEdit {
     const NAME: &str = "wb_canvas_edit";
@@ -109,13 +112,45 @@ impl Binding for CanvasEdit {
     }
 }
 
-/// `ops`: one to 200 ops, each one [`grammar::admits`]; anything else is not
-/// judged here.
-fn ops_issues(_: &str, value: Option<&Value>) -> Vec<String> {
-    let judged = value
-        .and_then(Value::as_array)
-        .is_some_and(|ops| (1..=OPS_MAX).contains(&ops.len()) && ops.iter().all(grammar::admits));
-    if judged { Vec::new() } else { vec![UNJUDGED.to_owned()] }
+/// `ops`: one to 200 ops, each judged by [`grammar::judge`] and the refused
+/// ones' issues in order. A list past 200 is judged only when every op is
+/// admitted, and an object with a `length` not at all.
+fn ops_issues(path: &str, value: Option<&Value>) -> Vec<String> {
+    let bounds = |length: usize, what: &str| {
+        length_issue(path, (1, OPS_MAX), length, what, Some(TOO_MANY_OPS))
+    };
+    let unjudged = || vec![UNJUDGED.to_owned()];
+    let ops = match value {
+        Some(Value::Array(ops)) => ops,
+        Some(Value::String(text)) => {
+            let units = super::input::characters(text);
+            return std::iter::once(expected(path, "array", value))
+                .chain(bounds(units, "string"))
+                .collect();
+        }
+        Some(Value::Object(object)) if object.contains_key("length") => return unjudged(),
+        _ => return vec![expected(path, "array", value)],
+    };
+    let verdicts: Vec<grammar::Verdict> = ops
+        .iter()
+        .enumerate()
+        .map(|(at, op)| grammar::judge(&joined(path, &at.to_string()), op))
+        .collect();
+    if verdicts.contains(&grammar::Verdict::Unjudged) {
+        return unjudged();
+    }
+    let refused: Vec<String> = verdicts
+        .into_iter()
+        .filter_map(|verdict| match verdict {
+            grammar::Verdict::Refused(issue) => Some(issue),
+            _ => None,
+        })
+        .collect();
+    match bounds(ops.len(), "array") {
+        Some(_) if !refused.is_empty() => unjudged(),
+        Some(issue) => vec![issue],
+        None => refused,
+    }
 }
 
 fn text(value: Option<&Value>) -> Option<String> {
@@ -151,6 +186,7 @@ fn draft(node: &Value) -> NodeDraft {
         Some("file") => {
             DraftKind::File { file: member("file").unwrap_or_default(), subpath: member("subpath") }
         }
+        Some("link") => DraftKind::Link(member("url").unwrap_or_default()),
         _ => DraftKind::Group {
             label: member("label"),
             background: member("background"),
@@ -165,7 +201,14 @@ fn draft(node: &Value) -> NodeDraft {
         width: number(node.get("width")),
         height: number(node.get("height")),
         color: color(node.get("color")),
+        facets: bucket(node.get("facets")),
     }
+}
+
+/// A facets bucket as given, in the order this binding reads it.
+fn bucket(value: Option<&Value>) -> Option<whiteboard_model::Map> {
+    let members = value.and_then(Value::as_object)?;
+    Some(members.iter().map(|(key, payload)| (key.clone(), plain(payload))).collect())
 }
 
 fn node_patch(patch: &Value) -> NodePatch {
@@ -190,6 +233,7 @@ fn drawn<End>(element: &Value, end: impl Fn(&Value) -> Option<End>) -> Drawn<Opt
             color: color(element.get("color")),
             label: text(element.get("label")),
             bends: element.get("bends").and_then(|held| bends_of(&plain(held))),
+            facets: bucket(element.get("facets")),
         },
     }
 }
@@ -208,19 +252,23 @@ fn line_end(value: &Value) -> Option<whiteboard_model::spatial::LineEnd> {
     line_end_of(&plain(value))
 }
 
-/// An op [`grammar::admits`], read into the operation's: every member the
+/// An op [`grammar::judge`] admits, read into the operation's: every member the
 /// grammar holds to be there is read as given.
 fn op_of(op: &Value) -> CanvasOp {
     let member = |name: &str| op.get(name).unwrap_or(&Value::Null);
     let locked = || member("locked").as_bool().unwrap_or(false);
     let id = || text(Some(member("id"))).unwrap_or_default();
     match member("op").as_str().unwrap_or_default() {
-        "node.add" => {
-            CanvasOp::NodeAdd { node: draft(member("node")), within: text(op.get("within")) }
-        }
-        "node.patch" => {
-            CanvasOp::NodePatch { target: target(op), patch: node_patch(member("patch")) }
-        }
+        "node.add" => CanvasOp::NodeAdd {
+            node: draft(member("node")),
+            within: text(op.get("within")),
+            stencil: text(op.get("stencil")),
+        },
+        "node.patch" => CanvasOp::NodePatch {
+            target: target(op),
+            patch: node_patch(member("patch")),
+            stencil: text(op.get("stencil")),
+        },
         "node.splice" => CanvasOp::NodeSplice {
             id: id(),
             start_line: member("startLine").as_f64().unwrap_or_default(),
