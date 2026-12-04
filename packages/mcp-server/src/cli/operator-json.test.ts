@@ -1,5 +1,5 @@
 // The operator commands' `--json` stdout is a scripting contract
-// (docs/how-to/self-host-with-docker.md): one declaration per command, and a
+// (docs/how-to-guides/self-host-with-docker.md): one declaration per command, and a
 // payload must survive being written and read back through it.
 import { describe, expect, it } from 'vitest'
 import { searchFetchModelOutputSchema } from '../shared/api-contracts/search-fetch-model.js'

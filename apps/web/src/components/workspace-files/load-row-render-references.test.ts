@@ -190,7 +190,7 @@ const pictureCanvas: SpatialCanvas = {
   edges: [],
 }
 
-// The limits `docs/how-to/choose-a-theme.md` states, so a change to either
+// The limits `docs/how-to-guides/choose-a-theme.md` states, so a change to either
 // in `row-references.ts` fails here until the page says it too.
 const ROW_IMAGE_MAX_BYTES = 256 * 1024
 const ROW_IMAGES_MAX_BYTES = 512 * 1024

@@ -764,7 +764,7 @@ Empty is the normal answer. What the report means differs by format:
 | SVG | Nothing yet — the file still carries them as `<text>`, and any viewer whose own system has the face renders them correctly. The report is what a PNG of this file would lose. |
 
 Fix it by installing a font for the script:
-[install-fonts-for-export](../how-to/install-fonts-for-export.md).
+[install-fonts-for-export](../how-to-guides/install-fonts-for-export.md).
 
 **The web editor's own exports are a separate question.** They are rendered in
 the browser, not by the daemon, so they use the browser's fonts and the report
@@ -777,8 +777,8 @@ doing even when the on-screen canvas looks fine.
 A board whose boxes or edges carry scoped tags exports with its **legend** under the
 drawing, at its left edge, whenever the board's colours follow a key, exactly as the editor
 shows it (see
-[organize with tags](../how-to/organize-with-tags.md#read-the-legend)). When the workspace
-declares a [tag library](../how-to/organize-with-tags.md#declare-the-vocabulary) — the document
+[organize with tags](../how-to-guides/organize-with-tags.md#read-the-legend)). When the workspace
+declares a [tag library](../how-to-guides/organize-with-tags.md#declare-the-vocabulary) — the document
 at `tags` — a box or an edge carrying a value the library colours, and having no colour of its
 own, is drawn in the declared colour by `wb_scene_render` and by the daemon's `POST …/export`
 and `POST …/export-svg` alike, so the legend lists the key by declaration rather than by
@@ -788,7 +788,7 @@ library, and a workspace without one exports as stored.
 ## Themes and `style`
 
 A canvas may name a theme in its `visual.theme/v0` facet (bundled: `visual.sketch`,
-`visual.neon`; see [choose-a-theme](../how-to/choose-a-theme.md)). Whether a render honours it
+`visual.neon`; see [choose-a-theme](../how-to-guides/choose-a-theme.md)). Whether a render honours it
 is the caller's choice, through one `style` field with one meaning everywhere it appears:
 
 | `style` | draws |
@@ -906,7 +906,7 @@ the last part of its path (`gaiyo.md` for `notes/gaiyo`).
 
 **Import** reads the same two sources back: `.md`/`.markdown` through the OKF parser
 (frontmatter optional) and `.canvas`/`.json` through the JSON Canvas parser, creating one
-document per file; see [Export and import a document](../how-to/export-and-import-a-document.md#bring-a-file-in).
+document per file; see [Export and import a document](../how-to-guides/export-and-import-a-document.md#bring-a-file-in).
 
 **Copy as JSON Canvas** (same menu) puts the extended-mode JSON Canvas
 document on the clipboard as plain text — the quickest way to hand the exact

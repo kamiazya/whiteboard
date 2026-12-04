@@ -38,7 +38,7 @@ function pageKeys(page: string, lead: RegExp): string[] {
     .filter((key) => key !== '')
 }
 
-const page = read('docs/how-to/view-canvas-in-chat.md')
+const page = read('docs/how-to-guides/view-canvas-in-chat.md')
 const output = schemaKeys('packages/server-core/src/tools/canvas-view.ts', 'canvasViewOutputSchema')
 const reference = schemaKeys(
   'packages/canvas-render/src/references/wire-schema.ts',

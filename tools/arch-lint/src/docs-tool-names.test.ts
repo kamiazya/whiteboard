@@ -51,7 +51,7 @@ describe('prose names only tools the server registers', () => {
     expect(surface).toEqual(
       expect.arrayContaining([
         'README.md',
-        'docs/how-to/organize-with-tags.md',
+        'docs/how-to-guides/organize-with-tags.md',
         'docs/explanation/architecture.md',
         'skills/drawing-visuals/SKILL.md',
       ]),

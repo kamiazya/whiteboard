@@ -54,7 +54,7 @@ export { readValue } from './engine/read-value.js'
 export { openStandalone, type StandaloneRecord } from './engine/standalone.js'
 export type { CrdtEngine } from './engine/types.js'
 export { isEngineTrap } from './engine-trap.js'
-export { type EnvelopeKindBreach, envelopeKindBreach, statedKindSplit } from './envelope-kind.js'
+export { type EnvelopeKindBreach, envelopeKindBreach } from './envelope-kind.js'
 export {
   DEFAULT_FILE_GRACE_MS,
   type FileReferenceHolder,
