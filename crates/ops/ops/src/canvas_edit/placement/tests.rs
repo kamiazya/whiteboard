@@ -233,11 +233,9 @@ fn a_group_is_unplaceable_where_a_step_no_longer_moves_a_coordinate() {
     // At 5e16 a step still moves a coordinate (its spacing is 8), where
     // forty times it would not.
     assert_eq!(unplaceable_within("g", &r(5e16, 5e16, 1.0, 1.0), &[(10.0, 10.0)]), None);
-    assert_eq!(
-        unplaceable_within("g", &r(0.0, 0.0, 1.0, 1.0), &[(1.0, 1.0)]),
-        None,
-        "a step of one"
-    );
+    // A node of no size still steps: the gutter alone moves each slot.
+    let none = unplaceable_within("g", &r(0.0, 0.0, 1.0, 1.0), &[(0.0, 0.0)]);
+    assert_eq!(none, None, "a node of no size");
     assert_eq!(unplaceable_within("g", &r(1e21, 0.0, 1.0, 1.0), &[]), None, "nothing to place");
     let far = |x: f64, y: f64| unplaceable_within("g", &r(x, y, 1.0, 1.0), &[(10.0, 10.0)]);
     let said = "group \"g\" at (0, 1e+21) is too far from the origin to place nodes inside it: at that magnitude adding a node's size does not move a coordinate. Give the node explicit x/y, or move the group nearer the origin";
