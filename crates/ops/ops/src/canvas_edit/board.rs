@@ -3,13 +3,14 @@
 //! what it was not told, and the selectors every op resolves its target by.
 
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use whiteboard_model::frames::frame_holds;
 use whiteboard_model::node_content::is_frame;
 use whiteboard_model::spatial::{CanvasEdge, CanvasLine, SpatialCanvas, SpatialNode};
 use whiteboard_ports::Touched;
 
+use super::placement::{Meter, Rect, WORK_PER_BATCH};
 use super::{Halt, Placed, Target, refused};
 
 /// `CANVAS_MAX_NODES`: also how many nodes a batch's patches may reach.
@@ -17,7 +18,7 @@ pub(super) const CANVAS_MAX_NODES: usize = 2000;
 /// `CANVAS_MAX_EDGES_AND_LINES`.
 const CANVAS_MAX_EDGES_AND_LINES: usize = 2000;
 /// The gap the cursor leaves between nodes, and below what is there.
-const GUTTER: f64 = 40.0;
+pub(super) const GUTTER: f64 = 40.0;
 /// How many auto-placed nodes go in a row before the next one wraps.
 const COLUMNS: usize = 4;
 
@@ -94,6 +95,25 @@ fn prevailing_width(nodes: &[SpatialNode]) -> Option<f64> {
     best.map(|(width, _)| width)
 }
 
+/// A group this batch put at the cursor: the size it was given (a default is
+/// not a choice), and whether it has since been placed around members.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Unplaced {
+    pub(super) width: Option<f64>,
+    pub(super) height: Option<f64>,
+    pub(super) placed: bool,
+}
+
+/// A node's box.
+pub(super) const fn rect_of(node: &SpatialNode) -> Rect {
+    Rect { x: node.x, y: node.y, width: node.width, height: node.height }
+}
+
+/// `enclosedBy`: strict containment in a group's box, the group excluded.
+pub(super) fn enclosed_by(group: &SpatialNode, node: &SpatialNode) -> bool {
+    node.id != group.id && frame_holds(group, node)
+}
+
 /// The first `<prefix><n>` nobody has taken.
 pub(super) fn mint(taken: &[&str], prefix: &str) -> String {
     (1_u64..=u64::MAX)
@@ -120,6 +140,12 @@ pub(super) struct Board {
     pub(super) tidied: bool,
     /// How many nodes the batch's patches have reached between them.
     pub(super) patched: usize,
+    /// Groups the batch put at the cursor, by id.
+    pub(super) placed_by_cursor: BTreeMap<String, Unplaced>,
+    /// How many nodes the batch has placed inside groups.
+    pub(super) placed_inside: usize,
+    /// What the batch's placements inside groups may still spend.
+    pub(super) meter: Meter,
 }
 
 impl Board {
@@ -142,6 +168,9 @@ impl Board {
             cursor: Cursor::default(),
             tidied: false,
             patched: 0,
+            placed_by_cursor: BTreeMap::new(),
+            placed_inside: 0,
+            meter: Meter::new(WORK_PER_BATCH),
         }
     }
 
@@ -188,11 +217,20 @@ impl Board {
 
     /// The ids of the nodes strictly inside `group`, the group excluded.
     fn inside(&self, group: &SpatialNode) -> Vec<String> {
-        self.nodes
-            .iter()
-            .filter(|node| node.id != group.id && frame_holds(group, node))
-            .map(|node| node.id.clone())
-            .collect()
+        self.nodes.iter().filter(|node| enclosed_by(group, node)).map(|n| n.id.clone()).collect()
+    }
+
+    /// Whether `id` is a group this batch put at the cursor and has not yet
+    /// placed around anything.
+    pub(super) fn unsettled(&self, id: &str) -> bool {
+        self.placed_by_cursor.get(id).is_some_and(|given| !given.placed)
+    }
+
+    /// A node replaced by its new self, wherever it stands.
+    pub(super) fn replace(&mut self, next: SpatialNode) {
+        if let Some(held) = self.nodes.iter_mut().find(|node| node.id == next.id) {
+            *held = next;
+        }
     }
 
     /// `nodeTargets`: the node ids one target selects, in canvas order; never

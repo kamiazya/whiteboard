@@ -38,20 +38,17 @@ const C: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
 ///
 /// Arguments this binding does not judge: a stencil (resolved through the
 /// workspace's library), facets on an op, a link node (whose URL Zod judges),
-/// a proposal's id or author, and the SDK's refusals of ops no recording
-/// words. A proposal, by default and asked for. A text node, which a
+/// and the SDK's refusals of ops no recording words. A text node, which a
 /// measurer sizes and judges (the measurement port is an open owner
-/// decision). A node placed inside a group and `region.set`, whose in-group
-/// packer is not ported. A batch that changes two roots of the document
+/// decision). A batch that changes two roots of the document
 /// (nodes and edges, nodes and their locks, or the kind an unkinded board is
-/// claimed with and its locks), whose write order is an open owner decision. And a board whose facets hold several keys, which npm
+/// claimed with and its locks or a proposal), whose write order is an open
+/// owner decision. And a board whose facets hold several keys, which npm
 /// loro's hash map orders.
 const PENDING: &[&str] = &[
     "a stencil",
     "facets on an edge",
     "a link node",
-    "a proposal id",
-    "an author",
     "ops that are no list",
     "no ops",
     "an op this tool does not take",
@@ -59,10 +56,8 @@ const PENDING: &[&str] = &[
     "a facets stored in an order only npm loro knows",
     "a text node, which a measurer sizes",
     "a text node resized, which a measurer judges",
-    "a node placed inside a group",
-    "a region set",
-    "a proposal by default",
-    "a proposal asked for",
+    "a region set dropping a member and its edge, two roots",
+    "a proposal on a board that states no kind, two roots",
     "a lock on a board that states no kind, two roots",
     "a node its edges go with",
     "a lock and a move, two roots",
@@ -309,6 +304,7 @@ fn viewport(ports: &Fakes, from: usize) -> Value {
 fn held_pending(ports: &Fakes, answer: &Value, requested: usize, case: &str) {
     let message = &answer["error"]["message"];
     assert_eq!(message, &json!("Tool wb_canvas_edit not found"), "{case} is pending");
+    assert_eq!(answer["error"]["code"], json!(-32602), "{case}: as invalid params");
     assert_eq!(activity(ports), json!([]), "{case}: a pending call told no page");
     assert_eq!(viewport(ports, requested), json!([]), "{case}: and moved no viewport");
     assert_eq!(written(ports), json!([]), "{case}: a pending call reported no write");
@@ -321,13 +317,13 @@ fn every_recorded_call_is_answered_as_the_daemon_answered_it() {
     let before: Value = serde_json::from_str(lines.next().expect("a start")).expect("JSON");
     let identity =
         Identity { name: "whiteboard".into(), version: "0".into(), instructions: String::new() };
-    let held = fakes(&record);
-    let ports = &held;
+    let ports = &fakes(&record);
     let server = Server::new(identity, OpsCatalogue::new(ports));
     let mut expected = [doubles(&before["records"][W]), doubles(&before["records"][C])];
     held_to(ports, &expected, 0, "before any call");
     held_to(ports, &expected, 1, "before any call");
     let (mut answered, mut pending, mut edited, mut followed) = (0, 0, 0, 0);
+    let mut seen: Vec<String> = Vec::new();
     for (id, line) in lines.enumerate() {
         let row: Value = serde_json::from_str(line).expect("a JSON row");
         let case = row["case"].as_str().expect("a case");
@@ -343,6 +339,7 @@ fn every_recorded_call_is_answered_as_the_daemon_answered_it() {
             held_pending(ports, &answer, requested, case);
             held_to(ports, &expected, addressed, case);
             pending += 1;
+            seen.push(case.to_owned());
             continue;
         }
         assert_eq!(answer["result"], row["answer"], "{case}");
@@ -357,6 +354,10 @@ fn every_recorded_call_is_answered_as_the_daemon_answered_it() {
         edited += usize::from(row["answer"]["structuredContent"]["snapshot"].is_object());
         followed += usize::from(row["viewport"].as_array().is_some_and(|told| !told.is_empty()));
     }
-    assert_eq!((answered, pending), (95, 20), "the recording's calls, answered and pending");
-    assert_eq!((edited, followed), (42, 25), "the calls that edited, and those that moved a view");
+    assert_eq!((answered, pending), (134, 16), "the recording's calls, answered and pending");
+    seen.sort_unstable();
+    let mut named: Vec<&str> = PENDING.to_vec();
+    named.sort_unstable();
+    assert_eq!(seen, named, "every pending case replayed exactly once");
+    assert_eq!((edited, followed), (64, 36), "the calls that edited, and those that moved a view");
 }

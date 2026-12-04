@@ -1,7 +1,9 @@
 //! One handler per op (`CANVAS_EDIT_HANDLERS`), each applied to the board
 //! and refused by the sentence the TypeScript's handler throws.
 
+mod groups;
 mod nodes;
+mod region;
 mod tidy;
 
 use std::collections::BTreeSet;
@@ -44,7 +46,9 @@ pub(super) fn apply(board: &mut Board, op: &CanvasOp, index: usize) -> Result<()
         CanvasOp::NodeLock { target, locked } => lock_nodes(board, target, *locked),
         CanvasOp::EdgeLock { target, locked } => lock_edges(board, target, *locked),
         CanvasOp::Tidy { scope, within } => tidy::tidy(board, scope.as_deref(), within.as_deref()),
-        CanvasOp::RegionSet => Err(Stop::Pending(CanvasEditPending::Placement)),
+        CanvasOp::RegionSet { within, nodes, edges } => {
+            region::set(board, &region::Region { within, nodes, edges: edges.as_deref() })
+        }
     };
     step.map_err(|stop| match stop {
         Stop::Refused(detail) => refused(index, op.name(), detail),

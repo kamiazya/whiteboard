@@ -4,22 +4,27 @@
  * The record is CUMULATIVE: each call is answered over the records the calls
  * before it left. So the calls are in two runs. First, every call the Rust
  * ops layer answers: the refusals (which move nothing), then the edits, each
- * of which changes one root of one board. Then, last, the calls it leaves
- * pending — a proposal, a text node a measurer would size, a placement inside
- * a group, a stencil, a write that changes several roots of a document at
- * once, facets only npm loro's hash map orders — several of which the
- * TypeScript answers by writing; a call after them would read a record the
- * Rust side never wrote.
+ * of which changes one root of one board, then the proposals and the
+ * placements inside groups (`canvas-edit.oracle-calls-groups.ts`). Then,
+ * last, the calls it leaves pending — a text node a measurer would size, a
+ * stencil, a write that changes several roots of a document at once, facets
+ * only npm loro's hash map orders — several of which the TypeScript answers
+ * by writing; a call after them would read a record the Rust side never
+ * wrote.
  */
 
-type Message = Record<string, unknown>
-
-const W = '01ARZ3NDEKTSV4RRFFQ69G5FAV'
-const C = '01ARZ3NDEKTSV4RRFFQ69G5FAW'
-const NOTHING = '01BX5ZZKBKACTAV9WEVGEMMVRZ'
-
-type Ids = Record<string, string>
-type Asked = [string, Message | undefined]
+import {
+  type Asked,
+  at,
+  C,
+  crowdOf,
+  type Ids,
+  type Message,
+  NOTHING,
+  on,
+  W,
+} from './canvas-edit.oracle-board.js'
+import { groupCalls } from './canvas-edit.oracle-calls-groups.js'
 
 /** The board's documents, created in one batch. */
 export const documentsForTests: Message[] = [
@@ -131,29 +136,6 @@ export function crowdBatchesForTests(): Message[][] {
   }
   return batches
 }
-
-const at = (ids: Ids, path: string): string => ids[path] ?? ''
-
-/** A batch, applied, on one of the boards `ids` names. */
-const on =
-  (ids: Ids, path: string) =>
-  (ops: Message[], more: Message = {}): Message => ({
-    workspaceId: W,
-    documentId: at(ids, path),
-    mode: 'apply',
-    ops,
-    ...more,
-  })
-
-/** A batch, applied, on the crowd's board. */
-const crowdOf =
-  (crowded: Ids) =>
-  (ops: Message[]): Message => ({
-    workspaceId: C,
-    documentId: at(crowded, 'crowded'),
-    mode: 'apply',
-    ops,
-  })
 
 /** The calls that refuse, each over a board as the build left it (1). */
 function refusals1(ids: Ids, _crowded: Ids): Asked[] {
@@ -648,8 +630,6 @@ function pending1(ids: Ids, _crowded: Ids): Asked[] {
       'a link node',
       board([{ op: 'node.add', node: { type: 'link', url: 'https://example.com/b' } }]),
     ],
-    ['a proposal id', board([{ op: 'tidy' }], { proposalId: 'p1' })],
-    ['an author', board([{ op: 'tidy' }], { author: 'claude-code/2.1' })],
     ['ops that are no list', board([{ op: 'tidy' }], { ops: 'tidy' })],
     ['no ops', board([])],
     ['an op this tool does not take', board([{ op: 'comment.add', id: 'x' }])],
@@ -674,10 +654,9 @@ function pending1(ids: Ids, _crowded: Ids): Asked[] {
       board([{ op: 'node.patch', id: 't1', patch: { width: 90 } }]),
     ],
     [
-      'a node placed inside a group',
-      board([{ op: 'node.add', node: { type: 'file', file: 'in.md' }, within: 'g1' }]),
+      'a region set dropping a member and its edge, two roots',
+      board([{ op: 'region.set', within: 'g1', nodes: ['m1'] }]),
     ],
-    ['a region set', board([{ op: 'region.set', within: 'g1', nodes: ['m1'] }])],
   ]
 }
 
@@ -686,16 +665,13 @@ function pending2(ids: Ids, _crowded: Ids): Asked[] {
   const board = on(ids, 'board')
   return [
     [
-      'a proposal by default',
+      'a proposal on a board that states no kind, two roots',
       {
         workspaceId: W,
-        documentId: at(ids, 'board'),
-        ops: [{ op: 'node.patch', id: 't1', patch: { x: 5 } }],
+        documentId: at(ids, 'unclaimed'),
+        mode: 'propose',
+        ops: [{ op: 'node.patch', id: 'u1', patch: { x: 3 } }],
       },
-    ],
-    [
-      'a proposal asked for',
-      board([{ op: 'node.patch', id: 't1', patch: { x: 5 } }], { mode: 'propose' }),
     ],
     [
       'a lock on a board that states no kind, two roots',
@@ -741,6 +717,7 @@ export function calls(record: Message): Asked[] {
     ...edits5(ids, crowded),
     ...edits6(ids, crowded),
     ...edits7(ids, crowded),
+    ...groupCalls(ids, crowded),
     ...pending1(ids, crowded),
     ...pending2(ids, crowded),
   ]

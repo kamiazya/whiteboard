@@ -20,6 +20,7 @@ use whiteboard_ops::{
 };
 
 use super::Binding;
+use super::body_edit::fields;
 use super::canvas_snapshot::snapshot_json;
 use super::document_list::WORKSPACE_ADDRESS;
 use super::facet_set::plain;
@@ -48,8 +49,8 @@ impl Binding for CanvasEdit {
                 kind: Kind::Checked(Checked { issues: ops_issues, aborts: None }),
             },
             Field { name: "mode", kind: Kind::Choice(&["apply", "propose"]) },
-            Field { name: "proposalId", kind: Kind::Checked(UNREAD) },
-            Field { name: "author", kind: Kind::Checked(UNREAD) },
+            Field { name: "proposalId", kind: Kind::Checked(fields::PROPOSAL_ID) },
+            Field { name: "author", kind: Kind::Checked(fields::AUTHOR) },
             Field { name: "follow", kind: Kind::Flag },
         ],
         refine: None,
@@ -66,6 +67,8 @@ impl Binding for CanvasEdit {
                 Some(_) => Some(CanvasEditMode::Propose),
                 None => None,
             },
+            proposal_id: text(arguments.get("proposalId")),
+            author: text(arguments.get("author")),
             follow: arguments.get("follow").and_then(Value::as_bool).unwrap_or(true),
         }
     }
@@ -88,25 +91,23 @@ impl Binding for CanvasEdit {
             ])
         });
         let applied = f64::from(u32::try_from(edited.applied).unwrap_or(u32::MAX));
-        Some(Json::Object(vec![
+        let mut members = vec![
             ("documentId", Json::Text(edited.document_id.clone())),
             ("applied", Json::Number(applied)),
             ("touched", touched),
             ("geometry", Json::List(geometry.collect())),
             ("snapshot", snapshot_json(&edited.snapshot)),
-        ]))
+        ];
+        if let Some(proposal) = &edited.proposed {
+            members.push(("proposed", Json::Plain(proposal.clone())));
+        }
+        Some(Json::Object(members))
     }
 
     fn unjudged(refusal: &str) -> bool {
         refusal.contains(UNJUDGED)
     }
 }
-
-/// A member no ported verb reads: absent, or not judged here.
-const UNREAD: Checked = Checked {
-    issues: |_, value| value.map(|_| UNJUDGED.to_owned()).into_iter().collect(),
-    aborts: None,
-};
 
 /// `ops`: one to 200 ops, each one [`grammar::admits`]; anything else is not
 /// judged here.
@@ -119,6 +120,12 @@ fn ops_issues(_: &str, value: Option<&Value>) -> Vec<String> {
 
 fn text(value: Option<&Value>) -> Option<String> {
     value.and_then(Value::as_str).map(str::to_owned)
+}
+
+/// A list of ids, as the grammar holds it to be.
+fn ids(value: Option<&Value>) -> Option<Vec<String>> {
+    let items = value.and_then(Value::as_array)?;
+    Some(items.iter().filter_map(Value::as_str).map(str::to_owned).collect())
 }
 
 fn number(value: Option<&Value>) -> Option<f64> {
@@ -229,13 +236,11 @@ fn op_of(op: &Value) -> CanvasOp {
         "line.remove" => CanvasOp::LineRemove(id()),
         "node.lock" => CanvasOp::NodeLock { target: target(op), locked: locked() },
         "edge.lock" => CanvasOp::EdgeLock { target: target(op), locked: locked() },
-        "tidy" => CanvasOp::Tidy {
-            scope: op
-                .get("scope")
-                .and_then(Value::as_array)
-                .map(|scope| scope.iter().filter_map(Value::as_str).map(str::to_owned).collect()),
-            within: text(op.get("within")),
+        "tidy" => CanvasOp::Tidy { scope: ids(op.get("scope")), within: text(op.get("within")) },
+        _ => CanvasOp::RegionSet {
+            within: text(op.get("within")).unwrap_or_default(),
+            nodes: ids(op.get("nodes")).unwrap_or_default(),
+            edges: ids(op.get("edges")),
         },
-        _ => CanvasOp::RegionSet,
     }
 }

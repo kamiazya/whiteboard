@@ -8,7 +8,6 @@ use whiteboard_api_contracts::Refusal;
 use whiteboard_model::Value;
 use whiteboard_model::crdt::{Write, WriterName};
 
-use super::BodyEditInput;
 use crate::content::field;
 use crate::text_refusal::phrase;
 
@@ -30,7 +29,7 @@ fn changes(proposal: &Value) -> &[Value] {
 }
 
 /// The stored proposal under `id`.
-pub(super) fn find<'v>(held: &'v [Value], id: &str) -> Option<&'v Value> {
+pub(crate) fn find<'v>(held: &'v [Value], id: &str) -> Option<&'v Value> {
     held.iter().find(|proposal| text(proposal, "id") == Some(id))
 }
 
@@ -54,26 +53,34 @@ fn open_in(changes: &[Value]) -> usize {
     changes.iter().filter(|change| text(change, "status") == Some("open")).count()
 }
 
+/// What a call asks of the proposal it writes: the id to write under, and
+/// who it is by.
+#[derive(Clone, Copy)]
+pub(crate) struct Asked<'a> {
+    pub(crate) id: Option<&'a str>,
+    pub(crate) author: Option<&'a str>,
+}
+
 /// The proposal a call writes: its own fields, which a continuation keeps
 /// from the proposal it continues, so a batch that took several calls names
 /// the call that opened it.
-pub(super) struct Stored {
-    pub(super) id: String,
+pub(crate) struct Stored {
+    pub(crate) id: String,
     author: Option<String>,
     created_at: String,
 }
 
 impl Stored {
-    pub(super) fn of(
-        input: &BodyEditInput,
+    pub(crate) fn of(
+        asked: Asked<'_>,
         continuing: Option<&Value>,
         held: &[Value],
         now: &str,
     ) -> Self {
         let kept = |key: &str| continuing.and_then(|proposal| text(proposal, key));
         Self {
-            id: input.proposal_id.clone().unwrap_or_else(|| mint(held)),
-            author: kept("author").map(str::to_owned).or_else(|| input.author.clone()),
+            id: asked.id.map_or_else(|| mint(held), str::to_owned),
+            author: kept("author").or(asked.author).map(str::to_owned),
             created_at: kept("createdAt").unwrap_or(now).to_owned(),
         }
     }
@@ -81,7 +88,7 @@ impl Stored {
     /// Refuses a write that leaves the document holding more open changes
     /// than it may, counted across every proposal it holds: a change written
     /// under an id the proposal holds replaces it.
-    pub(super) fn refuse_growth(&self, held: &[Value], added: &[Value]) -> Result<(), Refusal> {
+    pub(crate) fn refuse_growth(&self, held: &[Value], added: &[Value]) -> Result<(), Refusal> {
         let before: usize = held.iter().map(|proposal| open_in(changes(proposal))).sum();
         let own = find(held, &self.id).map_or(&[][..], changes);
         let written: HashSet<&str> = added.iter().filter_map(|c| text(c, "id")).collect();
@@ -104,7 +111,7 @@ impl Stored {
     }
 
     /// The proposal written, carrying only this call's changes.
-    pub(super) fn write(&self, changes: Vec<Value>) -> Write {
+    pub(crate) fn write(&self, changes: Vec<Value>) -> Write {
         let mut proposal = vec![("id".to_owned(), Value::String(self.id.clone()))];
         if let Some(author) = &self.author {
             proposal.push(("author".to_owned(), Value::String(author.clone())));

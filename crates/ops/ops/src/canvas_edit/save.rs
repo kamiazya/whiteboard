@@ -1,8 +1,8 @@
 //! What a batch writes (`commitBatch`), and the write kept: the kind an
-//! unkinded document is claimed with, every node's and every edge's lock
-//! as the batch left it, then the canvas reconciled against what was loaded,
-//! applied to a copy of the document and stored as the content its node
-//! holds.
+//! unkinded document is claimed with (which a proposal writes too), every
+//! node's and every edge's lock as the batch left it, then the canvas
+//! reconciled against what was loaded, applied to a copy of the document and
+//! stored as the content its node holds.
 
 use whiteboard_api_contracts::Refusal;
 use whiteboard_model::Value;
@@ -32,18 +32,17 @@ fn lock(op: WriterName, id: &str, locked: bool) -> Write {
     Write { op, args: Value::Map(args) }
 }
 
-/// The batch's writes, in the order the TypeScript's session takes them.
-pub(super) fn writes(
-    loaded: &SpatialCanvas,
-    after: &SpatialCanvas,
-    board: &Board,
-    kinded: bool,
-) -> Vec<Write> {
+/// `claimSpatialDocument`'s write: the kind a document that states none is
+/// claimed with.
+pub(super) fn claim(kinded: bool) -> Option<Write> {
+    let kind = vec![("kind".to_owned(), Value::String("spatial".to_owned()))];
+    (!kinded).then_some(Write { op: WriterName::WriteDocumentKind, args: Value::Map(kind) })
+}
+
+/// The batch's writes after the claim, in the order the TypeScript's
+/// session takes them: every lock, then the canvas reconciled.
+pub(super) fn writes(loaded: &SpatialCanvas, after: &SpatialCanvas, board: &Board) -> Vec<Write> {
     let mut writes = Vec::new();
-    if !kinded {
-        let kind = vec![("kind".to_owned(), Value::String("spatial".to_owned()))];
-        writes.push(Write { op: WriterName::WriteDocumentKind, args: Value::Map(kind) });
-    }
     for node in &after.nodes {
         writes.push(lock(WriterName::SetNodeLock, &node.id, board.node_locked(&node.id)));
     }
