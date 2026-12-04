@@ -7,7 +7,9 @@
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen_test::wasm_bindgen_test as test;
 
-use super::{Meter, Rect, bucket_span, outside_detail, overlaps, place_within, unplaceable_within};
+use super::{
+    Meter, Rect, Taken, bucket_span, outside_detail, overlaps, place_within, unplaceable_within,
+};
 
 const fn r(x: f64, y: f64, width: f64, height: f64) -> Rect {
     Rect { x, y, width, height }
@@ -261,4 +263,21 @@ fn a_node_outside_a_group_is_told_each_edge_it_is_over() {
     assert!(top.contains(": top edge -1 is above the group's 0. The group"), "{top}");
     let level = outside_detail("n", (-1.0, 0.0), ("g", 0.0, 0.0));
     assert!(!level.contains("top edge"), "{level}");
+}
+
+#[test]
+fn a_taken_rect_is_read_only_by_rows_its_gutter_widened_extent_reaches() {
+    // Bottom 40 + 20 + 40 = 100: bucket 0 alone, so a row in bucket 1 reads
+    // nothing of it and a row in bucket 0 reads it once.
+    let mut taken = Taken::default();
+    taken.add(r(40.0, 40.0, 50.0, 20.0));
+    assert_eq!(taken.row(100.0, (10.0, 10.0)).read, 1, "a row in its bucket");
+    assert_eq!(taken.row(600.0, (10.0, 10.0)).read, 0, "a row in the bucket after");
+    // Bottom 440 + 20 + 40 = 500 still ends in bucket 0; its top less the
+    // gutter does too.
+    taken.add(r(40.0, 440.0, 50.0, 20.0));
+    assert_eq!(taken.row(600.0, (10.0, 10.0)).read, 0, "neither reaches bucket 1");
+    // Bottom 460 + 20 + 40 = 520 reaches bucket 1.
+    taken.add(r(40.0, 460.0, 50.0, 20.0));
+    assert_eq!(taken.row(600.0, (10.0, 10.0)).read, 1, "its gutter reaches bucket 1");
 }
