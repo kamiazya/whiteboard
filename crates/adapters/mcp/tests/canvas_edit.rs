@@ -399,9 +399,13 @@ fn a_workspace_keeping_a_stencil_library_leaves_what_would_read_it_pending() {
         "stencil": "visual.queue" }]);
     let taking = json!([{ "op": "node.add", "node": { "type": "group",
         "facets": { "visual.stencil/v0": { "stencil": "visual.queue" } } } }]);
-    let answered =
-        !pending(&called(&server, "wb_canvas_edit", &on(&record, "empty", &stencilled, &apply)));
-    assert!(answered, "no library: the stencil is answered");
+    let control = called(&server, "wb_canvas_edit", &on(&record, "empty", &stencilled, &apply));
+    assert!(!pending(&control), "no library: the stencil is answered");
+    assert_eq!(control["result"]["isError"], Value::Null, "{control}");
+    assert!(
+        control["result"]["structuredContent"].to_string().contains("visual.queue"),
+        "no library: the stencil lands on the node: {control}"
+    );
     let library = json!({ "workspaceId": W,
         "ops": [{ "op": "document.create", "path": "stencils", "kind": "spatial" }] });
     let created = called(&server, "wb_workspace_edit", &library);

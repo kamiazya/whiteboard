@@ -232,14 +232,39 @@ fn drawn(value: &Value, end: fn(&Value) -> bool, draft: bool) -> bool {
 
 /// Whether a URL reaches Zod's `z.url()` as it is stored: printable ASCII,
 /// no space at either end (which the schema trims off), and no `xn--` label,
-/// the one host `url_can_parse` judges otherwise than the URL parser.
+/// the one host `url_can_parse` judges otherwise than the URL parser — looked
+/// for after percent-decoding too, since both parsers decode a host first.
 fn plain_url(text: &str) -> bool {
     let ends = |c: Option<char>| c.is_some_and(|c| c != ' ');
     text.chars().all(|c| matches!(c, ' '..='~'))
         && ends(text.chars().next())
         && ends(text.chars().last())
-        && !text.to_ascii_lowercase().contains("xn--")
+        && !percent_decoded(text).to_ascii_lowercase().contains("xn--")
         && units(text) <= LOCATION_MAX
+}
+
+/// `text` with each `%XX` escape decoded to its byte; one that is not two hex
+/// digits stays as written. Only ASCII bytes matter to the `xn--` check, so a
+/// decoded byte past ASCII is kept as a replacement character.
+fn percent_decoded(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    while let Some(&byte) = bytes.get(at) {
+        let escape = (byte == b'%')
+            .then(|| bytes.get(at + 1..at + 3))
+            .flatten()
+            .and_then(|hex| std::str::from_utf8(hex).ok())
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        if let Some(decoded) = escape {
+            out.push(if decoded.is_ascii() { char::from(decoded) } else { '\u{fffd}' });
+            at += 3;
+        } else {
+            out.push(char::from(byte));
+            at += 1;
+        }
+    }
+    out
 }
 
 /// A link's URL at `path`: admitted when the URL parser takes it, refused

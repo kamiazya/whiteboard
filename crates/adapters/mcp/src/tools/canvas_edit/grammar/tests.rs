@@ -315,6 +315,9 @@ fn a_link_is_judged_by_its_url() {
         "https://\u{e9}",
         "https://xn--a",
         "http://XN--a",
+        "https://%78%6e--a/",
+        "https://x%6E--a",
+        "https://%58N--a",
     ] {
         assert_eq!(at(unjudged), Verdict::Unjudged, "{unjudged:?}");
     }
