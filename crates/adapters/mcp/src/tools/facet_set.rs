@@ -283,7 +283,7 @@ const FACETS: Checked = Checked {
 };
 
 /// `EXTENSION_FACET_KEY_PATTERN`: `/^[a-z][a-z0-9-]*\.[a-z][a-z0-9-]*\/v[0-9]+$/`.
-fn facet_key(key: &str) -> bool {
+pub(super) fn facet_key(key: &str) -> bool {
     let name = |part: &str| {
         part.chars().next().is_some_and(|c| c.is_ascii_lowercase())
             && part.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')

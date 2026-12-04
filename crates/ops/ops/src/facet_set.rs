@@ -12,7 +12,7 @@
 //! Answered here: every refusal, and the writes that change one root of a
 //! document. What is not answered yet is [`FacetSetPending`].
 
-mod judge;
+pub(crate) mod judge;
 mod read;
 mod refuse;
 mod tags;

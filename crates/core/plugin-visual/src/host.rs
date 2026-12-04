@@ -15,7 +15,10 @@ const CONTRACT: &str = include_str!("../../../../contracts/facets/visual/visual.
 /// The plugin's theme assets by bare name, which the registry holds by id
 /// only; a layout reads their tokens from this text.
 pub const THEMES: &str = include_str!("../../../../packages/plugin-visual/src/assets/themes.json");
-const STENCILS: &str = include_str!("../../../../packages/plugin-visual/src/assets/stencils.json");
+/// The plugin's stencil assets by bare name, which the registry holds by
+/// id only; a write dressing a node reads their facets from this text.
+pub const STENCILS: &str =
+    include_str!("../../../../packages/plugin-visual/src/assets/stencils.json");
 const LUCIDE: &str =
     include_str!("../../../../packages/plugin-visual/src/assets/icons-lucide.json");
 const GLYPHS: &str =

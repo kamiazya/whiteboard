@@ -36,23 +36,14 @@ const C: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
 /// The recorded calls this crate leaves pending, each recorded last, since
 /// several of them the TypeScript answers by writing.
 ///
-/// Arguments this binding does not judge: a stencil (resolved through the
-/// workspace's library), facets on an op, a link node (whose URL Zod judges),
-/// and the SDK's refusals of ops no recording words. A text node, which a
-/// measurer sizes and judges (the measurement port is an open owner
-/// decision). A batch that changes two roots of the document
+/// A text node, which a measurer sizes and judges (the measurement port is an
+/// open owner decision). A batch that changes two roots of the document
 /// (nodes and edges, nodes and their locks, or the kind an unkinded board is
 /// claimed with and its locks or a proposal), whose write order is an open
 /// owner decision. And a board whose facets hold several keys, which npm
-/// loro's hash map orders.
+/// loro's hash map orders: the stencils recorded before these leave one on
+/// the board most of them edit.
 const PENDING: &[&str] = &[
-    "a stencil",
-    "facets on an edge",
-    "a link node",
-    "ops that are no list",
-    "no ops",
-    "an op this tool does not take",
-    "a splice whose lines run backwards",
     "a facets stored in an order only npm loro knows",
     "a text node, which a measurer sizes",
     "a text node resized, which a measurer judges",
@@ -354,10 +345,93 @@ fn every_recorded_call_is_answered_as_the_daemon_answered_it() {
         edited += usize::from(row["answer"]["structuredContent"]["snapshot"].is_object());
         followed += usize::from(row["viewport"].as_array().is_some_and(|told| !told.is_empty()));
     }
-    assert_eq!((answered, pending), (134, 16), "the recording's calls, answered and pending");
+    assert_eq!((answered, pending), (170, 9), "the recording's calls, answered and pending");
     seen.sort_unstable();
     let mut named: Vec<&str> = PENDING.to_vec();
     named.sort_unstable();
     assert_eq!(seen, named, "every pending case replayed exactly once");
-    assert_eq!((edited, followed), (64, 36), "the calls that edited, and those that moved a view");
+    assert_eq!((edited, followed), (77, 45), "the calls that edited, and those that moved a view");
+}
+
+#[cfg(test)]
+/// A server over the recording's records, before any call, and the record.
+fn fresh() -> (Value, Fakes) {
+    let record: Value =
+        serde_json::from_str(CASES.lines().next().expect("a record")).expect("JSON");
+    let ports = fakes(&record);
+    (record, ports)
+}
+
+#[cfg(test)]
+/// `arguments` called as `tool`, answered as the wire carries it.
+fn called(server: &Server<OpsCatalogue<&Fakes>>, tool: &str, arguments: &Value) -> Value {
+    let params = json!({ "name": tool, "arguments": arguments });
+    let message = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params });
+    block_on(server.handle(&message)).expect("an answer")
+}
+
+#[cfg(test)]
+fn identity() -> Identity {
+    Identity { name: "whiteboard".into(), version: "0".into(), instructions: String::new() }
+}
+
+#[cfg(test)]
+/// A batch on the recording's board at `path`.
+fn on(record: &Value, path: &str, ops: &Value, more: &Value) -> Value {
+    let mut arguments = json!({ "workspaceId": W, "documentId": record["ids"][path], "ops": ops });
+    for (key, value) in more.as_object().into_iter().flatten() {
+        arguments[key] = value.clone();
+    }
+    arguments
+}
+
+#[cfg(test)]
+fn pending(answer: &Value) -> bool {
+    answer["error"]["message"] == json!("Tool wb_canvas_edit not found")
+}
+
+#[test]
+fn a_workspace_keeping_a_stencil_library_leaves_what_would_read_it_pending() {
+    let (record, ports) = fresh();
+    let server = Server::new(identity(), OpsCatalogue::new(&ports));
+    let apply = json!({ "mode": "apply" });
+    let stencilled = json!([{ "op": "node.add", "node": { "type": "group" },
+        "stencil": "visual.queue" }]);
+    let taking = json!([{ "op": "node.add", "node": { "type": "group",
+        "facets": { "visual.stencil/v0": { "stencil": "visual.queue" } } } }]);
+    let control = called(&server, "wb_canvas_edit", &on(&record, "empty", &stencilled, &apply));
+    assert!(!pending(&control), "no library: the stencil is answered");
+    assert_eq!(control["result"]["isError"], Value::Null, "{control}");
+    assert!(
+        control["result"]["structuredContent"].to_string().contains("visual.queue"),
+        "no library: the stencil lands on the node: {control}"
+    );
+    let library = json!({ "workspaceId": W,
+        "ops": [{ "op": "document.create", "path": "stencils", "kind": "spatial" }] });
+    let created = called(&server, "wb_workspace_edit", &library);
+    assert_eq!(created["result"]["isError"], Value::Null, "{created}");
+    // Each on a board that holds no facets a stencil left, which would be
+    // pending whatever the library.
+    for (path, ops) in [("plain", &stencilled), ("board", &taking)] {
+        let answer = called(&server, "wb_canvas_edit", &on(&record, path, ops, &apply));
+        assert!(pending(&answer), "{path}: {answer}");
+    }
+    let plain = json!([{ "op": "node.add", "node": { "type": "group" }, "stencil": null }]);
+    let answer = called(&server, "wb_canvas_edit", &on(&record, "plain", &plain, &apply));
+    assert!(answer["result"]["structuredContent"].is_object(), "{answer}");
+}
+
+#[test]
+fn a_proposal_holding_facets_of_several_keys_is_pending() {
+    let (record, ports) = fresh();
+    let server = Server::new(identity(), OpsCatalogue::new(&ports));
+    let propose = json!({ "mode": "propose" });
+    let narrow = json!([{ "op": "node.add",
+        "node": { "type": "group", "facets": { "a.b/v1": 1 } } }]);
+    let answer = called(&server, "wb_canvas_edit", &on(&record, "empty", &narrow, &propose));
+    assert!(answer["result"]["structuredContent"]["proposed"].is_object(), "{answer}");
+    let stencilled = json!([{ "op": "node.add", "node": { "type": "group" },
+        "stencil": "visual.queue" }]);
+    let answer = called(&server, "wb_canvas_edit", &on(&record, "empty", &stencilled, &propose));
+    assert!(pending(&answer), "{answer}");
 }

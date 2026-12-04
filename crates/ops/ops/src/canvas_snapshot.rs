@@ -11,6 +11,8 @@
 
 mod project;
 
+use std::collections::BTreeSet;
+
 use whiteboard_api_contracts::Refusal;
 use whiteboard_model::Value;
 use whiteboard_model::crdt::QueryName;
@@ -21,6 +23,7 @@ use crate::document_get::engine::{Fault, Hosted, defined};
 use crate::document_resolve::resolve_in;
 use crate::record::open_record;
 use crate::{Contract, Operation, Ports, Row};
+pub(crate) use project::FacetOrder;
 pub use project::{
     CanvasSnapshotOutput, SNAPSHOT_MAX_EDGES, SNAPSHOT_MAX_NODES, SNAPSHOT_TEXT_MAX_CHARS, Shown,
     SnapshotEdge, SnapshotLine, SnapshotNode,
@@ -143,7 +146,7 @@ fn read(
     let edge_locks = ids(hosted.read(QueryName::EdgeLocks, &[])?)?;
     let canvas =
         project::canvas_in(&canvas).ok_or(Halt::Pending(SnapshotPending::UndecidedRead))?;
-    project::project(&input.document_id, canvas, &node_locks, &edge_locks)
+    project::project(&input.document_id, canvas, (&node_locks, &edge_locks), FacetOrder::Stored)
 }
 
 /// The snapshot of a canvas a writer holds rather than reads (the board
@@ -151,16 +154,15 @@ fn read(
 pub(crate) fn project_canvas(
     document_id: &str,
     canvas: &whiteboard_model::spatial::SpatialCanvas,
-    node_locks: &std::collections::BTreeSet<String>,
-    edge_locks: &std::collections::BTreeSet<String>,
+    (node_locks, edge_locks): (&BTreeSet<String>, &BTreeSet<String>),
+    order: FacetOrder,
 ) -> Result<CanvasSnapshotOutput, SnapshotPending> {
-    let locks = |set: &std::collections::BTreeSet<String>| set.iter().cloned().collect::<Vec<_>>();
+    let locks = |set: &BTreeSet<String>| set.iter().cloned().collect::<Vec<_>>();
     let value = whiteboard_model::canvas_value::canvas_value(canvas);
-    project::project(document_id, &value, &locks(node_locks), &locks(edge_locks)).map_err(|halt| {
-        match halt {
-            Halt::Pending(pending) => pending,
-            Halt::Refused(_) => SnapshotPending::UndecidedRead,
-        }
+    let (nodes, edges) = (locks(node_locks), locks(edge_locks));
+    project::project(document_id, &value, (&nodes, &edges), order).map_err(|halt| match halt {
+        Halt::Pending(pending) => pending,
+        Halt::Refused(_) => SnapshotPending::UndecidedRead,
     })
 }
 

@@ -1,10 +1,19 @@
 //! The ops this binding judges: an op whose every member is one the schema
-//! admits, in the shapes the ported verbs take. Anything else — a fault, or
-//! a member this binding does not read (facets, a stencil id, a link's URL,
-//! which Zod judges in words no recording holds) — is not judged here, and
-//! the call is answered as a pending tool.
+//! admits, in the shapes the ported verbs take, and the faults the SDK's
+//! words are recorded for — an item that is no object, a verb no op has, a
+//! splice whose lines run backwards and a link whose URL does not parse.
+//! Anything else is not judged here, and the call is answered as a pending
+//! tool.
+//!
+//! A facets bucket is judged only when it holds at most one key and no
+//! payload object of several: the arguments reach this binding with every
+//! object's keys sorted, where Zod keeps the order the client wrote them in.
 
 use serde_json::{Map, Value};
+use whiteboard_codec::json_canvas::url_can_parse;
+
+use super::super::facet_set::facet_key;
+use super::super::input::{at, expected, joined};
 
 /// `ID_MAX_CHARS`.
 const ID_MAX: usize = 256;
@@ -22,6 +31,40 @@ const BENDS_MAX: usize = 64;
 const SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 
 type Object = Map<String, Value>;
+
+/// What the grammar makes of one op.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Verdict {
+    Admitted,
+    /// Refused, in the SDK's words.
+    Refused(String),
+    /// A fault, or a member, this binding does not judge.
+    Unjudged,
+}
+
+impl From<bool> for Verdict {
+    fn from(admitted: bool) -> Self {
+        if admitted { Self::Admitted } else { Self::Unjudged }
+    }
+}
+
+/// The verbs, in the order the schema's discriminated union names them.
+const VERBS: [&str; 14] = [
+    "node.add",
+    "node.patch",
+    "node.splice",
+    "node.remove",
+    "edge.add",
+    "edge.patch",
+    "edge.remove",
+    "line.add",
+    "line.patch",
+    "line.remove",
+    "node.lock",
+    "edge.lock",
+    "tidy",
+    "region.set",
+];
 
 /// Every member of `object` is one of `names`.
 fn only(object: &Object, names: &[&str]) -> bool {
@@ -148,29 +191,104 @@ fn dressing(element: &Object) -> bool {
         && optional(element, "bends", bends)
 }
 
+/// A facets bucket this binding reads: a record of facet keys, at most one,
+/// whose payload holds no object of several keys and no `__proto__`.
+fn facets(value: &Value) -> bool {
+    value.as_object().is_some_and(|bucket| {
+        bucket.len() <= 1 && bucket.keys().all(|key| facet_key(key)) && bucket.values().all(narrow)
+    })
+}
+
+/// A value whose every object holds at most one key, none of them `__proto__`.
+fn narrow(value: &Value) -> bool {
+    match value {
+        Value::Object(members) => {
+            members.len() <= 1
+                && members.iter().all(|(key, held)| key != "__proto__" && narrow(held))
+        }
+        Value::Array(items) => items.iter().all(narrow),
+        _ => true,
+    }
+}
+
 /// An edge or line draft, or a patch of one (`ends` absent allowed).
 fn drawn(value: &Value, end: fn(&Value) -> bool, draft: bool) -> bool {
     let Some(element) = object(value) else { return false };
     let names: &[&str] = if draft {
-        &["id", "from", "to", "color", "label", "bends"]
+        &["id", "from", "to", "color", "label", "bends", "facets"]
     } else {
-        &["from", "to", "color", "label", "bends"]
+        &["from", "to", "color", "label", "bends", "facets"]
     };
     let ends = ["from", "to"].iter().all(|name| match element.get(*name) {
         Some(held) => end(held),
         None => !draft,
     });
-    only(element, names) && ends && optional(element, "id", new_id) && dressing(element)
+    only(element, names)
+        && ends
+        && optional(element, "id", new_id)
+        && dressing(element)
+        && optional(element, "facets", facets)
 }
 
-/// A node draft of a kind this binding reads: text, file or group.
-fn node_draft(value: &Value) -> bool {
-    let Some(node) = object(value) else { return false };
+/// Whether a URL reaches Zod's `z.url()` as it is stored: printable ASCII,
+/// no space at either end (which the schema trims off), and no `xn--` label,
+/// the one host `url_can_parse` judges otherwise than the URL parser — looked
+/// for after percent-decoding too, since both parsers decode a host first.
+fn plain_url(text: &str) -> bool {
+    let ends = |c: Option<char>| c.is_some_and(|c| c != ' ');
+    text.chars().all(|c| matches!(c, ' '..='~'))
+        && ends(text.chars().next())
+        && ends(text.chars().last())
+        && !percent_decoded(text).to_ascii_lowercase().contains("xn--")
+        && units(text) <= LOCATION_MAX
+}
+
+/// `text` with each `%XX` escape decoded to its byte, read as a Latin-1
+/// character since only ASCII matters to the `xn--` check; a `%` not followed
+/// by two hex digits stays as written.
+fn percent_decoded(text: &str) -> String {
+    let mut pieces = text.split('%');
+    let mut out = pieces.next().unwrap_or_default().to_owned();
+    for piece in pieces {
+        let escape = piece
+            .get(..2)
+            .filter(|hex| hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        if let Some(byte) = escape {
+            out.push(char::from(byte));
+            out.push_str(piece.get(2..).unwrap_or_default());
+        } else {
+            out.push('%');
+            out.push_str(piece);
+        }
+    }
+    out
+}
+
+/// A link's URL at `path`: admitted when the URL parser takes it, refused
+/// in Zod's words when it does not, and unjudged unless it is [`plain_url`].
+fn url(path: &str, value: Option<&Value>) -> Verdict {
+    match value.and_then(Value::as_str) {
+        Some(text) if plain_url(text) && url_can_parse(text) => Verdict::Admitted,
+        Some(text) if plain_url(text) => Verdict::Refused(at(path, "Invalid URL")),
+        _ => Verdict::Unjudged,
+    }
+}
+
+/// A node draft of a kind this binding reads: text, file, link or group,
+/// a link's URL judged last at `path`.
+fn node_draft(path: &str, value: &Value) -> Verdict {
+    let Some(node) = object(value) else { return Verdict::Unjudged };
     let common = optional(node, "id", new_id)
         && ["x", "y"].iter().all(|name| optional(node, name, number))
         && ["width", "height"].iter().all(|name| optional(node, name, size))
-        && optional(node, "color", color);
-    let base = ["type", "id", "x", "y", "width", "height", "color"];
+        && optional(node, "color", color)
+        && optional(node, "facets", facets);
+    let base = ["type", "id", "x", "y", "width", "height", "color", "facets"];
+    if node.get("type").and_then(Value::as_str) == Some("link") {
+        let shape = common && only(node, &[&base[..], &["url"]].concat());
+        return if shape { url(&joined(path, "url"), node.get("url")) } else { Verdict::Unjudged };
+    }
     let kind = match node.get("type").and_then(Value::as_str) {
         Some("text") => {
             only(node, &[&base[..], &["text"]].concat())
@@ -193,7 +311,7 @@ fn node_draft(value: &Value) -> bool {
         }
         _ => false,
     };
-    common && kind
+    (common && kind).into()
 }
 
 /// Exactly one of `id`, `within` and `all: true`.
@@ -205,9 +323,22 @@ fn target(op: &Object) -> bool {
         && optional(op, "all", |held| held == &Value::Bool(true))
 }
 
-/// An op naming no stencil, which is `null` or absent.
-fn no_stencil(op: &Object) -> bool {
-    optional(op, "stencil", Value::is_null)
+/// An op's stencil: absent, `null`, or a namespaced id.
+fn stencil(op: &Object) -> bool {
+    optional(op, "stencil", |held| match held {
+        Value::Null => true,
+        Value::String(id) => namespaced_id(id),
+        _ => false,
+    })
+}
+
+/// `^[a-z][a-z0-9-]*\.[a-z][a-z0-9-]*$`.
+fn namespaced_id(text: &str) -> bool {
+    let segment = |part: &str| {
+        part.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+            && part.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    };
+    text.split_once('.').is_some_and(|(plugin, name)| segment(plugin) && segment(name))
 }
 
 fn node_patch(value: &Value) -> bool {
@@ -220,15 +351,19 @@ fn node_patch(value: &Value) -> bool {
     })
 }
 
-fn splice(op: &Object) -> bool {
+/// A splice whose every member the schema admits: admitted when its lines
+/// run forward, refused by the schema's refinement at `path` when not.
+fn splice(path: &str, op: &Object) -> Verdict {
     let line =
         |name: &str| op.get(name).and_then(|held| whole(held).then(|| held.as_f64()).flatten());
-    let ordered =
-        matches!((line("startLine"), line("endLine")), (Some(start), Some(end)) if start <= end);
-    only(op, &["op", "id", "startLine", "endLine", "replacement"])
+    let shaped = only(op, &["op", "id", "startLine", "endLine", "replacement"])
         && op.get("id").is_some_and(id)
-        && ordered
-        && op.get("replacement").is_some_and(|text| text_within(text, TEXT_MAX, false))
+        && op.get("replacement").is_some_and(|text| text_within(text, TEXT_MAX, false));
+    match (line("startLine"), line("endLine")) {
+        (Some(start), Some(end)) if shaped && start <= end => Verdict::Admitted,
+        (Some(_), Some(_)) if shaped => Verdict::Refused(at(path, "startLine must be <= endLine")),
+        _ => Verdict::Unjudged,
+    }
 }
 
 fn tidy(op: &Object) -> bool {
@@ -245,52 +380,77 @@ fn region(op: &Object) -> bool {
         && optional(op, "edges", |held| ids(held, 0))
 }
 
+/// `retiredCommentVerb`'s redirect, for a verb of the retired comment ops.
+fn retired(verb: &str) -> String {
+    format!(
+        "\"{verb}\" is not a wb_canvas_edit op: comments are threads, written with wb_thread_edit (thread.add, message.add, thread.resolve)."
+    )
+}
+
+/// What the grammar makes of the op at `path`: an item that is no object,
+/// or names no verb, refused as the discriminated union refuses it.
+pub(super) fn judge(path: &str, op: &Value) -> Verdict {
+    let Some(object) = op.as_object() else {
+        return Verdict::Refused(expected(path, "object", Some(op)));
+    };
+    let verb = object.get("op").and_then(Value::as_str);
+    match verb {
+        Some(verb) if VERBS.contains(&verb) => shaped(path, object, verb),
+        Some(verb) if verb.starts_with("comment.") => {
+            Verdict::Refused(at(&joined(path, "op"), &retired(verb)))
+        }
+        _ => {
+            let verbs: Vec<String> = VERBS.iter().map(|verb| format!("'{verb}'")).collect();
+            let message = format!("Invalid discriminator value. Expected {}", verbs.join(" | "));
+            Verdict::Refused(at(&joined(path, "op"), &message))
+        }
+    }
+}
+
 /// Whether this binding judges `op` to be one the schema admits.
+#[cfg(test)]
 pub(super) fn admits(op: &Value) -> bool {
-    let Some(op) = object(op) else { return false };
+    judge("", op) == Verdict::Admitted
+}
+
+/// An op naming `verb`, judged by its arm of the union.
+fn shaped(path: &str, op: &Object, verb: &str) -> Verdict {
     let member = |name: &str, test: fn(&Value) -> bool| op.get(name).is_some_and(test);
     let lock = |op: &Object| target(op) && member("locked", Value::is_boolean);
-    match op.get("op").and_then(Value::as_str) {
-        Some("node.add") => {
-            only(op, &["op", "node", "stencil", "within"])
-                && member("node", node_draft)
-                && no_stencil(op)
-                && optional(op, "within", |held| held.is_null() || id(held))
+    let admitted = match verb {
+        "node.add" => {
+            let rest = only(op, &["op", "node", "stencil", "within"])
+                && stencil(op)
+                && optional(op, "within", |held| held.is_null() || id(held));
+            let Some(node) = op.get("node").filter(|_| rest) else { return Verdict::Unjudged };
+            return node_draft(&joined(path, "node"), node);
         }
-        Some("node.patch") => {
+        "node.patch" => {
             only(op, &["op", "id", "within", "all", "patch", "stencil"])
                 && target(op)
                 && member("patch", node_patch)
-                && no_stencil(op)
+                && stencil(op)
         }
-        Some("node.splice") => splice(op),
-        Some("node.remove" | "edge.remove") => {
-            only(op, &["op", "id", "within", "all"]) && target(op)
-        }
-        Some("edge.add") => {
-            only(op, &["op", "edge"]) && member("edge", |e| drawn(e, edge_end, true))
-        }
-        Some("edge.patch") => {
+        "node.splice" => return splice(path, op),
+        "node.remove" | "edge.remove" => only(op, &["op", "id", "within", "all"]) && target(op),
+        "edge.add" => only(op, &["op", "edge"]) && member("edge", |e| drawn(e, edge_end, true)),
+        "edge.patch" => {
             only(op, &["op", "id", "patch"])
                 && member("id", id)
                 && member("patch", |p| drawn(p, edge_end, false))
         }
-        Some("line.add") => {
-            only(op, &["op", "line"]) && member("line", |l| drawn(l, line_end, true))
-        }
-        Some("line.patch") => {
+        "line.add" => only(op, &["op", "line"]) && member("line", |l| drawn(l, line_end, true)),
+        "line.patch" => {
             only(op, &["op", "id", "patch"])
                 && member("id", id)
                 && member("patch", |p| drawn(p, line_end, false))
         }
-        Some("line.remove") => only(op, &["op", "id"]) && member("id", id),
-        Some("node.lock" | "edge.lock") => {
-            only(op, &["op", "id", "within", "all", "locked"]) && lock(op)
-        }
-        Some("tidy") => tidy(op),
-        Some("region.set") => region(op),
-        _ => false,
-    }
+        "line.remove" => only(op, &["op", "id"]) && member("id", id),
+        "node.lock" | "edge.lock" => only(op, &["op", "id", "within", "all", "locked"]) && lock(op),
+        "tidy" => tidy(op),
+        _ => region(op),
+    };
+    admitted.into()
 }
 
 #[cfg(test)]

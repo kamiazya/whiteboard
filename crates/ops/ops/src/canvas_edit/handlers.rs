@@ -8,9 +8,12 @@ mod tidy;
 
 use std::collections::BTreeSet;
 
+use whiteboard_facet_engine::plugin_manifest::FacetTarget;
+use whiteboard_model::Map;
 use whiteboard_model::spatial::{CanvasEdge, CanvasLine, EdgeEnd, LineEnd};
 
 use super::board::{Board, mint};
+use super::vocabulary::Vocabulary;
 use super::{CanvasEditPending, CanvasOp, Drawn, Halt, Target, refused};
 
 /// Why one op stops: the detail a refusal of it carries, or what it needs
@@ -28,20 +31,30 @@ impl From<String> for Stop {
 
 type Step = Result<(), Stop>;
 
-/// Applies op `index` of the batch.
-pub(super) fn apply(board: &mut Board, op: &CanvasOp, index: usize) -> Result<(), Halt> {
+/// Applies op `index` of the batch, its facets and stencil read through
+/// `vocabulary`.
+pub(super) fn apply(
+    board: &mut Board,
+    vocabulary: &Vocabulary,
+    op: &CanvasOp,
+    index: usize,
+) -> Result<(), Halt> {
     let step = match op {
-        CanvasOp::NodeAdd { node, within, .. } => nodes::add(board, node, within.as_deref()),
-        CanvasOp::NodePatch { target, patch, .. } => nodes::patch(board, target, patch),
+        CanvasOp::NodeAdd { node, within, stencil } => {
+            nodes::add(board, vocabulary, node, within.as_deref(), stencil.as_deref())
+        }
+        CanvasOp::NodePatch { target, patch, stencil } => {
+            nodes::patch(board, vocabulary, target, patch, stencil.as_deref())
+        }
         CanvasOp::NodeSplice { id, start_line, end_line, replacement } => {
             nodes::splice(board, id, (*start_line, *end_line), replacement)
         }
         CanvasOp::NodeRemove(target) => nodes::remove(board, target),
-        CanvasOp::EdgeAdd(draft) => add_edge(board, draft),
-        CanvasOp::EdgePatch { id, patch } => patch_edge(board, id, patch),
+        CanvasOp::EdgeAdd(draft) => add_edge(board, vocabulary, draft),
+        CanvasOp::EdgePatch { id, patch } => patch_edge(board, vocabulary, id, patch),
         CanvasOp::EdgeRemove(target) => remove_edges(board, target),
-        CanvasOp::LineAdd(draft) => add_line(board, draft),
-        CanvasOp::LinePatch { id, patch } => patch_line(board, id, patch),
+        CanvasOp::LineAdd(draft) => add_line(board, vocabulary, draft),
+        CanvasOp::LinePatch { id, patch } => patch_line(board, vocabulary, id, patch),
         CanvasOp::LineRemove(id) => remove_line(board, id),
         CanvasOp::NodeLock { target, locked } => lock_nodes(board, target, *locked),
         CanvasOp::EdgeLock { target, locked } => lock_edges(board, target, *locked),
@@ -93,7 +106,27 @@ fn refuse_missing_ends<'e>(
 
 const ADD_FIRST: &str = "; add that node first";
 
-fn add_edge(board: &mut Board, draft: &Drawn<EdgeEnd>) -> Step {
+/// The bucket an edge or a line draft stores, judged as an edge's: a line
+/// is ink, which is the edge slot of the facet targets.
+fn ink_facets<End>(vocabulary: &Vocabulary, drawn: &Drawn<End>) -> Result<Option<Map>, Stop> {
+    vocabulary.drafted(drawn.dressing.facets.as_ref(), FacetTarget::Edge)
+}
+
+/// A patch's bucket, which REPLACES the element's: an emptied one leaves it
+/// none.
+fn patched_facets<End>(
+    vocabulary: &Vocabulary,
+    held: &mut Option<Map>,
+    patch: &Drawn<End>,
+) -> Result<(), Stop> {
+    if let Some(bucket) = patch.dressing.facets.as_ref() {
+        *held = vocabulary.checked(bucket, FacetTarget::Edge)?;
+    }
+    Ok(())
+}
+
+fn add_edge(board: &mut Board, vocabulary: &Vocabulary, draft: &Drawn<EdgeEnd>) -> Step {
+    let facets = ink_facets(vocabulary, draft)?;
     let id = draft.id.clone().unwrap_or_else(|| mint(&element_ids(board), "e"));
     if board.edge_at(&id).is_some() {
         return Err(format!(
@@ -115,14 +148,19 @@ fn add_edge(board: &mut Board, draft: &Drawn<EdgeEnd>) -> Step {
         color: draft.dressing.color.clone(),
         label: draft.dressing.label.clone(),
         bends: draft.dressing.bends.clone(),
-        facets: None,
+        facets,
         tags: None,
     });
     board.touched_edges.insert(id);
     Ok(())
 }
 
-fn patch_edge(board: &mut Board, id: &str, patch: &Drawn<Option<EdgeEnd>>) -> Step {
+fn patch_edge(
+    board: &mut Board,
+    vocabulary: &Vocabulary,
+    id: &str,
+    patch: &Drawn<Option<EdgeEnd>>,
+) -> Step {
     let Some(edge) = board.edge_at(id) else {
         return Err(format!("edge \"{id}\" is not on the canvas").into());
     };
@@ -130,6 +168,7 @@ fn patch_edge(board: &mut Board, id: &str, patch: &Drawn<Option<EdgeEnd>>) -> St
         return Err(locked_detail("edge", id).into());
     }
     let mut merged = edge.clone();
+    patched_facets(vocabulary, &mut merged.facets, patch)?;
     merged.from = patch.from.clone().unwrap_or(merged.from);
     merged.to = patch.to.clone().unwrap_or(merged.to);
     dress(&mut merged.color, &mut merged.label, &mut merged.bends, patch);
@@ -173,7 +212,8 @@ fn remove_edges(board: &mut Board, target: &Target) -> Step {
     Ok(())
 }
 
-fn add_line(board: &mut Board, draft: &Drawn<LineEnd>) -> Step {
+fn add_line(board: &mut Board, vocabulary: &Vocabulary, draft: &Drawn<LineEnd>) -> Step {
+    let facets = ink_facets(vocabulary, draft)?;
     let id = draft.id.clone().unwrap_or_else(|| mint(&element_ids(board), "l"));
     if board.line_at(&id).is_some() {
         return Err(format!(
@@ -196,17 +236,23 @@ fn add_line(board: &mut Board, draft: &Drawn<LineEnd>) -> Step {
         color: draft.dressing.color.clone(),
         label: draft.dressing.label.clone(),
         bends: draft.dressing.bends.clone(),
-        facets: None,
+        facets,
     });
     board.touched_lines.insert(id);
     Ok(())
 }
 
-fn patch_line(board: &mut Board, id: &str, patch: &Drawn<Option<LineEnd>>) -> Step {
+fn patch_line(
+    board: &mut Board,
+    vocabulary: &Vocabulary,
+    id: &str,
+    patch: &Drawn<Option<LineEnd>>,
+) -> Step {
     let Some(line) = board.line_at(id) else {
         return Err(format!("line \"{id}\" is not on the canvas").into());
     };
     let mut merged = line.clone();
+    patched_facets(vocabulary, &mut merged.facets, patch)?;
     merged.from = patch.from.clone().unwrap_or(merged.from);
     merged.to = patch.to.clone().unwrap_or(merged.to);
     dress(&mut merged.color, &mut merged.label, &mut merged.bends, patch);

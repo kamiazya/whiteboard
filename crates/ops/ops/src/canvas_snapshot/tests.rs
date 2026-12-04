@@ -12,7 +12,7 @@ fn value(text: &str) -> Value {
 }
 
 fn board(text: &str) -> Result<CanvasSnapshotOutput, Halt> {
-    project::project("d", &value(text), &["n".to_owned()], &["e".to_owned()])
+    project::project("d", &value(text), (&["n".to_owned()], &["e".to_owned()]), FacetOrder::Stored)
 }
 
 const PENDING: Halt = Halt::Pending(SnapshotPending::UndecidedRead);

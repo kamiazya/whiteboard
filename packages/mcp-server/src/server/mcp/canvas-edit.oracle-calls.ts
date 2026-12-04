@@ -5,10 +5,12 @@
  * before it left. So the calls are in two runs. First, every call the Rust
  * ops layer answers: the refusals (which move nothing), then the edits, each
  * of which changes one root of one board, then the proposals and the
- * placements inside groups (`canvas-edit.oracle-calls-groups.ts`). Then,
- * last, the calls it leaves pending — a text node a measurer would size, a
- * stencil, a write that changes several roots of a document at once, facets
- * only npm loro's hash map orders — several of which the TypeScript answers
+ * placements inside groups (`canvas-edit.oracle-calls-groups.ts`), then the
+ * SDK's refusals of ops, a link node, facets on an op and stencils
+ * (`canvas-edit.oracle-calls-ported.ts`). Then, last, the calls it leaves
+ * pending — a text node a measurer would size, a write that changes several
+ * roots of a document at once, facets only npm loro's hash map orders —
+ * several of which the TypeScript answers
  * by writing; a call after them would read a record the Rust side never
  * wrote.
  */
@@ -25,6 +27,7 @@ import {
   W,
 } from './canvas-edit.oracle-board.js'
 import { groupCalls } from './canvas-edit.oracle-calls-groups.js'
+import { portedCalls } from './canvas-edit.oracle-calls-ported.js'
 
 /** The board's documents, created in one batch. */
 export const documentsForTests: Message[] = [
@@ -621,22 +624,6 @@ function edits7(_ids: Ids, crowded: Ids): Asked[] {
 function pending1(ids: Ids, _crowded: Ids): Asked[] {
   const board = on(ids, 'board')
   return [
-    ['a stencil', board([{ op: 'node.patch', id: 'f1', patch: {}, stencil: 'visual.datastore' }])],
-    [
-      'facets on an edge',
-      board([{ op: 'edge.patch', id: 'e1', patch: { facets: { 'other.x/v1': { a: 1 } } } }]),
-    ],
-    [
-      'a link node',
-      board([{ op: 'node.add', node: { type: 'link', url: 'https://example.com/b' } }]),
-    ],
-    ['ops that are no list', board([{ op: 'tidy' }], { ops: 'tidy' })],
-    ['no ops', board([])],
-    ['an op this tool does not take', board([{ op: 'comment.add', id: 'x' }])],
-    [
-      'a splice whose lines run backwards',
-      board([{ op: 'node.splice', id: 't1', startLine: 2, endLine: 1, replacement: '' }]),
-    ],
     [
       'a facets stored in an order only npm loro knows',
       {
@@ -718,6 +705,7 @@ export function calls(record: Message): Asked[] {
     ...edits6(ids, crowded),
     ...edits7(ids, crowded),
     ...groupCalls(ids, crowded),
+    ...portedCalls(ids, crowded),
     ...pending1(ids, crowded),
     ...pending2(ids, crowded),
   ]
