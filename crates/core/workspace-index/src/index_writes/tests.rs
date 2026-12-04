@@ -288,6 +288,8 @@ fn a_delete_names_a_descendant_it_would_destroy() {
         })
     );
     assert_eq!(record.trash().len(), 0);
+    assert_eq!(refuse_deleting_descendants(&record, "a"), refused.map(|_| ()));
+    assert_eq!(refuse_deleting_descendants(&record, "a/b"), Ok(()));
 }
 
 #[test]

@@ -92,6 +92,17 @@ fn row(applied: &AppliedOp) -> Json {
         members.push(("documentId", Json::Text(document_id.clone())));
     }
     members.push(("path", Json::Text(applied.path.clone())));
+    // A follow pass that rewrote nothing says nothing.
+    if !applied.followed.is_empty() {
+        let ids = applied.followed.iter().map(|id| Json::Text(id.clone())).collect();
+        members.push((
+            "follow",
+            Json::Object(vec![
+                ("updatedDocumentIds", Json::List(ids)),
+                ("failedDocumentIds", Json::List(Vec::new())),
+            ]),
+        ));
+    }
     Json::Object(members)
 }
 
@@ -121,7 +132,10 @@ fn op_of(op: &Value) -> WorkspaceOp {
             path: member("path").unwrap_or_default(),
             name: member("name"),
         },
-        _ => WorkspaceOp::Set,
+        _ => WorkspaceOp::Set {
+            document_id: document_id(),
+            markdown: member("markdown").unwrap_or_default(),
+        },
     }
 }
 

@@ -14,7 +14,7 @@ use crate::document_path::is_self_or_descendant;
 use crate::entry::{DocumentEntry, entry_of, require_time};
 use crate::index_error::IndexError;
 use crate::index_rules::{
-    BlobRef, DisplayNameTaken, TrashEntry, distinct_unnamed_path, is_named_by_another_row,
+    BlobRef, DisplayNameTaken, Node, TrashEntry, distinct_unnamed_path, is_named_by_another_row,
     refuse_moved_name, refuse_sibling_document_name, same_display_name,
 };
 use crate::move_collision::move_collision;
@@ -362,6 +362,31 @@ fn evacuate(
     Ok(())
 }
 
+/// `deleteDocument`'s refusal of a path that has nodes below it, which a
+/// caller may ask before it writes anything: what the delete would refuse.
+///
+/// # Errors
+///
+/// [`IndexError::HasDescendants`], naming the first node below `path`.
+pub fn refuse_deleting_descendants(record: &WorkspaceRecord, path: &str) -> Result<(), IndexError> {
+    refuse_below(&record.index_nodes(), path)
+}
+
+/// Every document can hold children, and only the NAMED path is evacuated,
+/// so a cascade would destroy the descendants with no trash row to bring
+/// them back: the caller names what it is destroying.
+fn refuse_below(nodes: &[Node], path: &str) -> Result<(), IndexError> {
+    let below =
+        nodes.iter().find(|node| node.path != path && is_self_or_descendant(&node.path, path));
+    match below {
+        Some(descendant) => Err(IndexError::HasDescendants {
+            path: path.to_owned(),
+            detail: format!("Delete \"{}\" and any others below it first.", descendant.path),
+        }),
+        None => Ok(()),
+    }
+}
+
 /// `deleteDocument`: the node at the path leaves the tree, a document after
 /// its bytes are stored and its row recorded, and the folders it emptied go
 /// with it. A path nothing holds is already gone.
@@ -375,18 +400,7 @@ pub fn delete_document(
     let Some(target) = nodes.iter().find(|node| node.path == input.path) else {
         return Ok(Outcome::unchanged(()));
     };
-    // Every document can hold children, and only the NAMED path is evacuated,
-    // so a cascade would destroy the descendants with no trash row to bring
-    // them back: the caller names what it is destroying.
-    let below = nodes
-        .iter()
-        .find(|node| node.path != input.path && is_self_or_descendant(&node.path, input.path));
-    if let Some(descendant) = below {
-        return Err(IndexError::HasDescendants {
-            path: input.path.to_owned(),
-            detail: format!("Delete \"{}\" and any others below it first.", descendant.path),
-        });
-    }
+    refuse_below(&nodes, input.path)?;
     // Evacuate BEFORE removing: a deleted node cannot be moved back and a shallow
     // snapshot drops its content, so nothing live can serve as the copy afterwards.
     if let Some(document_id) = &target.document_id {

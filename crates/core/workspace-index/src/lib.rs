@@ -66,8 +66,8 @@ pub use index_rules::{
 pub use index_writes::{
     CreateDocument, DeleteDocument, MoveDocument, Outcome, PurgeTrashEntry, RestoreDocument,
     Restored, SetDocumentName, SetDocumentPinned, SetFolderName, TrashBlobs, create_document,
-    delete_document, move_document, purge_trash_entry, restore_document, set_document_name_of,
-    set_document_pinned, set_folder_name_of,
+    delete_document, move_document, purge_trash_entry, refuse_deleting_descendants,
+    restore_document, set_document_name_of, set_document_pinned, set_folder_name_of,
 };
 pub use move_collision::move_collision;
 pub use record::{PlacedDocument, WorkspaceRecord};

@@ -1,9 +1,9 @@
 //! What the recording cannot show of a workspace edit: an id minted from a
-//! time no ULID spells, an alias that spells a live document's id, and the
-//! full stop a quoted refusal loses.
+//! time no ULID spells, an alias that spells a live document's id on either
+//! side of a move, and the full stop a quoted refusal loses.
 
 use super::create::document_id;
-use super::follow::retired_aliases;
+use super::follow::plan;
 use super::*;
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen_test::wasm_bindgen_test as test;
@@ -40,7 +40,7 @@ fn a_time_no_ulid_spells_mints_no_id() {
 }
 
 #[test]
-fn a_move_retires_the_paths_it_carried_and_no_path_that_spells_a_live_id() {
+fn a_move_rewrites_the_paths_it_carried_and_no_path_that_spells_a_live_id() {
     let live = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
     let before = [
         entry("01ARZ3NDEKTSV4RRFFQ69G5FA1", "a"),
@@ -50,9 +50,24 @@ fn a_move_retires_the_paths_it_carried_and_no_path_that_spells_a_live_id() {
         entry("01ARZ3NDEKTSV4RRFFQ69G5FA4", &format!("a/{live}")),
         entry("01ARZ3NDEKTSV4RRFFQ69G5FA5", live),
     ];
-    let retired: Vec<String> = retired_aliases(&before, "a").into_iter().collect();
-    assert_eq!(retired, ["a", &format!("a/{live}"), "a/b"]);
-    assert!(retired_aliases(&before, live).is_empty());
+    let planned: Vec<(String, String)> = plan(&before, "a", "x").into_iter().collect();
+    assert_eq!(
+        planned,
+        [
+            ("a".to_owned(), "x".to_owned()),
+            (format!("a/{live}"), format!("x/{live}")),
+            ("a/b".to_owned(), "x/b".to_owned()),
+        ]
+    );
+    assert!(plan(&before, live, "z").is_empty());
+}
+
+#[test]
+fn a_move_onto_a_path_that_spells_a_live_id_rewrites_to_the_moved_id() {
+    let live = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    let before = [entry("01ARZ3NDEKTSV4RRFFQ69G5FA1", "a"), entry(live, "c")];
+    let planned: Vec<(String, String)> = plan(&before, "a", live).into_iter().collect();
+    assert_eq!(planned, [("a".to_owned(), "01ARZ3NDEKTSV4RRFFQ69G5FA1".to_owned())]);
 }
 
 #[test]
@@ -67,7 +82,7 @@ fn each_op_is_named_by_its_discriminator() {
     let ops = [
         (WorkspaceOp::CreateSpatial { path: "a".into(), name: None }, "document.create"),
         (WorkspaceOp::CreateMarkdown, "document.create"),
-        (WorkspaceOp::Set, "document.set"),
+        (WorkspaceOp::Set { document_id: "d".into(), markdown: String::new() }, "document.set"),
         (WorkspaceOp::Move { document_id: "d".into(), path: None, name: None }, "document.move"),
         (WorkspaceOp::Delete { document_id: "d".into() }, "document.delete"),
         (WorkspaceOp::FolderRename { path: "a".into(), name: None }, "folder.rename"),

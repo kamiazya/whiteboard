@@ -17,6 +17,9 @@ pub(super) fn of(error: IndexError) -> Halt {
             Refusal::DocumentPathTaken { path, workspace_id }
         }
         IndexError::MoveIntoSelf { from, to } => Refusal::DocumentMoveIntoSelf { from, to },
+        IndexError::HasDescendants { path, detail } => {
+            Refusal::DocumentHasDescendants { path, detail }
+        }
         IndexError::DisplayNameTaken(taken) => Refusal::DisplayNameTaken {
             display_name: taken.display_name,
             kind: match taken.kind {
@@ -25,7 +28,7 @@ pub(super) fn of(error: IndexError) -> Halt {
             }
             .to_owned(),
         },
-        // A delete, a copy and a restore raise the rest; the ceilings, a
+        // A copy and a restore raise the rest; the ceilings, a
         // refused input and a record the writers cannot write are worded by
         // no recording yet.
         _ => return Halt::Pending,

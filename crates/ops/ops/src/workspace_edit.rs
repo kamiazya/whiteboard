@@ -10,11 +10,12 @@
 //! that copy's new operations are stored once, when the batch stops.
 //!
 //! What is not answered yet is [`WorkspaceEditAnswer::Pending`], and a
-//! batch that meets it stores nothing: a body (`document.set`, a markdown
-//! create), a delete (which evacuates the document into a blob the ports do
-//! not reach yet), a workspace the call would mint, a move whose references
-//! other documents would follow, and a record or a write the engine leaves
-//! to its caller.
+//! batch that meets it stores nothing: a body written (`document.set` past
+//! its refusals, a markdown create: each stamps several of a document's
+//! roots in one save), a delete that lands (it evacuates the document into a
+//! blob the ports do not reach), a workspace the call would mint, a follow
+//! pass that would edit a board or refuse a body grown past its ceiling, and
+//! a record or a write the engine leaves to its caller.
 
 mod apply;
 mod create;
@@ -38,8 +39,8 @@ pub enum WorkspaceOp {
     CreateSpatial { path: String, name: Option<String> },
     /// A markdown document created, with or without a body.
     CreateMarkdown,
-    /// A document's body replaced.
-    Set,
+    /// A document's body replaced by the OKF Markdown `markdown`.
+    Set { document_id: String, markdown: String },
     /// A document moved to `path`, renamed to `name`, or both.
     Move { document_id: String, path: Option<String>, name: Option<String> },
     /// A document deleted.
@@ -53,7 +54,7 @@ impl WorkspaceOp {
     const fn name(&self) -> &'static str {
         match self {
             Self::CreateSpatial { .. } | Self::CreateMarkdown => "document.create",
-            Self::Set => "document.set",
+            Self::Set { .. } => "document.set",
             Self::Move { .. } => "document.move",
             Self::Delete { .. } => "document.delete",
             Self::FolderRename { .. } => "folder.rename",
@@ -72,12 +73,14 @@ pub struct WorkspaceEditInput {
 }
 
 /// One applied op: its discriminator, the document it reports (a folder's
-/// names none) and the path.
+/// names none), the path, and the documents a move's follow pass rewrote
+/// (none for any other op).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppliedOp {
     pub op: &'static str,
     pub document_id: Option<String>,
     pub path: String,
+    pub followed: Vec<String>,
 }
 
 /// The workspace the batch applied to, as its canonical id, and one row per
