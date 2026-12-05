@@ -389,6 +389,8 @@ function shapeBatches(base: Message): Asked[] {
     ...faultCalls(base),
     ...limitCalls(base),
     ...strangeCalls(base),
+    ...anchorTogetherCalls(base),
+    ...lengthTogetherCalls(base),
   ]
 }
 
@@ -546,6 +548,79 @@ function strangeCalls(base: Message): Asked[] {
     ['an array for a quote', anchored({ kind: 'text', quote: [], start: 0, end: 1 })],
     ['an array for an anchor', anchored([])],
     ['a stray key beside a broken region', point({ z: 1, width: 4 })],
+  ]
+}
+
+/**
+ * An anchor's faults beside its refinements: a refinement runs unless a
+ * member's fault aborted the parse, and every one that fails is named.
+ */
+function anchorTogetherCalls(base: Message): Asked[] {
+  const anchored = (anchor: unknown): Message => ({
+    ...base,
+    ops: [{ op: 'thread.add', anchor, body: 'x' }],
+  })
+  const point = (more: Message): Message => anchored({ kind: 'spatial', x: 0, y: 0, ...more })
+  const names = (count: number, name: unknown) => Array.from({ length: count }, () => name)
+  return [
+    ['three broken refinements', point({ nodeIds: ['a', 'a'], nodeId: 'n', width: 4 })],
+    ['empty names beside a node', point({ nodeIds: ['', ''], nodeId: 'n' })],
+    ['a fraction beside a broken region', point({ x: 0.5, width: 4 })],
+    ['an unsafe point beside a broken region', point({ x: 9007199254740992, width: 4 })],
+    ['a negative width alone', point({ width: -1 })],
+    ['a fractional width alone', point({ width: 0.5 })],
+    ['a number for a node id beside an edge', point({ nodeId: 5, edgeId: 'e' })],
+    ['2001 empty names beside a width', point({ nodeIds: names(2001, ''), width: 1 })],
+    ['a number in a node set beside a width', point({ nodeIds: ['a', 5], width: 1 })],
+    ['a number for a node set', point({ nodeIds: 3 })],
+    ['an object with a length for a node set', point({ nodeIds: { length: 1 } })],
+    ['an object with a long length for a node set', point({ nodeIds: { length: 2001 } })],
+    ['an empty quote ending before it starts', anchored(quote('', 3, 1))],
+    ['a long context ending early', anchored(quote('why', 3, 1, { prefix: 'p'.repeat(33) }))],
+    ['a number for a context ending early', anchored(quote('why', 3, 1, { prefix: 4 }))],
+    ['a fractional start ending early', anchored(quote('why', 3.5, 1))],
+    ['negative offsets ending early', anchored(quote('why', -1, -3))],
+    ['no quote ending before it starts', anchored({ kind: 'text', start: 3, end: 1 })],
+    ['a missing exact ending early', anchored({ kind: 'text', quote: {}, start: 3, end: 1 })],
+    ['an array for the exact', anchored({ kind: 'text', quote: { exact: [] }, start: 0, end: 3 })],
+    [
+      'a long array for the exact',
+      anchored({ kind: 'text', quote: { exact: names(1025, 1) }, start: 0, end: 3 }),
+    ],
+    ['a long array for a context', anchored(quote('why', 0, 3, { suffix: names(33, 1) }))],
+  ]
+}
+
+/** Values of another type held to a member's length bounds, and faults of one op together. */
+function lengthTogetherCalls(base: Message): Asked[] {
+  const one = (op: unknown): Message => ({ ...base, ops: [op] })
+  const items = (count: number) => Array.from({ length: count }, () => 1)
+  const authored = (author: unknown): Message => one({ ...add(doc, 'x'), author })
+  return [
+    ['an array for the author', authored([])],
+    ['a long array for the author', authored(items(257))],
+    ['an object with a long length for the author', authored({ length: 300 })],
+    ['a long author with a space before it', authored(` ${'a'.repeat(256)}`)],
+    ['a long-unit author with a space after it', authored(`${'\u{1F600}'.repeat(128)} `)],
+    ['an array for a new thread id', one({ ...add(doc, 'x'), threadId: [] })],
+    ['a long array for a reply thread id', one({ ...reply('t1', 'x'), threadId: items(300) })],
+    ['an array for a resolve thread id', one({ ...resolve('t1'), threadId: [] })],
+    ['a long array for the body', one({ ...add(doc, 'x'), body: items(4097) })],
+    [
+      'an object with a long length for the body',
+      one({ ...add(doc, 'x'), body: { length: 5000 } }),
+    ],
+    [
+      'an object with a small length for the body',
+      one({ ...add(doc, 'x'), body: { length: 0.5 } }),
+    ],
+    ['201 emoji for the ops', { ...base, ops: '\u{1F600}'.repeat(201) }],
+    ['200 emoji for the ops', { ...base, ops: '\u{1F600}'.repeat(200) }],
+    ['an object with a long length for the ops', { ...base, ops: { length: 300 } }],
+    [
+      'three faults and an unknown key in one op',
+      one({ op: 'thread.add', anchor: 5, body: 3, author: '', extra: 1 }),
+    ],
   ]
 }
 
