@@ -10,7 +10,9 @@
 //! learn which documents it got.
 //!
 //! Answered here: every refusal, and the writes that change one root of a
-//! document. What is not answered yet is [`FacetSetPending`].
+//! document, a facet naming a stencil judged by the deployment's registry
+//! when the workspace keeps no stencil library of its own. What is not
+//! answered yet is [`FacetSetPending`].
 
 pub(crate) mod judge;
 mod read;
@@ -23,7 +25,7 @@ use whiteboard_facet_engine::plugin_manifest::FacetTarget;
 use whiteboard_model::Map;
 use whiteboard_plugin_visual::host::visual_registry;
 use whiteboard_ports::{
-    AgentActivity, ClientNotifier, Clock, DocumentWritten, IdMint, WorkspaceLock,
+    AgentActivity, ClientNotifier, Clock, DocumentWritten, IdMint, PortError, WorkspaceLock,
     WorkspaceRecordStore, WriteObserver,
 };
 use whiteboard_workspace_index::WorkspaceRecord;
@@ -74,8 +76,9 @@ pub struct FacetSetOutput {
 /// tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FacetSetPending {
-    /// A facet that takes a stencil: the workspace's own stencil library is
-    /// composed beside the registry for it, which no operation here reads.
+    /// A facet that takes a stencil in a workspace that keeps a stencil
+    /// library document: that library is composed beside the registry for
+    /// it, which no operation here does yet.
     StencilFacet,
     /// A document whose stored facets the answer would spell in an order only
     /// npm loro's hash map knows (several stored keys, or a payload object of
@@ -184,13 +187,14 @@ async fn set_facets<P: Ports>(ports: &P, input: &FacetSetInput) -> Result<FacetS
     refuse_incoherent(input)?;
     let registry = visual_registry().map_err(|_| Refusal::InternalError)?;
     let bucket = input.facets.as_deref().unwrap_or_default();
+    let ws = input.workspace_id.as_str();
+    let loaded = load_record(ports.records(), ws).await;
     if judge::writes_a_stencil(&registry, bucket) {
-        return Err(Halt::Pending(FacetSetPending::StencilFacet));
+        refuse_library(&loaded)?;
     }
     let writes = judge::judge(&registry, required_target(input), bucket)?;
-    let ws = input.workspace_id.as_str();
     let peer = ports.mint().peer_id();
-    let (bytes, _) = load_record(ports.records(), ws).await.map_err(|e| Halt::from(&e))?;
+    let (bytes, _) = loaded.map_err(|e| Halt::from(&e))?;
     let record = WorkspaceRecord::open_as(&bytes, peer)
         .map_err(|_| Halt::Pending(FacetSetPending::UndecidedRead))?;
     let edit = input.tags.as_ref().map(TagEdit::of);
@@ -212,6 +216,23 @@ async fn set_facets<P: Ports>(ports: &P, input: &FacetSetInput) -> Result<FacetS
     }
     let output = keep(ports, ws, planned).await?;
     refused.map_or(Ok(output), |refusal| Err(Halt::Refused(refusal)))
+}
+
+/// The workspace's stencil library read before the bucket is judged, as
+/// `facetWriterFor` reads it: a workspace that keeps one is left pending, and
+/// one nobody holds is judged as having none, so the refusal that names it
+/// comes later and more specifically.
+fn refuse_library(loaded: &Result<(Vec<u8>, WorkspaceRecord), PortError>) -> Result<(), Halt> {
+    let kept = match loaded {
+        Ok((_, record)) => judge::keeps_stencil_library(record),
+        Err(PortError::WorkspaceNotFound { .. }) => Some(false),
+        Err(error) => return Err(Halt::from(error)),
+    };
+    match kept {
+        Some(false) => Ok(()),
+        Some(true) => Err(Halt::Pending(FacetSetPending::StencilFacet)),
+        None => Err(Halt::Pending(FacetSetPending::UndecidedRead)),
+    }
 }
 
 /// One document's write decided and applied to the call's copy of the record,

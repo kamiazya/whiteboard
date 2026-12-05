@@ -31,17 +31,16 @@ const CASES: &str =
     include_str!("../../../../packages/mcp-server/src/server/mcp/oracle/facet-set.jsonl");
 const W: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
 
-/// The recorded calls this crate leaves pending: a write changing more than
-/// one of a document's roots (whose order is an owner decision still open),
-/// and a facet that takes a stencil, which reads the workspace's stencil
-/// library.
+/// The recorded calls this crate leaves pending: stored facets whose order
+/// only npm loro's hash map knows (two stored keys, or a payload object of
+/// several), and a write changing more than one of a document's roots (whose
+/// order is an owner decision still open; the note it is made on also holds
+/// two stored keys).
 const PENDING: &[&str] = &[
     "a tag beside two stored facets",
     "a stored payload of two keys beside a new facet",
     "a stored payload of several keys, a tag written",
     "facets and tags together on a note",
-    "a stencil written",
-    "a stencil nothing registered",
 ];
 
 struct Fakes {
@@ -278,8 +277,8 @@ fn every_recorded_call_is_answered_as_the_daemon_answered_it() {
         answered += 1;
         updated += usize::from(row["answer"].get("structuredContent").is_some());
     }
-    assert_eq!((answered, pending), (165, 6), "the recording's calls, answered and pending");
-    assert_eq!(updated, 62, "the calls answered with documents");
+    assert_eq!((answered, pending), (167, 4), "the recording's calls, answered and pending");
+    assert_eq!(updated, 63, "the calls answered with documents");
 }
 
 #[cfg(test)]

@@ -1,12 +1,13 @@
 //! The members of a `wb_thread_edit` op as the SDK judges them: an id, a
-//! message, an actor, a flag and the anchor with its arms. Each is worded
-//! as the recording holds it, one fault at a time.
+//! message, an actor, a flag and the anchor with its arms, each worded as
+//! Zod 4 words it, every fault of a value reported in the order Zod finds
+//! them.
 
 use serde_json::{Map, Value};
 use whiteboard_ops::is_js_space;
 
 use super::joined;
-use crate::tools::input::{Checked, Field, Kind, at, characters, expected, object_issues};
+use crate::tools::input::{Checked, Field, Kind, aborts, at, characters, expected, object_issues};
 
 /// A refusal this binding has no recording of: the call is answered as a
 /// pending tool, never in words guessed.
@@ -23,39 +24,101 @@ const QUOTE_MAX: usize = 1024;
 const NODES_MAX: usize = 2000;
 const SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 
-/// The faults of one op, or the marker when they are more than the recording
-/// words alone.
-pub(super) fn single(issues: Vec<String>) -> Vec<String> {
-    if issues.len() > 1 { vec![UNJUDGED.to_owned()] } else { issues }
+/// A string schema's length checks: the floor with its words (Zod's own when
+/// none), then the ceiling with its words. Zod judges both of any value that
+/// has a `length`, so a value of another type is held to them too.
+#[derive(Clone, Copy)]
+pub(super) struct Bounds {
+    pub(super) min: Option<(usize, Option<&'static str>)>,
+    pub(super) max: Option<(usize, &'static str)>,
 }
 
-/// A value that is no string, as Zod words it for a string schema; an array
-/// or an object is also judged for a length it may carry.
-fn not_a_string(path: &str, value: Option<&Value>) -> Vec<String> {
-    match value {
-        Some(Value::Array(_)) => vec![UNJUDGED.to_owned()],
-        Some(Value::Object(held)) if held.contains_key("length") => vec![UNJUDGED.to_owned()],
-        other => vec![expected(path, "string", other)],
-    }
+/// A count as the double a JavaScript comparison holds; the schemas' bounds
+/// and any list a call carries are far below `u32::MAX`.
+fn double(count: usize) -> f64 {
+    f64::from(u32::try_from(count).unwrap_or(u32::MAX))
 }
 
-/// A string no longer than `max` in characters and in UTF-16 units, refused
-/// past either with `too_big`. A string of nothing is `empty`'s.
-fn string_issues(
+/// The bound a value's `length` breaks, worded as Zod words it for the value's
+/// origin. A string counts code points; an object counts the number its
+/// `length` holds, and one holding something else is compared as JavaScript
+/// coerces it, which the recording does not hold, so it is [`UNJUDGED`].
+pub(super) fn length_issues(path: &str, value: Option<&Value>, bounds: Bounds) -> Vec<String> {
+    let (length, origin, unit) = match value {
+        Some(Value::Array(items)) => (double(items.len()), "array", " items"),
+        Some(Value::String(text)) => (double(characters(text)), "string", " characters"),
+        Some(Value::Object(held)) => match held.get("length") {
+            None => return Vec::new(),
+            Some(Value::Number(n)) => (n.as_f64().unwrap_or(f64::NAN), "unknown", ""),
+            Some(_) => return vec![UNJUDGED.to_owned()],
+        },
+        _ => return Vec::new(),
+    };
+    let verb = if unit.is_empty() { "be" } else { "have" };
+    let floor = bounds.min.filter(|(min, _)| length < double(*min)).map(|(min, words)| {
+        words.map_or_else(
+            || format!("Too small: expected {origin} to {verb} >={min}{unit}"),
+            str::to_owned,
+        )
+    });
+    let ceiling =
+        bounds.max.filter(|(max, _)| length > double(*max)).map(|(_, words)| words.to_owned());
+    floor.into_iter().chain(ceiling).map(|words| at(path, &words)).collect()
+}
+
+/// A value that is no string, as a string schema judges it: the type issue,
+/// then its length.
+fn not_a_string(path: &str, value: Option<&Value>, bounds: Bounds) -> Vec<String> {
+    std::iter::once(expected(path, "string", value))
+        .chain(length_issues(path, value, bounds))
+        .collect()
+}
+
+/// A string under `bounds`, its ceiling judged in characters and then in
+/// UTF-16 units (`utf16Max`, one set of words for both); the floor is
+/// judged before the ceiling, and the two cannot both fail.
+fn string_issues(path: &str, value: Option<&Value>, bounds: Bounds) -> Vec<String> {
+    let Some(Value::String(held)) = value else { return not_a_string(path, value, bounds) };
+    floor_issue(path, held, bounds).into_iter().chain(ceiling_issue(path, held, bounds)).collect()
+}
+
+fn floor_issue(path: &str, held: &str, bounds: Bounds) -> Option<String> {
+    let only_floor = Bounds { max: None, ..bounds };
+    length_issues(path, Some(&Value::String(held.to_owned())), only_floor).pop()
+}
+
+fn ceiling_issue(path: &str, held: &str, bounds: Bounds) -> Option<String> {
+    let (max, words) = bounds.max?;
+    (characters(held) > max || held.encode_utf16().count() > max).then(|| at(path, words))
+}
+
+/// An array whose items `item` judges, as Zod's array judges one: past its
+/// ceiling, refused for its length alone (the check aborts before any item);
+/// within it, each item's issues and then its floor. A value of another type
+/// is the type issue, then its length.
+pub(super) fn list_issues(
     path: &str,
     value: Option<&Value>,
-    (empty, max, too_big): (&str, usize, Option<&str>),
+    bounds: Bounds,
+    item: impl Fn(&str, &Value) -> Vec<String>,
 ) -> Vec<String> {
-    let Some(Value::String(held)) = value else { return not_a_string(path, value) };
-    if held.is_empty() {
-        return vec![at(path, empty)];
+    let Some(Value::Array(items)) = value else {
+        return std::iter::once(expected(path, "array", value))
+            .chain(length_issues(path, value, bounds))
+            .collect();
+    };
+    if let Some((max, words)) = bounds.max
+        && items.len() > max
+    {
+        return vec![at(path, words)];
     }
-    match too_big {
-        Some(words) if characters(held) > max || held.encode_utf16().count() > max => {
-            vec![at(path, words)]
-        }
-        _ => Vec::new(),
-    }
+    // Within the ceiling only the floor can fail.
+    items
+        .iter()
+        .enumerate()
+        .flat_map(|(at, held)| item(&joined(path, &at.to_string()), held))
+        .chain(length_issues(path, value, bounds))
+        .collect()
 }
 
 fn optional(
@@ -65,52 +128,64 @@ fn optional(
     value.map_or_else(Vec::new, |held| judge(Some(held)))
 }
 
+/// Whether an optional member of the wrong type is there: Zod's type issue
+/// stops the refinements of the object holding it.
+fn wrong_type(value: Option<&Value>, holds: fn(&Value) -> bool) -> bool {
+    value.is_some_and(|held| !holds(held))
+}
+
+const ID_BOUNDS: Bounds = Bounds {
+    min: Some((1, Some("annotation id must not be empty"))),
+    max: Some((ID_MAX, "an id is longer than the 256-character limit for one id")),
+};
+
 /// A thread's id as it is chosen: `annotationIdInputSchema`.
 pub(super) const NEW_ID: Checked = Checked {
-    issues: |path, value| {
-        optional(value, |held| {
-            let words = "an id is longer than the 256-character limit for one id";
-            string_issues(path, held, ("annotation id must not be empty", ID_MAX, Some(words)))
-        })
-    },
+    issues: |path, value| optional(value, |held| string_issues(path, held, ID_BOUNDS)),
     aborts: None,
 };
 
 /// A thread's id as it is named: `annotationIdSchema`, required and unbounded.
 pub(super) const THREAD_ID: Checked = Checked {
-    issues: |path, value| {
-        string_issues(path, value, ("annotation id must not be empty", ID_MAX, None))
-    },
+    issues: |path, value| string_issues(path, value, Bounds { max: None, ..ID_BOUNDS }),
     aborts: None,
 };
 
 /// A message: `commentMessageInputSchema`, required.
 pub(super) const BODY: Checked = Checked {
     issues: |path, value| {
-        let words =
-            "a comment message is longer than the 4096-character limit; split it across replies";
-        string_issues(path, value, ("a comment message must not be empty", BODY_MAX, Some(words)))
+        let bounds = Bounds {
+            min: Some((1, Some("a comment message must not be empty"))),
+            max: Some((
+                BODY_MAX,
+                "a comment message is longer than the 4096-character limit; split it across replies",
+            )),
+        };
+        string_issues(path, value, bounds)
     },
     aborts: None,
 };
 
-/// An actor: `okfActorInputSchema`, a non-blank single-line string.
+/// An actor: `okfActorInputSchema`, a non-blank single-line string. Its
+/// floor, then its own refinement (judged on any string, since the floor does
+/// not abort), then its ceiling.
 pub(crate) const AUTHOR: Checked = Checked {
     issues: |path, value| {
+        let bounds = Bounds {
+            min: Some((1, None)),
+            max: Some((ACTOR_MAX, "an actor is longer than the 256-character limit")),
+        };
         optional(value, |held| {
-            let words = "an actor is longer than the 256-character limit";
-            let empty = "Too small: expected string to have >=1 characters";
-            let mut issues = string_issues(path, held, (empty, ACTOR_MAX, Some(words)));
-            if let Some(Value::String(actor)) = held
-                && issues.is_empty()
-                && (actor.starts_with(is_js_space)
-                    || actor.ends_with(is_js_space)
-                    || actor.contains(['\r', '\n']))
-            {
-                let words = "an OKF actor is a single-line string with no surrounding whitespace";
-                issues.push(at(path, words));
-            }
-            issues
+            let Some(Value::String(actor)) = held else { return not_a_string(path, held, bounds) };
+            let blank = actor.starts_with(is_js_space)
+                || actor.ends_with(is_js_space)
+                || actor.contains(['\r', '\n']);
+            let words = "an OKF actor is a single-line string with no surrounding whitespace";
+            floor_issue(path, actor, bounds)
+                .into_iter()
+                .chain(blank.then(|| at(path, words)))
+                .chain(ceiling_issue(path, actor, bounds))
+                .collect()
         })
     },
     aborts: None,
@@ -125,14 +200,13 @@ pub(super) const RESOLVED: Checked = Checked {
     aborts: None,
 };
 
+const NODE_ID_BOUNDS: Bounds =
+    Bounds { min: Some((1, Some("node id must not be empty"))), max: None };
+
 /// A node's or an edge's id in an anchor: `nodeIdSchema`.
 const REFERENCE: Checked = Checked {
-    issues: |path, value| {
-        optional(value, |held| {
-            string_issues(path, held, ("node id must not be empty", ID_MAX, None))
-        })
-    },
-    aborts: None,
+    issues: |path, value| optional(value, |held| string_issues(path, held, NODE_ID_BOUNDS)),
+    aborts: Some(|value| wrong_type(value, Value::is_string)),
 };
 
 /// `integerSchema`, or `nonnegativeIntegerSchema`; one past the safe range is
@@ -161,47 +235,45 @@ fn required_int(floor: bool) -> impl Fn(&str, Option<&Value>) -> Vec<String> {
     move |path, value| whole(path, value, floor)
 }
 
-const X: Checked = Checked { issues: |path, value| required_int(false)(path, value), aborts: None };
-const START: Checked =
-    Checked { issues: |path, value| required_int(true)(path, value), aborts: None };
-const SIZE: Checked =
-    Checked { issues: |path, value| optional(value, |held| whole(path, held, true)), aborts: None };
+/// Whether a number is no whole number: the type issue, or `int()`'s, which
+/// aborts outright.
+fn not_whole(value: &Value) -> bool {
+    value.as_f64().is_none_or(|n| n.fract() != 0.0)
+}
 
-/// `nodeIds`: two to 2000 node ids; an array out of bounds is refused for its
-/// length alone.
+const X: Checked = Checked {
+    issues: |path, value| required_int(false)(path, value),
+    aborts: Some(|value| value.is_none_or(not_whole)),
+};
+const START: Checked = Checked {
+    issues: |path, value| required_int(true)(path, value),
+    aborts: Some(|value| value.is_none_or(not_whole)),
+};
+const SIZE: Checked = Checked {
+    issues: |path, value| optional(value, |held| whole(path, held, true)),
+    aborts: Some(|value| value.is_some_and(not_whole)),
+};
+
+/// `nodeIds`: two to 2000 node ids.
 const NODE_SET: Checked = Checked {
     issues: |path, value| {
-        let Some(given) = value else { return Vec::new() };
-        let Value::Array(ids) = given else { return vec![UNJUDGED.to_owned()] };
-        let each = |ids: &[Value]| -> Vec<String> {
-            ids.iter()
-                .enumerate()
-                .flat_map(|(at, id)| {
-                    string_issues(
-                        &joined(path, &at.to_string()),
-                        Some(id),
-                        ("node id must not be empty", ID_MAX, None),
-                    )
-                })
-                .collect()
-        };
-        let out_of_bounds = match ids.len() {
-            0..=1 => Some("a node set names at least two nodes"),
-            2..=NODES_MAX => None,
-            _ => Some(
+        let bounds = Bounds {
+            min: Some((2, Some("a node set names at least two nodes"))),
+            max: Some((
+                NODES_MAX,
                 "a node set names more nodes than the 2000-node limit for one comment anchor, a whole canvas's worth",
-            ),
+            )),
         };
-        if let Some(words) = out_of_bounds {
-            return if each(ids).is_empty() {
-                vec![at(path, words)]
-            } else {
-                vec![UNJUDGED.to_owned()]
-            };
-        }
-        each(ids)
+        optional(value, |held| {
+            list_issues(path, held, bounds, |at, id| string_issues(at, Some(id), NODE_ID_BOUNDS))
+        })
     },
-    aborts: None,
+    aborts: Some(|value| {
+        wrong_type(value, |held| {
+            held.as_array()
+                .is_some_and(|ids| ids.len() <= NODES_MAX && ids.iter().all(Value::is_string))
+        })
+    }),
 };
 
 /// A kind the anchor union names; judged before the arm it picks.
@@ -234,24 +306,25 @@ const DOCUMENT_FIELDS: &[Field] = &[KIND];
 /// A context beside a quote, which a tool bounds.
 const CONTEXT: Checked = Checked {
     issues: |path, value| {
+        let words = "a text anchor's context is longer than the 32-character limit; keep the characters nearest the passage";
         optional(value, |held| {
-            let words = "a text anchor's context is longer than the 32-character limit; keep the characters nearest the passage";
-            let Some(Value::String(context)) = held else { return not_a_string(path, held) };
-            let long =
-                characters(context) > CONTEXT_MAX || context.encode_utf16().count() > CONTEXT_MAX;
-            if long { vec![at(path, words)] } else { Vec::new() }
+            string_issues(path, held, Bounds { min: None, max: Some((CONTEXT_MAX, words)) })
         })
     },
-    aborts: None,
+    aborts: Some(|value| wrong_type(value, Value::is_string)),
 };
 
 const EXACT: Checked = Checked {
     issues: |path, value| {
         let words = "a text anchor's quote is longer than the 1024-character limit for the passage one anchor quotes; quote a shorter passage, or split a replacement across changes";
         let empty = "a text anchor must quote at least one character";
-        string_issues(path, value, (empty, QUOTE_MAX, Some(words)))
+        string_issues(
+            path,
+            value,
+            Bounds { min: Some((1, Some(empty))), max: Some((QUOTE_MAX, words)) },
+        )
     },
-    aborts: None,
+    aborts: Some(|value| !value.is_some_and(Value::is_string)),
 };
 
 const QUOTE_FIELDS: &[Field] = &[
@@ -265,8 +338,16 @@ const QUOTE: Checked = Checked {
         Some(Value::Object(quote)) => object_issues(path, QUOTE_FIELDS, quote),
         other => vec![expected(path, "object", other)],
     },
-    aborts: None,
+    aborts: Some(|value| match value {
+        Some(Value::Object(quote)) => any_aborts(QUOTE_FIELDS, quote),
+        _ => true,
+    }),
 };
+
+/// Whether a member of `object` stops Zod judging its refinements.
+fn any_aborts(fields: &[Field], object: &Map<String, Value>) -> bool {
+    fields.iter().any(|field| aborts(&field.kind, object.get(field.name)))
+}
 
 /// The refinements of an arm that fail, in the schema's order.
 type Refinements = fn(&Map<String, Value>) -> Vec<&'static str>;
@@ -289,15 +370,12 @@ fn anchor_issues(path: &str, value: Option<&Value>) -> Vec<String> {
             }
         };
     let issues = object_issues(path, fields, anchor);
-    let broken = refines(anchor);
-    // A refinement runs over a parsed object; whether a fault of the object's
-    // own stops it is not in the recording.
-    match (issues.is_empty(), broken.len()) {
-        (true, 0) => Vec::new(),
-        (true, 1) => vec![at(path, broken.first().copied().unwrap_or_default())],
-        (false, 0) => issues,
-        _ => vec![UNJUDGED.to_owned()],
+    // A refinement runs over the parsed object only when no member's issue
+    // aborted it; an unknown key, a length and a refinement's own issue do not.
+    if any_aborts(fields, anchor) {
+        return issues;
     }
+    issues.into_iter().chain(refines(anchor).into_iter().map(|words| at(path, words))).collect()
 }
 
 fn refs(anchor: &Map<String, Value>, key: &str) -> bool {

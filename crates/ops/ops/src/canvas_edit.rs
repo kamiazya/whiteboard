@@ -46,11 +46,11 @@ use crate::content::{field, holds_wide_map};
 use crate::document_get::Stop;
 use crate::document_get::engine::{Fault, Hosted};
 use crate::document_resolve::resolve_in;
+use crate::facet_set::judge::keeps_stencil_library;
 use crate::record::load_record;
 use crate::{Contract, Operation, Ports, Row};
 use board::Board;
 use vocabulary::Vocabulary;
-use whiteboard_plugin_visual::stencil_library::STENCIL_LIBRARY_PATH;
 
 /// Which node or edge ops a selector names: one id, every one inside a
 /// group, or every one on the canvas.
@@ -460,7 +460,9 @@ async fn edit<P: Ports>(ports: &P, input: &CanvasEditInput) -> Result<CanvasEdit
     let loaded = load(hosted, &input.document_id)?;
     let opened = Opened { record: &record, path: &entry.path, loaded };
     let vocabulary = Vocabulary::new();
-    if vocabulary.reads_library(&input.ops).ok_or(UNDECIDED)? && keeps_library(&record)? {
+    if vocabulary.reads_library(&input.ops).ok_or(UNDECIDED)?
+        && keeps_stencil_library(&record).ok_or(UNDECIDED)?
+    {
         return Err(Halt::Pending(CanvasEditPending::StencilLibrary));
     }
     let (board, after) = resolve_batch(input, &vocabulary, &opened.loaded)?;
@@ -468,12 +470,6 @@ async fn edit<P: Ports>(ports: &P, input: &CanvasEditInput) -> Result<CanvasEdit
         return propose(ports, input, &opened, &board, &after).await;
     }
     commit(ports, input, &opened, &board, &after).await
-}
-
-/// Whether the workspace keeps a stencil library document.
-fn keeps_library(record: &whiteboard_workspace_index::WorkspaceRecord) -> Result<bool, Halt> {
-    let entries = whiteboard_workspace_index::list_documents(record).map_err(|_| UNDECIDED)?;
-    Ok(entries.iter().any(|entry| entry.path == STENCIL_LIBRARY_PATH))
 }
 
 /// `resolveBatch`: every op run on a working copy of the board, and the

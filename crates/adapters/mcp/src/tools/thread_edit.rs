@@ -3,9 +3,9 @@
 //! SDK's words, every refusal answered, and what the operation leaves pending
 //! answered as a pending tool.
 //!
-//! A shape the SDK refuses in words this binding has no recording of (two
-//! faults in one op, a fault of a kind no call exercised) is [`UNJUDGED`]:
-//! the call is answered as a pending tool rather than in words guessed.
+//! A shape whose words would follow from JavaScript's coercions rather than
+//! from Zod's (an object whose `length` is no number) is [`UNJUDGED`]: the
+//! call is answered as a pending tool rather than in words guessed.
 
 mod fields;
 
@@ -21,6 +21,7 @@ use super::Binding;
 use super::document_list::WORKSPACE_ADDRESS;
 use super::input::{Checked, Field, Input, Kind, Refined, at, expected, joined, object_issues};
 use super::json::Json;
+use fields::Bounds;
 
 pub(super) use fields::{AUTHOR, UNJUDGED};
 
@@ -130,31 +131,10 @@ fn anchor_of(anchor: &Value) -> Option<ThreadAnchor> {
 }
 
 /// `ops`: an array of one to 200 ops, each judged in turn; an array past the
-/// bounds is refused for its length alone, before any item.
+/// ceiling is refused for its length alone, before any item.
 fn ops_issues(path: &str, value: Option<&Value>) -> Vec<String> {
-    match value {
-        Some(Value::Array(ops)) if ops.is_empty() => vec![at(path, NO_OPS)],
-        Some(Value::Array(ops)) if ops.len() > OPS_MAX => vec![at(path, TOO_MANY_OPS)],
-        Some(Value::Array(ops)) => ops
-            .iter()
-            .enumerate()
-            .flat_map(|(position, op)| op_issues(&joined(path, &position.to_string()), op))
-            .collect(),
-        // A string is no array, and is judged for the length it has as one.
-        Some(Value::String(text)) => {
-            let length = match text.chars().count() {
-                0 => Some(NO_OPS),
-                1..=OPS_MAX => None,
-                _ => Some(TOO_MANY_OPS),
-            };
-            std::iter::once(expected(path, "array", value))
-                .chain(length.map(|words| at(path, words)))
-                .collect()
-        }
-        // An object that carries a length is judged for it too.
-        Some(Value::Object(held)) if held.contains_key("length") => vec![UNJUDGED.to_owned()],
-        other => vec![expected(path, "array", other)],
-    }
+    let bounds = Bounds { min: Some((1, Some(NO_OPS))), max: Some((OPS_MAX, TOO_MANY_OPS)) };
+    fields::list_issues(path, value, bounds, op_issues)
 }
 
 const ADD_FIELDS: &[Field] = &[
@@ -182,8 +162,9 @@ const RESOLVE_FIELDS: &[Field] = &[
 const OP_KIND: Field =
     Field { name: "op", kind: Kind::Checked(Checked { issues: |_, _| Vec::new(), aborts: None }) };
 
-/// One op: an object whose `op` names an arm, held to that arm's members.
-/// Two faults in one op are not worded here.
+/// One op: an object whose `op` names an arm, held to that arm's members,
+/// every member's faults in the arm's order and then the keys it does not
+/// name.
 fn op_issues(path: &str, op: &Value) -> Vec<String> {
     let Value::Object(members) = op else { return vec![expected(path, "object", Some(op))] };
     let fields = match members.get("op").and_then(Value::as_str) {
@@ -192,5 +173,5 @@ fn op_issues(path: &str, op: &Value) -> Vec<String> {
         Some("thread.resolve") => RESOLVE_FIELDS,
         _ => return vec![at(&joined(path, "op"), OP_KINDS)],
     };
-    fields::single(object_issues(path, fields, members))
+    object_issues(path, fields, members)
 }

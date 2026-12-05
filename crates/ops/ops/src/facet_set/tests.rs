@@ -99,10 +99,16 @@ fn id(name: &str) -> String {
 #[cfg(test)]
 fn snapshot_with_a_bare_document() -> Vec<u8> {
     let held = base64_to_bytes(record()["snapshot"].as_str().expect("base64")).expect("base64");
-    let opened = WorkspaceRecord::open_as(&held, 9).expect("a record");
+    snapshot_with(&held, "bare", BARE)
+}
+
+/// `held` with one more empty markdown document at `path`.
+#[cfg(test)]
+fn snapshot_with(held: &[u8], path: &str, document_id: &str) -> Vec<u8> {
+    let opened = WorkspaceRecord::open_as(held, 9).expect("a record");
     let args = Value::Map(vec![
-        ("path".to_owned(), Value::String("bare".to_owned())),
-        ("documentId".to_owned(), Value::String(BARE.to_owned())),
+        ("path".to_owned(), Value::String(path.to_owned())),
+        ("documentId".to_owned(), Value::String(document_id.to_owned())),
         ("kind".to_owned(), Value::String("markdown".to_owned())),
     ]);
     let step = WorkspaceWriters { now_ms: 1.0 }.apply(
@@ -211,17 +217,39 @@ fn a_write_that_moves_two_roots_is_left_pending_and_keeps_nothing() {
     assert!(fakes.notifier.take_activity().is_empty());
 }
 
+#[cfg(test)]
+fn stencilled(stencil: &str) -> FacetSetInput {
+    let payload = Value::Map(vec![("stencil".to_owned(), Value::String(stencil.into()))]);
+    FacetSetInput {
+        tags: None,
+        node_id: Some("pad".to_owned()),
+        facets: Some(vec![("visual.stencil/v0".to_owned(), payload)]),
+        ..tagging(&[id("board")])
+    }
+}
+
 #[test]
-fn a_facet_that_takes_a_stencil_is_left_pending_before_anything_is_read() {
+fn a_stencil_in_a_workspace_that_keeps_a_library_is_left_pending() {
     let fakes = fakes(MemoryRecordStore::new());
-    let mut input = tagging(&[id("board")]);
-    input.tags = None;
-    input.node_id = Some("pad".to_owned());
-    let payload =
-        Value::Map(vec![("stencil".to_owned(), Value::String("visual.datastore".into()))]);
-    input.facets = Some(vec![("visual.stencil/v0".to_owned(), payload)]);
-    let answer = run(&fakes, input).expect("an answer");
+    let held = block_on(fakes.records.load(W)).expect("a load").expect("the record");
+    let fakes = Fakes {
+        records: MemoryRecordStore::new().holding(W, snapshot_with(&held, "stencils", BARE)),
+        ..fakes
+    };
+    let answer = run(&fakes, stencilled("visual.datastore")).expect("an answer");
     assert_eq!(answer, FacetSetAnswer::Pending(FacetSetPending::StencilFacet));
+    assert!(fakes.observer.take().is_empty());
+}
+
+#[test]
+fn a_stencil_in_a_workspace_nobody_holds_is_judged_before_the_workspace_is_refused() {
+    let fakes = fakes(MemoryRecordStore::new());
+    let unknown = FacetSetInput { workspace_id: BARE.to_owned(), ..stencilled("nobody.nothing") };
+    let refusal = run(&fakes, unknown).expect_err("a refusal");
+    assert_eq!(refusal.code(), "facet_write_rejected", "{refusal:?}");
+    let known = FacetSetInput { workspace_id: BARE.to_owned(), ..stencilled("visual.datastore") };
+    let refusal = run(&fakes, known).expect_err("a refusal");
+    assert_eq!(refusal.code(), "workspace_not_found", "{refusal:?}");
 }
 
 #[test]
