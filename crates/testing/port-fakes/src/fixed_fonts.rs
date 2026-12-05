@@ -43,4 +43,9 @@ mod tests {
         assert_eq!(fonts.faces(), &[face("A", true), face("B", false)]);
         assert!(FixedFonts::none().faces().is_empty());
     }
+
+    #[test]
+    fn every_bundle_that_measures_nothing_shares_one_keeper() {
+        assert!(std::ptr::eq(FixedFonts::none(), FixedFonts::none()));
+    }
 }
