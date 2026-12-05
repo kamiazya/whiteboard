@@ -147,3 +147,31 @@ fn a_locked_group_at_the_cursor_keeps_its_box_when_a_member_would_reshape_it() {
         Some((0.0, 0.0, 400.0, 300.0))
     );
 }
+
+#[test]
+fn a_group_still_at_the_cursor_refuses_a_bystander_its_box_already_covered() {
+    let node = |id: &str, at: f64, side: f64| SpatialNode {
+        id: id.to_owned(),
+        x: at,
+        y: at,
+        width: side,
+        height: side,
+        resource: Some(whiteboard_model::spatial::NodeResource {
+            mime_type: "application/octet-stream".to_owned(),
+            location: Some(format!("{id}.md")),
+            ..Default::default()
+        }),
+        ..SpatialNode::default()
+    };
+    let cursor = SpatialNode { width: 200.0, height: 200.0, ..group() };
+    let (member, bystander) = (node("a", 100.0, 50.0), node("b", 80.0, 10.0));
+    let canvas = SpatialCanvas {
+        nodes: vec![cursor.clone(), member.clone(), bystander],
+        ..SpatialCanvas::default()
+    };
+    let mut board = Board::new(&canvas, &[], &[]);
+    let refused =
+        place_around(&mut board, &cursor, &[member], Unplaced::default()).map_err(refusal);
+    let said = "\"g\" placed around its members would reach \"b\"; move \"b\", or give \"g\" a position and size";
+    assert_eq!(refused.map(|g| g.id), Err(said.to_owned()));
+}

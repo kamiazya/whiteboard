@@ -826,4 +826,30 @@ describe('wb_canvas_edit — region.set', () => {
       }),
     ).rejects.toThrow(/would not be inside "g"/)
   })
+
+  test('a cursor-placed group with no members refuses to enclose a bystander its box already covered', async () => {
+    const store = new FakeDocumentStore()
+    await seedCanvas(store, EMPTY)
+    const tool = createCanvasEditTool(makeDeps(store))
+
+    await expect(
+      tool.execute({
+        workspaceId: WORKSPACE_ID,
+        documentId: DOCUMENT_ID,
+        mode: 'apply',
+        ops: [
+          { op: 'node.add', node: { id: 'g', type: 'group', width: 200, height: 200 } },
+          {
+            op: 'node.add',
+            node: { type: 'file', id: 'a', file: 'a.md', x: 100, y: 100, width: 50, height: 50 },
+          },
+          {
+            op: 'node.add',
+            node: { type: 'file', id: 'b', file: 'b.md', x: 80, y: 80, width: 10, height: 10 },
+          },
+          { op: 'region.set', within: 'g', nodes: ['a'] },
+        ],
+      }),
+    ).rejects.toThrow(/would reach "b"/)
+  })
 })

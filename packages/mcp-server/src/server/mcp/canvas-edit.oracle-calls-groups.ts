@@ -320,6 +320,21 @@ function placements5(ids: Ids, _crowded: Ids): Asked[] {
         fileAt('rf', 0, 0, 'rg'),
       ]),
     ],
+    [
+      'a region around one of two nodes a cursor group already covered',
+      board([
+        { op: 'node.add', node: { id: 'wg2', type: 'group', width: 200, height: 200 } },
+        {
+          op: 'node.add',
+          node: { id: 'wa', type: 'file', file: 'wa.md', x: 100, y: 100, width: 50, height: 50 },
+        },
+        {
+          op: 'node.add',
+          node: { id: 'wb', type: 'file', file: 'wb.md', x: 80, y: 80, width: 10, height: 10 },
+        },
+        { op: 'region.set', within: 'wg2', nodes: ['wa'] },
+      ]),
+    ],
   ]
 }
 

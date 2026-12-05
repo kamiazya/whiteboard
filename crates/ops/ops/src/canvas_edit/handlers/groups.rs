@@ -168,7 +168,7 @@ pub(super) fn place_around(
     let wall = board.nodes.iter().find(|node| {
         node.id != group.id
             && members.iter().all(|member| member.id != node.id)
-            && !enclosed_by(group, node)
+            && !(given.placed && enclosed_by(group, node))
             && !board.unsettled(&node.id)
             && overlaps(&rect_of(node), &to)
             && !(is_frame(node) && enclosed_by(node, &placed))

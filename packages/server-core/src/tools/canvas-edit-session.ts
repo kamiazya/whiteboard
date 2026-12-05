@@ -392,6 +392,10 @@ export class CanvasEditSession {
       height: Math.max(given.height ?? 0, covered.height),
     }
     const members = new Set(rects.map((r) => r.id))
+    // What a placed group already encloses is its own to hold; the box of
+    // one still at the cursor covers whatever happened to be there, so a
+    // node in it is a bystander like any other.
+    //
     // Another group this batch put at the cursor, still holding
     // nothing, is not a wall: it follows its own members when they
     // come, and until then the cursor's spot is nobody's choice.
@@ -401,7 +405,7 @@ export class CanvasEditSession {
       (node) =>
         node.id !== group.id &&
         !members.has(node.id) &&
-        !this.enclosedBy(group)(node) &&
+        !(given.placed === true && this.enclosedBy(group)(node)) &&
         !unsettled(node) &&
         overlaps(node, box) &&
         !(isFrame(node) && this.enclosedBy(node)({ ...group, ...box })),
