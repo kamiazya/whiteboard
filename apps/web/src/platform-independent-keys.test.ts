@@ -33,6 +33,14 @@ const PLATFORM_DEPENDENT_CHORDS: readonly { pattern: RegExp; use: string }[] = [
 
 // Comments are stripped so a test explaining WHY it avoids a chord can name it.
 describe('test sources', () => {
+  it('reads the tree it claims to', () => {
+    // A glob that stops matching reads exactly like a tree with no offenders.
+    expect(Object.keys(sources)).toContain('./lib/webmcp/tool-definitions.test.ts')
+    expect(Object.keys(sources)).toContain(
+      './components/markdown-editor/source-pane-reconcile.browser.test.tsx',
+    )
+  })
+
   it('drive no platform-dependent browser shortcut', () => {
     const offenders: string[] = []
     for (const [path, source] of Object.entries(sources)) {

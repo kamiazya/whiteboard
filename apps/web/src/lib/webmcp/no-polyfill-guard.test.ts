@@ -30,9 +30,17 @@ describe('WebMCP: no polyfill in production bundle', () => {
     expect(polyfillDeps).toEqual([])
   })
 
-  it('no source file under apps/web/src statically imports a WebMCP polyfill package', () => {
+  it('reads the tree it claims to', () => {
+    // A glob that stops matching reads exactly like a tree with no offenders.
+    expect(Object.keys(rawModules)).toContain('/src/hooks/use-browser-tool-registry.ts')
+    expect(Object.keys(rawModules)).toContain('/src/lib/webmcp/tool-definitions.ts')
+  })
+
+  it('no source file under apps/web/src imports a WebMCP polyfill package, statically or dynamically', () => {
+    const POLYFILL_IMPORT =
+      /(?:\bfrom\s*|\bimport\s*\(\s*)['"`][^'"`]*(?:webmcp[-/]polyfill|mcp-b)/i
     const offenders = Object.entries(rawModules)
-      .filter(([, content]) => /from ['"].*(webmcp[-/]polyfill|mcp-b)/i.test(content))
+      .filter(([, content]) => POLYFILL_IMPORT.test(content))
       .map(([moduleKey]) => moduleKey)
 
     expect(offenders).toEqual([])

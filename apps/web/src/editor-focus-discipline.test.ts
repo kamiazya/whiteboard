@@ -49,6 +49,13 @@ const CLICK_ON_A_LINE = /userEvent\.click\(.*\.cm-line/
 const RAW_FOCUS_ON_AN_EDITABLE = /\beditable[A-Za-z]*\s*(?:as HTMLElement\)?)?\s*\.focus\(\)/
 
 describe('putting the caret in a CodeMirror editor from a browser test', () => {
+  it('reads the tree it claims to', () => {
+    // A glob that stops matching reads exactly like a tree with no offenders.
+    expect(Object.keys(sources)).toContain(
+      './components/markdown-editor/source-pane-reconcile.browser.test.tsx',
+    )
+  })
+
   it('goes through focusEditable, not a .cm-line click or a bare focus()', () => {
     const offenders: string[] = []
     for (const [path, source] of Object.entries(sources)) {
