@@ -3,12 +3,11 @@
 //! text, geometry, lock and dressing, every edge and every line, each list
 //! and each text cut to a budget with the true totals beside it.
 //!
-//! The opt-in `layout` field is a full layout pass measured by the daemon's
-//! own text measurer, with a fence's tokens asked of the host's tokeniser;
-//! no port carries either yet, so a call that reaches it is
-//! [`SnapshotPending::Layout`], after every read and refusal before it has
+//! The opt-in `layout` field is a full layout pass ([`layout`]), measured in
+//! the faces `Ports::fonts` holds, after every read and refusal before it has
 //! answered as the TypeScript's would.
 
+mod layout;
 mod project;
 
 use std::collections::BTreeSet;
@@ -16,6 +15,7 @@ use std::collections::BTreeSet;
 use whiteboard_api_contracts::Refusal;
 use whiteboard_model::Value;
 use whiteboard_model::crdt::QueryName;
+use whiteboard_ports::FontSupply;
 use whiteboard_workspace_index::WorkspaceRecord;
 
 use crate::document_get::Stop;
@@ -23,6 +23,7 @@ use crate::document_get::engine::{Fault, Hosted, defined};
 use crate::document_resolve::resolve_in;
 use crate::record::open_record;
 use crate::{Contract, Operation, Ports, Row};
+pub use layout::SnapshotLayout;
 pub(crate) use project::FacetOrder;
 pub use project::{
     CanvasSnapshotOutput, SNAPSHOT_MAX_EDGES, SNAPSHOT_MAX_NODES, SNAPSHOT_TEXT_MAX_CHARS, Shown,
@@ -44,8 +45,13 @@ pub struct CanvasSnapshotInput {
 /// What this crate does not answer yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SnapshotPending {
-    /// The layout pass, which needs a measurement port and a tokeniser.
-    Layout,
+    /// A layout over a fence the default highlighter colours, whose tokens
+    /// the host's tokeniser answers and no port carries.
+    Fences,
+    /// A layout whose request the shim may refuse by what this crate cannot
+    /// see: within reach of its cap beside the handle its faces are
+    /// registered under, or nested past what its wire carries.
+    LayoutRequest,
     /// A read the record leaves to its caller, or an answer this crate's
     /// reading of the engine's contract does not hold.
     UndecidedRead,
@@ -62,6 +68,11 @@ pub enum SnapshotPending {
 #[derive(Debug, Clone, PartialEq)]
 pub enum CanvasSnapshotAnswer {
     Snapshot(CanvasSnapshotOutput),
+    /// The snapshot, and the digest of the layout `layout: true` asked for.
+    Laid {
+        snapshot: CanvasSnapshotOutput,
+        layout: SnapshotLayout,
+    },
     Pending(SnapshotPending),
 }
 
@@ -90,15 +101,18 @@ impl Operation for CanvasSnapshot {
         let record = open_record(ports.records(), &input.workspace_id)
             .await
             .map_err(|error| Refusal::from(&error))?;
-        let snapshot = match read(&record, &input) {
-            Ok(snapshot) => snapshot,
+        let (snapshot, canvas) = match read(&record, &input) {
+            Ok(read) => read,
             Err(Halt::Refused(refusal)) => return Err(refusal),
             Err(Halt::Pending(pending)) => return Ok(CanvasSnapshotAnswer::Pending(pending)),
         };
-        if input.layout {
-            return Ok(CanvasSnapshotAnswer::Pending(SnapshotPending::Layout));
+        if !input.layout {
+            return Ok(CanvasSnapshotAnswer::Snapshot(snapshot));
         }
-        Ok(CanvasSnapshotAnswer::Snapshot(snapshot))
+        Ok(match layout::digest(ports.fonts().faces(), &canvas) {
+            Ok(layout) => CanvasSnapshotAnswer::Laid { snapshot, layout },
+            Err(pending) => CanvasSnapshotAnswer::Pending(pending),
+        })
     }
 }
 
@@ -122,11 +136,11 @@ impl From<Fault> for Halt {
 /// `readOwnedCanvas` and the projection: the document found in the
 /// workspace, refused when it is KNOWN to be markdown (its own kind first,
 /// its index row's for one that records none), then its canvas and both
-/// lock sets read in the TypeScript's order.
+/// lock sets read in the TypeScript's order; the canvas read beside it.
 fn read(
     record: &WorkspaceRecord,
     input: &CanvasSnapshotInput,
-) -> Result<CanvasSnapshotOutput, Halt> {
+) -> Result<(CanvasSnapshotOutput, Value), Halt> {
     let entry =
         resolve_in(record, &input.workspace_id, &input.document_id).map_err(Halt::Refused)?;
     let hosted = Hosted { record, document_id: &input.document_id };
@@ -146,7 +160,13 @@ fn read(
     let edge_locks = ids(hosted.read(QueryName::EdgeLocks, &[])?)?;
     let canvas =
         project::canvas_in(&canvas).ok_or(Halt::Pending(SnapshotPending::UndecidedRead))?;
-    project::project(&input.document_id, canvas, (&node_locks, &edge_locks), FacetOrder::Stored)
+    let snapshot = project::project(
+        &input.document_id,
+        canvas,
+        (&node_locks, &edge_locks),
+        FacetOrder::Stored,
+    )?;
+    Ok((snapshot, canvas.clone()))
 }
 
 /// The snapshot of a canvas a writer holds rather than reads (the board
