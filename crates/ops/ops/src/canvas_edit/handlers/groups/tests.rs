@@ -175,3 +175,28 @@ fn a_group_still_at_the_cursor_refuses_a_bystander_its_box_already_covered() {
     let said = "\"g\" placed around its members would reach \"b\"; move \"b\", or give \"g\" a position and size";
     assert_eq!(refused.map(|g| g.id), Err(said.to_owned()));
 }
+
+#[test]
+fn a_locked_group_placed_around_its_members_keeps_its_box_for_a_member_that_fits() {
+    // 10.1 + 123.45 - 10.1 is 123.45000000000002: a box recomputed from its
+    // edges moves by a rounding ulp, which is not a reshape.
+    let held = SpatialNode { x: 10.1, y: 0.0, width: 123.45, height: 300.0, ..group() };
+    let member = SpatialNode {
+        id: "b".to_owned(),
+        x: 70.1,
+        y: 100.0,
+        width: 10.0,
+        height: 10.0,
+        ..SpatialNode::default()
+    };
+    let canvas = SpatialCanvas { nodes: vec![held.clone()], ..SpatialCanvas::default() };
+    let mut board = Board::new(&canvas, &["g".to_owned()], &[]);
+    let placed = place_around(
+        &mut board,
+        &held,
+        &[member],
+        Unplaced { placed: true, ..Unplaced::default() },
+    )
+    .map_err(refusal);
+    assert_eq!(placed.map(|g| (g.x, g.y, g.width, g.height)), Ok((10.1, 0.0, 123.45, 300.0)));
+}

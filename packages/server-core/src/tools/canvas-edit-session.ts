@@ -385,12 +385,18 @@ export class CanvasEditSession {
       height: r.height + 2 * PLACEMENT_GUTTER_PX,
     }))
     const covered = boundsOf(holding ? [...around, group] : around) ?? group
-    const box = {
-      x: covered.x,
-      y: covered.y,
-      width: Math.max(given.width ?? 0, covered.width),
-      height: Math.max(given.height ?? 0, covered.height),
-    }
+    // A locked box its members already fit inside is kept as it stands:
+    // recomputing it from its edges can move a width by a rounding ulp.
+    const keeps =
+      holding && this.nodeLocks.has(group.id) && around.every((rect) => frameHolds(group, rect))
+    const box = keeps
+      ? { x: group.x, y: group.y, width: group.width, height: group.height }
+      : {
+          x: covered.x,
+          y: covered.y,
+          width: Math.max(given.width ?? 0, covered.width),
+          height: Math.max(given.height ?? 0, covered.height),
+        }
     this.refuseIfWalled(index, opName, group, new Set(rects.map((r) => r.id)), box, given)
     const placed = { ...group, ...box }
     // A locked group keeps its box, as it does when growth would reach it.
