@@ -174,8 +174,8 @@ fn every_recorded_call_is_answered_as_the_daemon_answered_it() {
         answered += usize::from(save && row["answer"].get("structuredContent").is_some());
         replayed += 1;
     }
-    assert_eq!(replayed, 37, "the recording's calls, every one answered");
-    assert_eq!((saves, answered), (34, 6), "the saves, and those answered with versions");
+    assert_eq!(replayed, 42, "the recording's calls, every one answered");
+    assert_eq!((saves, answered), (39, 6), "the saves, and those answered with versions");
 }
 
 /// The recording reaches what a save can do: a batch, a repeated document,

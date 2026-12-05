@@ -9,6 +9,7 @@ use super::Binding;
 use super::document_list::WORKSPACE_ADDRESS;
 use super::input::{Field, Input, Kind, Refined};
 use super::json::Json;
+use super::lengths::{Bounds, string_issues};
 
 /// `CANVAS_MAX_NODES`: a longer list names ids no board holds.
 const MAX_ELEMENTS: usize = 2000;
@@ -37,12 +38,12 @@ impl Binding for ViewportSet {
             Field {
                 name: "elementIds",
                 kind: Kind::Listed {
-                    min: 0,
-                    max: MAX_ELEMENTS,
-                    too_big: None,
-                    item: Refined {
-                        test: |id| !id.is_empty(),
-                        message: "node id must not be empty",
+                    bounds: Bounds { min: None, max: Some((MAX_ELEMENTS, None)) },
+                    // `nodeIdSchema`.
+                    item: |path, id| {
+                        let bounds =
+                            Bounds { min: Some((1, Some("node id must not be empty"))), max: None };
+                        string_issues(path, Some(id), bounds, None)
                     },
                 },
             },

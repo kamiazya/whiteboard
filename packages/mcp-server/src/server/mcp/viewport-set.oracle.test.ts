@@ -291,6 +291,10 @@ function fieldCalls(ids: Record<string, string>): Asked[] {
     // the arguments keeps.
     ['two unknown keys', board({ zoom: 1, at: 'x', follow: true })],
     ['every field wrong', { workspaceId: 1, documentId: null, mode: 3, zoom: 'x', extra: 1 }],
+    ['an object with a long length for the ids', board({ elementIds: { length: 2001 } })],
+    ['an empty list among the ids', board({ elementIds: ['pad', []] })],
+    ['an object of length zero among the ids', board({ elementIds: [{ length: 0 }], scrollX: 1 })],
+    ['an object for the ids and a zoom', board({ elementIds: { length: 3 }, zoom: 1 })],
   ]
 }
 

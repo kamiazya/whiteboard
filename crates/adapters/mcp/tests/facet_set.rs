@@ -35,8 +35,10 @@ const W: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
 /// only npm loro's hash map knows (two stored keys, or a payload object of
 /// several), and a write changing more than one of a document's roots (whose
 /// order is an owner decision still open; the note it is made on also holds
-/// two stored keys).
+/// two stored keys); and a `length` that is no number, which Zod compares
+/// after JavaScript's coercions.
 const PENDING: &[&str] = &[
+    "a node id whose length is a text",
     "a tag beside two stored facets",
     "a stored payload of two keys beside a new facet",
     "a stored payload of several keys, a tag written",
@@ -282,7 +284,7 @@ fn every_recorded_call_is_answered_as_the_daemon_answered_it() {
         answered += 1;
         updated += usize::from(row["answer"].get("structuredContent").is_some());
     }
-    assert_eq!((answered, pending), (167, 4), "the recording's calls, answered and pending");
+    assert_eq!((answered, pending), (175, 5), "the recording's calls, answered and pending");
     assert_eq!(updated, 63, "the calls answered with documents");
 }
 

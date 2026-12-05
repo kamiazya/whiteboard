@@ -2,10 +2,6 @@
 //! the SDK judges it, the ops and anchors as far as the recording holds the
 //! SDK's words, every refusal answered, and what the operation leaves pending
 //! answered as a pending tool.
-//!
-//! A shape whose words would follow from JavaScript's coercions rather than
-//! from Zod's (an object whose `length` is no number) is [`UNJUDGED`]: the
-//! call is answered as a pending tool rather than in words guessed.
 
 mod fields;
 
@@ -18,12 +14,11 @@ use whiteboard_ops::{
 };
 
 use super::Binding;
+use super::body_edit::fields::AUTHOR;
 use super::document_list::WORKSPACE_ADDRESS;
 use super::input::{Checked, Field, Input, Kind, Refined, at, expected, joined, object_issues};
 use super::json::Json;
-use fields::Bounds;
-
-pub(super) use fields::{AUTHOR, UNJUDGED};
+use super::lengths::{Bounds, list_issues};
 
 /// `OPS_PER_CALL_MAX`.
 const OPS_MAX: usize = 200;
@@ -67,10 +62,6 @@ impl Binding for ThreadEdit {
         let ThreadEditAnswer::Edited(edited) = answer else { return None };
         let threads = Json::Plain(Plain::Seq(edited.threads.clone()));
         Some(Json::Object(vec![("threads", threads)]))
-    }
-
-    fn unjudged(refusal: &str) -> bool {
-        refusal.contains(UNJUDGED)
     }
 }
 
@@ -133,8 +124,8 @@ fn anchor_of(anchor: &Value) -> Option<ThreadAnchor> {
 /// `ops`: an array of one to 200 ops, each judged in turn; an array past the
 /// ceiling is refused for its length alone, before any item.
 fn ops_issues(path: &str, value: Option<&Value>) -> Vec<String> {
-    let bounds = Bounds { min: Some((1, Some(NO_OPS))), max: Some((OPS_MAX, TOO_MANY_OPS)) };
-    fields::list_issues(path, value, bounds, op_issues)
+    let bounds = Bounds { min: Some((1, Some(NO_OPS))), max: Some((OPS_MAX, Some(TOO_MANY_OPS))) };
+    list_issues(path, value, bounds, op_issues)
 }
 
 const ADD_FIELDS: &[Field] = &[
@@ -142,14 +133,14 @@ const ADD_FIELDS: &[Field] = &[
     Field { name: "threadId", kind: Kind::Checked(fields::NEW_ID) },
     Field { name: "anchor", kind: Kind::Checked(fields::ANCHOR) },
     Field { name: "body", kind: Kind::Checked(fields::BODY) },
-    Field { name: "author", kind: Kind::Checked(fields::AUTHOR) },
+    Field { name: "author", kind: Kind::Checked(AUTHOR) },
 ];
 
 const REPLY_FIELDS: &[Field] = &[
     OP_KIND,
     Field { name: "threadId", kind: Kind::Checked(fields::THREAD_ID) },
     Field { name: "body", kind: Kind::Checked(fields::BODY) },
-    Field { name: "author", kind: Kind::Checked(fields::AUTHOR) },
+    Field { name: "author", kind: Kind::Checked(AUTHOR) },
 ];
 
 const RESOLVE_FIELDS: &[Field] = &[

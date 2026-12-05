@@ -33,8 +33,11 @@ const CASES: &str =
 const W: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
 const C: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
 
-/// The recorded calls this crate leaves pending, each recorded last, since
-/// several of them the TypeScript answers by writing.
+/// The recorded calls this crate leaves pending. Each that the TypeScript
+/// answers by writing is recorded last.
+///
+/// An object for the ops whose `length` is no number, which Zod compares
+/// after JavaScript's coercions and nothing writes.
 ///
 /// A text node, which a measurer sizes and judges (over the faces the font
 /// port holds, which this operation does not read yet). A batch that changes two roots of the document
@@ -44,6 +47,7 @@ const C: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
 /// loro's hash map orders: the stencils recorded before these leave one on
 /// the board most of them edit.
 const PENDING: &[&str] = &[
+    "ops whose length is a text",
     "a facets stored in an order only npm loro knows",
     "a text node, which a measurer sizes",
     "a text node resized, which a measurer judges",
@@ -350,7 +354,7 @@ fn every_recorded_call_is_answered_as_the_daemon_answered_it() {
         edited += usize::from(row["answer"]["structuredContent"]["snapshot"].is_object());
         followed += usize::from(row["viewport"].as_array().is_some_and(|told| !told.is_empty()));
     }
-    assert_eq!((answered, pending), (170, 9), "the recording's calls, answered and pending");
+    assert_eq!((answered, pending), (174, 10), "the recording's calls, answered and pending");
     seen.sort_unstable();
     let mut named: Vec<&str> = PENDING.to_vec();
     named.sort_unstable();

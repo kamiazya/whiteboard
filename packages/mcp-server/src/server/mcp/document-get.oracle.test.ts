@@ -560,6 +560,9 @@ function validationCalls(ids: Record<string, string>): [string, Message | undefi
     ['an unknown key', { workspaceId: W, documentIds: [ids.plan], extra: 1 }],
     ['every field wrong', { workspaceId: 1, documentIds: {}, options: [], extra: 1 }],
     ['an empty list and a bad address', { workspaceId: 'a_b', documentIds: [] }],
+    ['an object of length zero for the list', { workspaceId: W, documentIds: { length: 0 } }],
+    ['an object with a long length for the list', { workspaceId: W, documentIds: { length: 21 } }],
+    ['a long string for the list', { workspaceId: W, documentIds: 'd'.repeat(21) }],
   ]
 }
 

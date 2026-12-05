@@ -36,13 +36,10 @@ const W: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
 
 /// The recorded calls this crate leaves pending: those that would write a
 /// body (a markdown create, which stamps several of a document's roots in one
-/// save) or a workspace the call would mint; and arguments carrying a length
-/// the SDK judges beside their type, past a bound.
+/// save) or a workspace the call would mint; and a `length` that is no
+/// number, which Zod compares after JavaScript's coercions.
 const PENDING: &[&str] = &[
-    "an object with no length for the ops",
-    "an empty string for the ops",
-    "an object with a long length for a name",
-    "a long list for a name",
+    "an object with a text length for the ops",
     "a markdown create with a body",
     "a markdown create",
     "a minted workspace",
@@ -291,8 +288,8 @@ fn every_recorded_call_is_answered_as_the_daemon_answered_it() {
         answered += 1;
         refused += usize::from(row["answer"]["isError"] == json!(true));
     }
-    assert_eq!((answered, pending), (97, 7), "the recording's calls, answered and pending");
-    assert_eq!((moved, refused), (29, 69), "the calls that moved the record, and those refused");
+    assert_eq!((answered, pending), (112, 4), "the recording's calls, answered and pending");
+    assert_eq!((moved, refused), (29, 84), "the calls that moved the record, and those refused");
 }
 
 #[cfg(test)]

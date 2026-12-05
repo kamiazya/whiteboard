@@ -160,5 +160,5 @@ fn every_recorded_call_is_answered_as_the_daemon_answered_it() {
         }
         replayed += 1;
     }
-    assert_eq!(replayed, 48, "the recording's calls, every one answered");
+    assert_eq!(replayed, 51, "the recording's calls, every one answered");
 }

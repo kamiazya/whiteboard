@@ -8,7 +8,9 @@
 //! the strict object its Zod schema is, and the recording holds the two equal.
 
 use serde_json::{Map, Value};
+use whiteboard_model::checks::canonical_ulid;
 
+use super::lengths::{Bounds, UNJUDGED, list_issues, string_issues};
 use crate::schema::received;
 
 /// A strict object: each field as its kind requires, and any other key refused.
@@ -34,11 +36,10 @@ pub(crate) enum Kind {
     /// A required string, refined.
     Text(Refined),
     /// A required string `min` to `max` characters long, then at most `max`
-    /// UTF-16 units: `utf16Max(z.string().min(min), max)`, whose refinement
-    /// is judged only when the length in characters passed.
+    /// UTF-16 units: `utf16Max(z.string().min(min), max)`.
     Sized { min: usize, max: usize },
-    /// A required array of refined strings, `min` to `max` items long.
-    List { min: usize, max: usize, item: Refined },
+    /// A required array, its items judged by `item`.
+    List { bounds: Bounds, item: Item },
     /// An optional strict object.
     Object(&'static [Field]),
     /// An optional boolean.
@@ -48,16 +49,15 @@ pub(crate) enum Kind {
     /// An optional string, one of these.
     Choice(&'static [&'static str]),
     /// An optional non-empty string of at most `max` UTF-16 units, refused
-    /// past it with `too_big`.
+    /// past it with `too_big`: `utf16Max(z.string().min(1), max, too_big)`.
     Bounded { max: usize, too_big: &'static str },
     /// The same string, required.
     RequiredBounded { max: usize, too_big: &'static str },
     /// An optional document path: `utf16Max(z.string().min(1), max)` refined
     /// by `segments`, which Zod judges whatever the length checks said.
     Path { max: usize, segments: Refined },
-    /// An optional array of refined strings, `min` to `max` items long,
-    /// refused past `max` with `too_big` where the schema gave its own words.
-    Listed { min: usize, max: usize, too_big: Option<&'static str>, item: Refined },
+    /// An optional array, its items judged by `item`.
+    Listed { bounds: Bounds, item: Item },
     /// An optional integer from `min` to `max` (whole numbers, which
     /// `Display` writes as Zod does).
     Whole { min: f64, max: f64 },
@@ -69,6 +69,16 @@ pub(crate) enum Kind {
     /// refinement, a string held to a grammar), judged by the tool's own
     /// functions.
     Checked(Checked),
+}
+
+/// An item of a list: its issues at `path`. Every list a bound tool takes
+/// holds strings, so an item of another type stops a refinement.
+pub(crate) type Item = fn(&str, &Value) -> Vec<String>;
+
+/// `documentIdSchema` as an item: a canonical ULID.
+pub(crate) fn document_id(path: &str, value: &Value) -> Vec<String> {
+    let ulid = Refined { test: canonical_ulid, message: "must be a canonical ULID" };
+    text_issue(path, &ulid, Some(value)).into_iter().collect()
 }
 
 /// A member judged by the tool's own functions.
@@ -90,8 +100,21 @@ pub(crate) struct Refined {
     pub(crate) message: &'static str,
 }
 
-/// The SDK's refusal of `arguments` for the tool `tool`, if it refuses them.
-pub(crate) fn refusal(tool: &str, input: &Input, arguments: &Map<String, Value>) -> Option<String> {
+/// How the SDK refuses a call's arguments: in its words, or with a fault
+/// whose words no recording holds, which the call answers as a pending tool.
+/// The second is told by an issue that IS [`UNJUDGED`], never by a search of
+/// the text, since an issue may quote the caller's own value.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    Unjudged,
+    Words(String),
+}
+
+pub(crate) fn refusal(
+    tool: &str,
+    input: &Input,
+    arguments: &Map<String, Value>,
+) -> Option<Refusal> {
     let mut issues = object_issues("", input.fields, arguments);
     let aborted = input.fields.iter().any(|field| aborts(&field.kind, arguments.get(field.name)));
     if let Some(refine) = input.refine
@@ -100,8 +123,14 @@ pub(crate) fn refusal(tool: &str, input: &Input, arguments: &Map<String, Value>)
     {
         issues.push(message.to_owned());
     }
+    if issues.iter().any(|issue| issue == UNJUDGED) {
+        return Some(Refusal::Unjudged);
+    }
     (!issues.is_empty()).then(|| {
-        format!("Input validation error: Invalid arguments for tool {tool}: {}", issues.join(", "))
+        Refusal::Words(format!(
+            "Input validation error: Invalid arguments for tool {tool}: {}",
+            issues.join(", ")
+        ))
     })
 }
 
@@ -147,17 +176,19 @@ pub(crate) fn object_issues(
 fn field_issues(path: &str, kind: &Kind, value: Option<&Value>) -> Vec<String> {
     match kind {
         Kind::Text(refined) => text_issue(path, refined, value).into_iter().collect(),
-        Kind::List { min, max, item } => list_issues(path, (*min, *max), None, item, value),
-        Kind::Sized { min, max } => sized_issues(path, (*min, *max), value),
-        Kind::Listed { min, max, too_big, item } => match value {
+        Kind::List { bounds, item } => list_issues(path, value, *bounds, item),
+        Kind::Sized { min, max } => string_issues(path, value, Bounds::within(*min, *max), None),
+        Kind::Listed { bounds, item } => match value {
             None => Vec::new(),
-            Some(_) => list_issues(path, (*min, *max), *too_big, item, value),
+            Some(_) => list_issues(path, value, *bounds, item),
         },
-        Kind::Bounded { max, too_big } => bounded_issues(path, *max, too_big, value),
-        Kind::RequiredBounded { max, too_big } => match value {
-            None => vec![expected(path, "string", None)],
-            Some(_) => bounded_issues(path, *max, too_big, value),
+        Kind::Bounded { max, too_big } => match value {
+            None => Vec::new(),
+            Some(_) => string_issues(path, value, bounded(*max, too_big), None),
         },
+        Kind::RequiredBounded { max, too_big } => {
+            string_issues(path, value, bounded(*max, too_big), None)
+        }
         Kind::Path { max, segments } => path_issues(path, *max, segments, value),
         Kind::Whole { min, max } => whole_issues(path, (*min, *max), value),
         Kind::Real { min, max } => real_issues(path, (*min, *max), value),
@@ -196,94 +227,19 @@ fn text_issue(path: &str, refined: &Refined, value: Option<&Value>) -> Option<St
     }
 }
 
-/// A length out of `min..=max` in `what`'s words, as Zod's length checks
-/// word it; Zod judges the length of any value that has one.
-/// Past `max`, `too_big` replaces Zod's words when the schema gave its own.
-pub(crate) fn length_issue(
-    path: &str,
-    (min, max): (usize, usize),
-    length: usize,
-    what: &str,
-    too_big: Option<&str>,
-) -> Option<String> {
-    let unit = if what == "array" { "items" } else { "characters" };
-    if length < min {
-        Some(at(path, &format!("Too small: expected {what} to have >={min} {unit}")))
-    } else if length > max {
-        Some(at(
-            path,
-            &too_big.map_or_else(
-                || format!("Too big: expected {what} to have <={max} {unit}"),
-                str::to_owned,
-            ),
-        ))
-    } else {
-        None
-    }
-}
-
 /// A string's length in characters, as Zod 4 counts one: code points.
 pub(crate) fn characters(text: &str) -> usize {
     text.chars().count()
 }
 
-/// A bound as the double a JavaScript comparison holds; the schemas' bounds
-/// are far below `u32::MAX`.
-fn bound(limit: usize) -> f64 {
-    f64::from(u32::try_from(limit).unwrap_or(u32::MAX))
+/// `utf16Max(z.string().min(1), max, too_big)`, its words the schema's past
+/// either ceiling.
+const fn bounded(max: usize, too_big: &'static str) -> Bounds {
+    Bounds { min: Some((1, None)), max: Some((max, Some(too_big))) }
 }
 
-/// The length issue of an object whose `length` is a number, as Zod words it
-/// for a value that is neither string nor array: after the type issue, since
-/// the bounds are judged on any value whose `length` is defined.
-fn object_length_issue(
-    path: &str,
-    (min, max): (usize, usize),
-    object: &Map<String, Value>,
-    too_big: Option<&str>,
-) -> Option<String> {
-    let length = object.get("length")?.as_f64()?;
-    if length < bound(min) {
-        Some(at(path, &format!("Too small: expected unknown to be >={min}")))
-    } else if length > bound(max) {
-        Some(at(
-            path,
-            &too_big
-                .map_or_else(|| format!("Too big: expected unknown to be <={max}"), str::to_owned),
-        ))
-    } else {
-        None
-    }
-}
-
-/// A string within its bounds in characters, then within `max` UTF-16 units;
-/// an array is no string, and Zod still judges its length, in items; so is
-/// an object with a numeric `length`.
-fn sized_issues(path: &str, (min, max): (usize, usize), value: Option<&Value>) -> Vec<String> {
-    match value {
-        Some(Value::String(text)) => {
-            let units = text.encode_utf16().count();
-            length_issue(path, (min, max), characters(text), "string", None)
-                .or_else(|| {
-                    (units > max).then(|| {
-                        at(path, &format!("Too big: expected string to have <={max} UTF-16 units"))
-                    })
-                })
-                .into_iter()
-                .collect()
-        }
-        Some(Value::Array(items)) => std::iter::once(expected(path, "string", value))
-            .chain(length_issue(path, (min, max), items.len(), "array", None))
-            .collect(),
-        Some(Value::Object(object)) => std::iter::once(expected(path, "string", value))
-            .chain(object_length_issue(path, (min, max), object, None))
-            .collect(),
-        _ => vec![expected(path, "string", value)],
-    }
-}
-
-/// An optional document path: its length as `sized_issues` judges it, then
-/// its segments, which Zod judges after a length issue too, since neither
+/// An optional document path: its length as a sized string, then its
+/// segments, which Zod judges after a length issue too, since neither
 /// aborts; a value that is no string is judged for its length alone.
 pub(crate) fn path_issues(
     path: &str,
@@ -292,42 +248,13 @@ pub(crate) fn path_issues(
     value: Option<&Value>,
 ) -> Vec<String> {
     let Some(given) = value else { return Vec::new() };
-    let mut issues = sized_issues(path, (1, max), Some(given));
+    let mut issues = string_issues(path, Some(given), Bounds::within(1, max), None);
     if let Value::String(text) = given
         && !(segments.test)(text)
     {
         issues.push(at(path, segments.message));
     }
     issues
-}
-
-/// An optional string of one character to `max`, then at most `max` UTF-16
-/// units, refused past either with `too_big`: `utf16Max(z.string().min(1),
-/// max, too_big)`, whose words are the schema's for both. An array is no
-/// string, and Zod still judges its length, in items; so is an object with a
-/// numeric `length`.
-pub(crate) fn bounded_issues(
-    path: &str,
-    max: usize,
-    too_big: &str,
-    value: Option<&Value>,
-) -> Vec<String> {
-    let Some(given) = value else { return Vec::new() };
-    match given {
-        Value::String(text) => {
-            length_issue(path, (1, max), characters(text), "string", Some(too_big))
-                .or_else(|| (text.encode_utf16().count() > max).then(|| at(path, too_big)))
-                .into_iter()
-                .collect()
-        }
-        Value::Array(items) => std::iter::once(expected(path, "string", value))
-            .chain(length_issue(path, (1, max), items.len(), "array", Some(too_big)))
-            .collect(),
-        Value::Object(object) => std::iter::once(expected(path, "string", value))
-            .chain(object_length_issue(path, (1, max), object, Some(too_big)))
-            .collect(),
-        _ => vec![expected(path, "string", value)],
-    }
 }
 
 /// An integer's issues as Zod's `number().int().min().max()` judges one: a
@@ -391,8 +318,9 @@ pub(crate) fn aborts(kind: &Kind, value: Option<&Value>) -> bool {
             | Kind::Path { .. },
             Some(v),
         ) => not_text(v),
-        (Kind::List { max, .. } | Kind::Listed { max, .. }, Some(v)) => {
-            v.as_array().is_none_or(|items| items.len() > *max || items.iter().any(not_text))
+        (Kind::List { bounds, .. } | Kind::Listed { bounds, .. }, Some(v)) => {
+            let past = |length: usize| bounds.max.is_some_and(|(max, _)| length > max);
+            v.as_array().is_none_or(|items| past(items.len()) || items.iter().any(not_text))
         }
         (Kind::Choice(options), Some(v)) => !v.as_str().is_some_and(|o| options.contains(&o)),
         (Kind::Flag, Some(v)) => !v.is_boolean(),
@@ -404,44 +332,14 @@ pub(crate) fn aborts(kind: &Kind, value: Option<&Value>) -> bool {
     }
 }
 
-/// An array's length out of bounds is its only issue; within them, each
-/// item's. A string is no array, and Zod still judges its length, in
-/// characters (code points).
-fn list_issues(
-    path: &str,
-    (min, max): (usize, usize),
-    too_big: Option<&str>,
-    item: &Refined,
-    value: Option<&Value>,
-) -> Vec<String> {
-    let bounds = |length: usize, what: &str| length_issue(path, (min, max), length, what, too_big);
-    match value {
-        Some(Value::Array(items)) => bounds(items.len(), "array").map_or_else(
-            || {
-                items
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(at, held)| {
-                        text_issue(&joined(path, &at.to_string()), item, Some(held))
-                    })
-                    .collect()
-            },
-            |issue| vec![issue],
-        ),
-        Some(Value::String(text)) => std::iter::once(expected(path, "array", value))
-            .chain(bounds(characters(text), "string"))
-            .collect(),
-        _ => vec![expected(path, "array", value)],
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::{Map, Value, json};
     #[cfg(target_arch = "wasm32")]
     use wasm_bindgen_test::wasm_bindgen_test as test;
 
-    use super::{Field, Input, Kind, bounded_issues, refusal, sized_issues};
+    use super::{Checked, Field, Input, Kind, Refusal, at, field_issues, refusal};
+    use crate::tools::lengths::UNJUDGED;
 
     const FIELDS: &[Field] = &[
         Field { name: "f", kind: Kind::Flag },
@@ -451,7 +349,9 @@ mod tests {
 
     fn issues(arguments: &Value) -> String {
         let arguments: &Map<String, Value> = arguments.as_object().expect("an object");
-        let text = refusal("t", &REFINED, arguments).expect("a refusal");
+        let Some(Refusal::Words(text)) = refusal("t", &REFINED, arguments) else {
+            panic!("a refusal in words")
+        };
         text.trim_start_matches("Input validation error: Invalid arguments for tool t: ").to_owned()
     }
 
@@ -485,7 +385,8 @@ mod tests {
     /// number; an object without one has the type issue alone.
     #[test]
     fn an_object_with_a_numeric_length_is_judged_for_it_after_the_type_issue() {
-        let judged = |value: Value| sized_issues("f", (1, 3), Some(&value));
+        let judged =
+            |value: Value| field_issues("f", &Kind::Sized { min: 1, max: 3 }, Some(&value));
         assert_eq!(
             judged(json!({ "length": 0 })),
             [TYPE, "f: Too small: expected unknown to be >=1"]
@@ -509,7 +410,8 @@ mod tests {
     /// words replace the default past the maximum, as they do for an array.
     #[test]
     fn a_bounded_object_with_a_numeric_length_is_refused_in_the_schema_s_words() {
-        let judged = |value: Value| bounded_issues("f", 3, "BIG", Some(&value));
+        let bounded = Kind::Bounded { max: 3, too_big: "BIG" };
+        let judged = |value: Value| field_issues("f", &bounded, Some(&value));
         assert_eq!(judged(json!({ "length": 9 })), [TYPE, "f: BIG"]);
         assert_eq!(
             judged(json!({ "length": 0 })),
@@ -517,5 +419,45 @@ mod tests {
         );
         assert_eq!(judged(json!({ "length": 3 })), [TYPE]);
         assert_eq!(judged(json!({ "other": 9 })), [TYPE]);
+    }
+
+    /// A member whose issue quotes the caller's text, as a tag's does, and one
+    /// that this binding cannot judge.
+    const QUOTING: &[Field] = &[
+        Field {
+            name: "t",
+            kind: Kind::Checked(Checked {
+                issues: |path, value| {
+                    value.and_then(Value::as_str).map_or_else(Vec::new, |text| {
+                        vec![at(path, &format!("tag \"{text}\" is no tag"))]
+                    })
+                },
+                aborts: None,
+            }),
+        },
+        Field {
+            name: "u",
+            kind: Kind::Checked(Checked {
+                issues: |_, value| value.map_or_else(Vec::new, |_| vec![UNJUDGED.to_owned()]),
+                aborts: None,
+            }),
+        },
+    ];
+
+    fn judged(arguments: &Value) -> Option<Refusal> {
+        let input = Input { fields: QUOTING, refine: None };
+        refusal("t", &input, arguments.as_object().expect("an object"))
+    }
+
+    #[test]
+    fn a_quoted_value_cannot_leave_a_call_unjudged() {
+        let marked = json!({ "t": format!("x:{UNJUDGED}") });
+        let Some(Refusal::Words(text)) = judged(&marked) else {
+            panic!("the quoted marker is refused in words")
+        };
+        assert!(text.ends_with(&format!("t: tag \"x:{UNJUDGED}\" is no tag")), "{text}");
+        assert!(matches!(judged(&json!({ "u": 1 })), Some(Refusal::Unjudged)));
+        assert!(matches!(judged(&json!({ "t": "x", "u": 1 })), Some(Refusal::Unjudged)));
+        assert!(judged(&json!({})).is_none());
     }
 }

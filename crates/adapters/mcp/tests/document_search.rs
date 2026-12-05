@@ -138,7 +138,7 @@ fn every_recorded_call_is_answered_as_the_daemon_answered_it() {
         ranked += usize::from(results.iter().any(|hit| hit.get("lexicalRank").is_some()));
         filtered += usize::from(results.iter().any(|hit| hit.get("lexicalRank").is_none()));
     }
-    assert_eq!(replayed, 87, "the recording's calls, every one answered");
+    assert_eq!(replayed, 93, "the recording's calls, every one answered");
     assert_eq!(answered, 41, "the calls that found something");
     assert_eq!(ranked, 29, "the calls words ranked");
     assert_eq!(filtered, 12, "the calls a filter answered alone");

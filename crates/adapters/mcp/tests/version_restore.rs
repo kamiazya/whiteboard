@@ -38,9 +38,12 @@ const W: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
 
 /// The recorded calls this crate leaves pending: restores into another path
 /// and subtree rollbacks nothing refuses, writes changing more than one of a
-/// document's roots (whose order is an owner decision still open), and
-/// version ids the daemon's keeper refuses in words no contract holds.
+/// document's roots (whose order is an owner decision still open), version
+/// ids the daemon's keeper refuses in words no contract holds, and a
+/// `length` that is no number, which Zod compares after JavaScript's
+/// coercions.
 const PENDING: &[&str] = &[
+    "a version id whose length is a text",
     "a version id no keeper spells",
     "a version id past the keeper bound",
     "a version id of 256 characters",
@@ -344,6 +347,6 @@ fn every_recorded_call_is_answered_as_the_daemon_answered_it() {
         let mode = &row["answer"]["structuredContent"]["mode"];
         restored += usize::from(mode == "in-place");
     }
-    assert_eq!((answered, pending), (52, 11), "the recording's calls, answered and pending");
+    assert_eq!((answered, pending), (56, 12), "the recording's calls, answered and pending");
     assert_eq!(restored, 9, "the calls restored in place");
 }

@@ -459,8 +459,31 @@ function fieldCalls2(ids: Ids): Asked[] {
   ]
 }
 
+/** Values of another type, held to the length bounds of the member they stand for. */
+function lengthCalls(ids: Ids): Asked[] {
+  const note = (more: Message): Message => ({ workspaceId: W, documentIds: [ids.note], ...more })
+  const add = { add: ['x'] }
+  return [
+    ['an empty list for the node id', note({ nodeId: [], tags: add })],
+    ['an object of length zero for the edge id', note({ edgeId: { length: 0 }, tags: add })],
+    [
+      'an object with a long length for the documents',
+      { workspaceId: W, documentIds: { length: 51 }, tags: add },
+    ],
+    [
+      'an object of length zero for the documents',
+      { workspaceId: W, documentIds: { length: 0 }, tags: add },
+    ],
+    ['an object with a long length for the additions', note({ tags: { add: { length: 1025 } } })],
+    ['a long string for the removals', note({ tags: { remove: 'r'.repeat(1025) } })],
+    ['an object with a long length for a tag', note({ tags: { add: [{ length: 1025 }] } })],
+    ['an empty list for a rename target', note({ tags: { rename: [{ from: 'a', to: [] }] } })],
+    ['a node id whose length is a text', note({ nodeId: { length: '0' }, tags: add })],
+  ]
+}
+
 function fieldCalls(ids: Ids): Asked[] {
-  return [...fieldCalls1(ids), ...fieldCalls2(ids)]
+  return [...fieldCalls1(ids), ...fieldCalls2(ids), ...lengthCalls(ids)]
 }
 
 /** The workspace's tag library and what it holds against a write. */
