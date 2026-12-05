@@ -1,6 +1,6 @@
 //! `wb_workspace_edit` over `whiteboard-ops`'s `WorkspaceEdit`: its input
-//! judged as the SDK judges it, one fault to an op, in the words the
-//! recording holds; the workspace address handed to the operation as the
+//! judged as the SDK judges it, every fault in the words the recording
+//! holds; the workspace address handed to the operation as the
 //! caller typed it, since the tool words its own refusal of an unknown one;
 //! and what the operation leaves pending answered as a pending tool.
 
@@ -11,13 +11,13 @@ use whiteboard_ops::{
 };
 
 use super::Binding;
+use super::body_edit::fields::AUTHOR;
 use super::document_list::WORKSPACE_ADDRESS;
 use super::input::{
-    Checked, Field, Input, Kind, Refined, at, characters, expected, joined, object_issues,
-    path_issues,
+    Checked, Field, Input, Kind, Refined, at, expected, joined, object_issues, path_issues,
 };
 use super::json::Json;
-use super::thread_edit::{AUTHOR, UNJUDGED};
+use super::lengths::{Bounds, list_issues, string_issues};
 use super::version_restore::path_segments;
 
 /// `OPS_PER_CALL_MAX`, `DOCUMENT_PATH_MAX_LENGTH`, `DOCUMENT_NAME_MAX_LENGTH`
@@ -27,7 +27,6 @@ const PATH_MAX: usize = 1024;
 const NAME_MAX: usize = 200;
 const MARKDOWN_MAX: usize = 256 * 1024;
 
-const NO_OPS: &str = "Too small: expected array to have >=1 items";
 const TOO_MANY_OPS: &str =
     "more ops than the 200-op limit for one call; split the batch across calls";
 const OP_KINDS: &str = "Invalid discriminator value. Expected 'document.create' | 'document.set' | 'document.move' | 'document.delete' | 'folder.rename'";
@@ -74,10 +73,6 @@ impl Binding for WorkspaceEdit {
             ("applied", Json::Number(count(results.len()))),
             ("results", Json::List(results)),
         ]))
-    }
-
-    fn unjudged(refusal: &str) -> bool {
-        refusal.contains(UNJUDGED)
     }
 }
 
@@ -139,28 +134,10 @@ fn op_of(op: &Value) -> WorkspaceOp {
     }
 }
 
-/// `ops`: an array of one to 200 ops, each judged in turn; an array past the
-/// bounds is refused for its length alone, before any item.
+/// `ops`: an array of one to 200 ops, each judged in turn.
 fn ops_issues(path: &str, value: Option<&Value>) -> Vec<String> {
-    match value {
-        Some(Value::Array(ops)) if ops.is_empty() => vec![at(path, NO_OPS)],
-        Some(Value::Array(ops)) if ops.len() > OPS_MAX => vec![at(path, TOO_MANY_OPS)],
-        Some(Value::Array(ops)) => ops
-            .iter()
-            .enumerate()
-            .flat_map(|(position, op)| op_issues(&joined(path, &position.to_string()), op))
-            .collect(),
-        // A string or an object carrying a length is judged for it too, in
-        // words no call recorded past the bounds.
-        Some(Value::String(held)) if !within_ops(characters(held)) => vec![UNJUDGED.to_owned()],
-        Some(held) if !length_within(held, 1..=OPS_MAX) => vec![UNJUDGED.to_owned()],
-        other => vec![expected(path, "array", other)],
-    }
-}
-
-/// Whether a batch of `length` ops is within the bounds.
-fn within_ops(length: usize) -> bool {
-    (1..=OPS_MAX).contains(&length)
+    let bounds = Bounds { min: Some((1, None)), max: Some((OPS_MAX, Some(TOO_MANY_OPS))) };
+    list_issues(path, value, bounds, op_issues)
 }
 
 /// A discriminator, judged before the arm it picks.
@@ -245,34 +222,10 @@ fn op_issues(path: &str, op: &Value) -> Vec<String> {
     object_issues(path, fields, members)
 }
 
-/// An optional string held to `max` characters and UTF-16 units, refused past
-/// either in `too_long`.
-fn bounded(path: &str, value: Option<&Value>, max: usize, too_long: &str) -> Vec<String> {
-    match value {
-        // Past `max` UTF-16 units: a string past `max` characters is past it
-        // too, and Zod words both alike.
-        Some(Value::String(held)) if held.encode_utf16().count() > max => vec![at(path, too_long)],
-        None | Some(Value::String(_)) => Vec::new(),
-        // A list or an object carrying a length is judged for it as well,
-        // in words no call recorded past the bound.
-        Some(held) if !length_within(held, 0..=max) => vec![UNJUDGED.to_owned()],
-        other => vec![expected(path, "string", other)],
-    }
-}
-
-/// Whether the length a value that is no string carries (a list's, or an
-/// object's `length` member) is within `bounds`; one carrying none is.
-fn length_within(value: &Value, bounds: std::ops::RangeInclusive<usize>) -> bool {
-    match value {
-        Value::Array(items) => bounds.contains(&items.len()),
-        Value::Object(held) => held.get("length").is_none_or(|length| {
-            length
-                .as_u64()
-                .and_then(|n| usize::try_from(n).ok())
-                .is_some_and(|n| bounds.contains(&n))
-        }),
-        _ => true,
-    }
+/// An optional `utf16Max(z.string(), max, too_long)`.
+fn bounded(path: &str, value: Option<&Value>, max: usize, too_long: &'static str) -> Vec<String> {
+    let bounds = Bounds { min: None, max: Some((max, Some(too_long))) };
+    value.map_or_else(Vec::new, |held| string_issues(path, Some(held), bounds, None))
 }
 
 /// A display name: `documentNameSchema`.

@@ -24,9 +24,9 @@ use super::body_edit::fields;
 use super::canvas_snapshot::snapshot_json;
 use super::document_list::WORKSPACE_ADDRESS;
 use super::facet_set::plain;
-use super::input::{Checked, Field, Input, Kind, Refined, expected, joined, length_issue};
+use super::input::{Checked, Field, Input, Kind, Refined};
 use super::json::Json;
-use super::thread_edit::UNJUDGED;
+use super::lengths::{Bounds, UNJUDGED, list_issues};
 
 /// `OPS_PER_CALL_MAX`.
 const OPS_MAX: usize = 200;
@@ -106,51 +106,17 @@ impl Binding for CanvasEdit {
         }
         Some(Json::Object(members))
     }
-
-    fn unjudged(refusal: &str) -> bool {
-        refusal.contains(UNJUDGED)
-    }
 }
 
-/// `ops`: one to 200 ops, each judged by [`grammar::judge`] and the refused
-/// ones' issues in order. A list past 200 is judged only when every op is
-/// admitted, and an object with a `length` not at all.
+/// `ops`: one to 200 ops, each judged by [`grammar::judge`]: a refused op
+/// in the SDK's words, an unjudged one leaving the call [`UNJUDGED`].
 fn ops_issues(path: &str, value: Option<&Value>) -> Vec<String> {
-    let bounds = |length: usize, what: &str| {
-        length_issue(path, (1, OPS_MAX), length, what, Some(TOO_MANY_OPS))
-    };
-    let unjudged = || vec![UNJUDGED.to_owned()];
-    let ops = match value {
-        Some(Value::Array(ops)) => ops,
-        Some(Value::String(text)) => {
-            let units = super::input::characters(text);
-            return std::iter::once(expected(path, "array", value))
-                .chain(bounds(units, "string"))
-                .collect();
-        }
-        Some(Value::Object(object)) if object.contains_key("length") => return unjudged(),
-        _ => return vec![expected(path, "array", value)],
-    };
-    let verdicts: Vec<grammar::Verdict> = ops
-        .iter()
-        .enumerate()
-        .map(|(at, op)| grammar::judge(&joined(path, &at.to_string()), op))
-        .collect();
-    if verdicts.contains(&grammar::Verdict::Unjudged) {
-        return unjudged();
-    }
-    let refused: Vec<String> = verdicts
-        .into_iter()
-        .filter_map(|verdict| match verdict {
-            grammar::Verdict::Refused(issue) => Some(issue),
-            _ => None,
-        })
-        .collect();
-    match bounds(ops.len(), "array") {
-        Some(_) if !refused.is_empty() => unjudged(),
-        Some(issue) => vec![issue],
-        None => refused,
-    }
+    let bounds = Bounds { min: Some((1, None)), max: Some((OPS_MAX, Some(TOO_MANY_OPS))) };
+    list_issues(path, value, bounds, |at, op| match grammar::judge(at, op) {
+        grammar::Verdict::Admitted => Vec::new(),
+        grammar::Verdict::Refused(issue) => vec![issue],
+        grammar::Verdict::Unjudged => vec![UNJUDGED.to_owned()],
+    })
 }
 
 fn text(value: Option<&Value>) -> Option<String> {

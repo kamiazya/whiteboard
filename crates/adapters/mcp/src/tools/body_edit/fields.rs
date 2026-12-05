@@ -6,7 +6,8 @@
 use serde_json::{Map, Value};
 use whiteboard_model::checks::is_js_space;
 
-use crate::tools::input::{Checked, Field, Kind, at, expected, object_issues};
+use crate::tools::input::{Checked, Field, Kind, Refined, at, expected, object_issues};
+use crate::tools::lengths::{self, Bounds};
 
 /// `ID_MAX_CHARS`, `OKF_ACTOR_MAX_CHARS`, `TEXT_ANCHOR_CONTEXT_MAX_CHARS`,
 /// `TEXT_ANCHOR_QUOTE_MAX_CHARS`, `MARKDOWN_MAX_CHARS` and the largest
@@ -18,84 +19,9 @@ const QUOTE_MAX: usize = 1024;
 const ASSUMED_MAX: usize = 262_144;
 const SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 
-/// A length as the double a JavaScript comparison holds; the schemas' bounds
-/// and any list a call carries are far below `u32::MAX`.
-fn double(length: usize) -> f64 {
-    f64::from(u32::try_from(length).unwrap_or(u32::MAX))
-}
-
-/// How a schema bounds a string below.
-#[derive(Clone, Copy)]
-enum Floor {
-    /// No lower bound.
-    None,
-    /// `min(1)` with the schema's own words.
-    Words(&'static str),
-    /// `min(1)` in Zod's.
-    Default,
-}
-
-/// How a schema bounds a string: a floor of one character, and a ceiling in
-/// characters and in UTF-16 units refused with the schema's words.
-#[derive(Clone, Copy)]
-struct Bounds {
-    floor: Floor,
-    ceiling: Option<(usize, &'static str)>,
-}
-
-/// Whether the floor is broken, and in whose words: the schema's, or Zod's for
-/// the kind of value that was given.
-fn too_small(path: &str, floor: Floor, kind: &str) -> Option<String> {
-    let default = match kind {
-        "string" => "Too small: expected string to have >=1 characters",
-        "array" => "Too small: expected array to have >=1 items",
-        _ => "Too small: expected unknown to be >=1",
-    };
-    match floor {
-        Floor::None => None,
-        Floor::Words(words) => Some(at(path, words)),
-        Floor::Default => Some(at(path, default)),
-    }
-}
-
-/// The issues of a value that is no string, as Zod words them: the type, and
-/// then the length checks of the string schema, judged on any value that has a
-/// length.
-fn not_a_string(path: &str, value: Option<&Value>, bounds: Bounds) -> Vec<String> {
-    let length = match value {
-        Some(Value::Array(items)) => Some((double(items.len()), "array")),
-        Some(Value::Object(held)) => {
-            held.get("length").and_then(Value::as_f64).map(|n| (n, "object"))
-        }
-        _ => None,
-    };
-    let mut issues = vec![expected(path, "string", value)];
-    let Some((length, kind)) = length else { return issues };
-    if length < 1.0 {
-        issues.extend(too_small(path, bounds.floor, kind));
-    }
-    if let Some((max, words)) = bounds.ceiling
-        && length > double(max)
-    {
-        issues.push(at(path, words));
-    }
-    issues
-}
-
-/// A string within `bounds`: refused empty, and refused past its ceiling. The
-/// schemas count it twice, in characters and in UTF-16 units, and a character
-/// is never fewer than one unit, so the units are the bound that binds.
+/// A string within `bounds`, as a bounded string schema judges any value.
 fn string_issues(path: &str, value: Option<&Value>, bounds: Bounds) -> Vec<String> {
-    let Some(Value::String(held)) = value else { return not_a_string(path, value, bounds) };
-    if held.is_empty() {
-        return too_small(path, bounds.floor, "string").into_iter().collect();
-    }
-    match bounds.ceiling {
-        Some((max, words)) if held.encode_utf16().count() > max => {
-            vec![at(path, words)]
-        }
-        _ => Vec::new(),
-    }
+    lengths::string_issues(path, value, bounds, None)
 }
 
 fn optional(
@@ -107,8 +33,8 @@ fn optional(
 
 /// `annotationIdInputSchema`, a name given to a change or a proposal.
 const NEW_ID: Bounds = Bounds {
-    floor: Floor::Words("annotation id must not be empty"),
-    ceiling: Some((ID_MAX, "an id is longer than the 256-character limit for one id")),
+    min: Some((1, Some("annotation id must not be empty"))),
+    max: Some((ID_MAX, Some("an id is longer than the 256-character limit for one id"))),
 };
 
 /// A change's id: required.
@@ -127,25 +53,22 @@ pub(in crate::tools) const PROPOSAL_ID: Checked = Checked {
 };
 
 /// An actor: `okfActorInputSchema`, a non-blank single-line string. Its
-/// refinement is judged before the bound that follows it, and beside it.
+/// floor, then its own refinement, then the bound that follows it.
 pub(in crate::tools) const AUTHOR: Checked = Checked {
     issues: |path, value| {
-        optional(value, |held| {
-            let bounds = Bounds {
-                floor: Floor::Default,
-                ceiling: Some((ACTOR_MAX, "an actor is longer than the 256-character limit")),
-            };
-            let issues = string_issues(path, held, bounds);
-            let Some(Value::String(actor)) = held else { return issues };
-            let lined = actor.starts_with(is_js_space)
-                || actor.ends_with(is_js_space)
-                || actor.contains(['\r', '\n']);
-            if !lined {
-                return issues;
-            }
-            let words = "an OKF actor is a single-line string with no surrounding whitespace";
-            std::iter::once(at(path, words)).chain(issues).collect()
-        })
+        let bounds = Bounds {
+            min: Some((1, None)),
+            max: Some((ACTOR_MAX, Some("an actor is longer than the 256-character limit"))),
+        };
+        let lined = Refined {
+            test: |actor| {
+                !(actor.starts_with(is_js_space)
+                    || actor.ends_with(is_js_space)
+                    || actor.contains(['\r', '\n']))
+            },
+            message: "an OKF actor is a single-line string with no surrounding whitespace",
+        };
+        optional(value, |held| lengths::string_issues(path, held, bounds, Some(&lined)))
     },
     aborts: None,
 };
@@ -167,7 +90,7 @@ const KIND_NAME: Checked =
 /// A text node's id in an anchor: `nodeIdSchema`.
 const NODE_ID: Checked = Checked {
     issues: |path, value| {
-        let bounds = Bounds { floor: Floor::Words("node id must not be empty"), ceiling: None };
+        let bounds = Bounds { min: Some((1, Some("node id must not be empty"))), max: None };
         optional(value, |held| string_issues(path, held, bounds))
     },
     aborts: None,
@@ -199,7 +122,7 @@ const OFFSET: Checked = Checked { issues: offset, aborts: None };
 const CONTEXT: Checked = Checked {
     issues: |path, value| {
         let words = "a text anchor's context is longer than the 32-character limit; keep the characters nearest the passage";
-        let bounds = Bounds { floor: Floor::None, ceiling: Some((CONTEXT_MAX, words)) };
+        let bounds = Bounds { min: None, max: Some((CONTEXT_MAX, Some(words))) };
         optional(value, |held| string_issues(path, held, bounds))
     },
     aborts: None,
@@ -212,8 +135,8 @@ const EXACT: Checked = Checked {
         }
         let words = "a text anchor's quote is longer than the 1024-character limit for the passage one anchor quotes; quote a shorter passage, or split a replacement across changes";
         let bounds = Bounds {
-            floor: Floor::Words("a text anchor must quote at least one character"),
-            ceiling: Some((QUOTE_MAX, words)),
+            min: Some((1, Some("a text anchor must quote at least one character"))),
+            max: Some((QUOTE_MAX, Some(words))),
         };
         string_issues(path, value, bounds)
     },
@@ -279,7 +202,7 @@ pub(super) const TEXT: Checked = Checked {
 pub(super) const ASSUMED: Checked = Checked {
     issues: |path, value| {
         let words = "a passage's prior text is longer than the 262144-character limit for one document; split the content across documents";
-        let bounds = Bounds { floor: Floor::None, ceiling: Some((ASSUMED_MAX, words)) };
+        let bounds = Bounds { min: None, max: Some((ASSUMED_MAX, Some(words))) };
         match value {
             None => vec![expected(path, "string", None)],
             Some(_) => string_issues(path, value, bounds),

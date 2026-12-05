@@ -3,8 +3,8 @@
 //! pending answered as a pending tool.
 //!
 //! Every fault the SDK words in this tool's input is held to the recording,
-//! the values that are no string or no array included, so no input is left
-//! pending.
+//! the values that are no string or no array included; only a `length` that
+//! is no number is left pending.
 
 pub(super) mod fields;
 
@@ -16,9 +16,9 @@ use whiteboard_ops::{
 
 use super::Binding;
 use super::document_list::WORKSPACE_ADDRESS;
-use super::input::object_issues;
-use super::input::{Checked, Field, Input, Kind, Refined, at, characters, expected, joined};
+use super::input::{Checked, Field, Input, Kind, Refined, expected, object_issues};
 use super::json::Json;
+use super::lengths::{Bounds, list_issues};
 
 const NO_OPS: &str = "a body edit carries at least one passage";
 const TOO_MANY_OPS: &str =
@@ -101,30 +101,11 @@ fn op_of(op: &Value) -> BodyReplace {
     }
 }
 
-/// `ops`: an array of one to 200 passages, each judged in turn; an array past
-/// the bounds is refused for its length alone, before any item. A string is no
-/// array, and Zod still judges the length it has.
+/// `ops`: an array of one to 200 passages, each judged in turn.
 fn ops_issues(path: &str, value: Option<&Value>) -> Vec<String> {
-    match value {
-        Some(Value::Array(ops)) if ops.is_empty() => vec![at(path, NO_OPS)],
-        Some(Value::Array(ops)) if ops.len() > MAX_PASSAGES => vec![at(path, TOO_MANY_OPS)],
-        Some(Value::Array(ops)) => ops
-            .iter()
-            .enumerate()
-            .flat_map(|(position, op)| op_issues(&joined(path, &position.to_string()), op))
-            .collect(),
-        Some(Value::String(held)) => {
-            let words = match characters(held) {
-                0 => Some(NO_OPS),
-                1..=MAX_PASSAGES => None,
-                _ => Some(TOO_MANY_OPS),
-            };
-            std::iter::once(expected(path, "array", value))
-                .chain(words.map(|words| at(path, words)))
-                .collect()
-        }
-        other => vec![expected(path, "array", other)],
-    }
+    let bounds =
+        Bounds { min: Some((1, Some(NO_OPS))), max: Some((MAX_PASSAGES, Some(TOO_MANY_OPS))) };
+    list_issues(path, value, bounds, op_issues)
 }
 
 const OP_FIELDS: &[Field] = &[

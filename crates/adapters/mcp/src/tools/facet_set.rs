@@ -5,7 +5,6 @@
 
 use serde_json::{Map, Value};
 use whiteboard_model::Value as Plain;
-use whiteboard_model::checks::canonical_ulid;
 use whiteboard_model::tags::parse_scoped_tag;
 use whiteboard_ops::{
     FacetSet, FacetSetAnswer, FacetSetInput, FacetTarget, MAX_DOCUMENTS, TagChange,
@@ -14,10 +13,10 @@ use whiteboard_ops::{
 use super::Binding;
 use super::document_list::WORKSPACE_ADDRESS;
 use super::input::{
-    Checked, Field, Input, Kind, Refined, aborts, at, bounded_issues, characters, expected, joined,
-    length_issue, object_issues,
+    Checked, Field, Input, Kind, aborts, at, document_id, expected, joined, object_issues,
 };
 use super::json::Json;
+use super::lengths::{Bounds, list_issues, string_issues};
 
 /// `TAG_MAX_CHARS` and `TAGS_PER_ELEMENT_MAX`.
 const TAG_MAX: usize = 1024;
@@ -40,11 +39,7 @@ impl Binding for FacetSet {
             WORKSPACE_ADDRESS,
             Field {
                 name: "documentIds",
-                kind: Kind::List {
-                    min: 1,
-                    max: MAX_DOCUMENTS,
-                    item: Refined { test: canonical_ulid, message: "must be a canonical ULID" },
-                },
+                kind: Kind::List { bounds: Bounds::within(1, MAX_DOCUMENTS), item: document_id },
             },
             Field { name: "nodeId", kind: Kind::Checked(NODE_ID) },
             Field { name: "edgeId", kind: Kind::Checked(NODE_ID) },
@@ -130,11 +125,9 @@ pub(super) fn plain(value: &Value) -> Plain {
 
 /// `nodeIdSchema`: a string of at least one character.
 const NODE_ID: Checked = Checked {
-    issues: |path, value| match value {
-        None => Vec::new(),
-        Some(Value::String(id)) if !id.is_empty() => Vec::new(),
-        Some(Value::String(_)) => vec![at(path, "node id must not be empty")],
-        Some(_) => vec![expected(path, "string", value)],
+    issues: |path, value| {
+        let bounds = Bounds { min: Some((1, Some("node id must not be empty"))), max: None };
+        value.map_or_else(Vec::new, |id| string_issues(path, Some(id), bounds, None))
     },
     aborts: None,
 };
@@ -165,32 +158,16 @@ fn tags_issues(path: &str, value: Option<&Value>) -> Vec<String> {
     issues
 }
 
-/// An array held to `max`, judged before any item, as Zod judges one.
-fn list_issues(
+/// An optional list of at most `TAGS_PER_ELEMENT_MAX` items, past it refused
+/// in `too_big`.
+fn tag_list(
     path: &str,
     value: Option<&Value>,
-    too_big: &str,
+    too_big: &'static str,
     item: fn(&str, &Value) -> Vec<String>,
 ) -> Vec<String> {
-    match value {
-        None => Vec::new(),
-        Some(Value::Array(items)) => {
-            length_issue(path, (0, TAG_MAX), items.len(), "array", Some(too_big)).map_or_else(
-                || {
-                    items
-                        .iter()
-                        .enumerate()
-                        .flat_map(|(at, held)| item(&joined(path, &at.to_string()), held))
-                        .collect()
-                },
-                |issue| vec![issue],
-            )
-        }
-        Some(Value::String(text)) => std::iter::once(expected(path, "array", value))
-            .chain(length_issue(path, (0, TAG_MAX), characters(text), "string", Some(too_big)))
-            .collect(),
-        Some(_) => vec![expected(path, "array", value)],
-    }
+    let bounds = Bounds { min: None, max: Some((TAG_MAX, Some(too_big))) };
+    value.map_or_else(Vec::new, |held| list_issues(path, Some(held), bounds, item))
 }
 
 /// Whether a member is given and is no array: the type error that stops Zod
@@ -200,10 +177,14 @@ fn not_a_list(value: Option<&Value>) -> bool {
     value.is_some_and(|held| !held.is_array())
 }
 
+/// `utf16Max(z.string().min(1), TAG_MAX_CHARS, …)`.
+const TAG_BOUNDS: Bounds =
+    Bounds { min: Some((1, None)), max: Some((TAG_MAX, Some(TAG_TOO_LONG))) };
+
 /// A tag as it is written: bounded, and a colon makes it a scoped tag that
 /// must hold the grammar, judged whatever the length checks said.
 fn written_tag(path: &str, value: &Value) -> Vec<String> {
-    let mut issues = bounded_issues(path, TAG_MAX, TAG_TOO_LONG, Some(value));
+    let mut issues = string_issues(path, Some(value), TAG_BOUNDS, None);
     if let Value::String(tag) = value
         && tag.contains(':')
         && parse_scoped_tag(tag).is_none()
@@ -215,16 +196,16 @@ fn written_tag(path: &str, value: &Value) -> Vec<String> {
 
 /// A tag named to find what is stored: held to no grammar.
 fn stored_tag(path: &str, value: &Value) -> Vec<String> {
-    bounded_issues(path, TAG_MAX, TAG_TOO_LONG, Some(value))
+    string_issues(path, Some(value), TAG_BOUNDS, None)
 }
 
 const TAG_LIST_ADD: Checked = Checked {
-    issues: |path, value| list_issues(path, value, TOO_MANY_ADDED, written_tag),
+    issues: |path, value| tag_list(path, value, TOO_MANY_ADDED, written_tag),
     aborts: Some(not_a_list),
 };
 
 const TAG_LIST_REMOVE: Checked = Checked {
-    issues: |path, value| list_issues(path, value, TOO_MANY_REMOVED, stored_tag),
+    issues: |path, value| tag_list(path, value, TOO_MANY_REMOVED, stored_tag),
     aborts: Some(not_a_list),
 };
 
@@ -259,7 +240,7 @@ fn rename_entry(path: &str, value: &Value) -> Vec<String> {
 }
 
 const RENAMES: Checked = Checked {
-    issues: |path, value| list_issues(path, value, TOO_MANY_RENAMED, rename_entry),
+    issues: |path, value| tag_list(path, value, TOO_MANY_RENAMED, rename_entry),
     aborts: Some(not_a_list),
 };
 

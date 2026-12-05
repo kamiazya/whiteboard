@@ -1,13 +1,13 @@
 //! `wb_version_save` over `whiteboard-ops`'s `VersionSave`.
 
 use serde_json::{Map, Value};
-use whiteboard_model::checks::canonical_ulid;
 use whiteboard_ops::{VersionSave, VersionSaveInput, VersionSaveOutput};
 
 use super::Binding;
 use super::document_list::WORKSPACE_ADDRESS;
-use super::input::{Field, Input, Kind, Refined};
+use super::input::{Field, Input, Kind, document_id};
 use super::json::Json;
+use super::lengths::Bounds;
 use super::version_list::version;
 
 /// `MAX_DOCUMENTS`: a batch a caller can still read back.
@@ -24,11 +24,7 @@ impl Binding for VersionSave {
             WORKSPACE_ADDRESS,
             Field {
                 name: "documentIds",
-                kind: Kind::List {
-                    min: 1,
-                    max: MAX_DOCUMENTS,
-                    item: Refined { test: canonical_ulid, message: "must be a canonical ULID" },
-                },
+                kind: Kind::List { bounds: Bounds::within(1, MAX_DOCUMENTS), item: document_id },
             },
             Field { name: "label", kind: Kind::Sized { min: 1, max: LABEL_MAX } },
         ],

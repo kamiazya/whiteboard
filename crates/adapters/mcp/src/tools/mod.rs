@@ -20,6 +20,7 @@ mod facet_list;
 mod facet_set;
 mod input;
 mod json;
+mod lengths;
 mod thread_edit;
 mod version_list;
 mod version_restore;
@@ -85,13 +86,6 @@ trait Binding: Operation {
     /// The tool's answer, or `None` where the operation met what it does not
     /// answer yet, which the call answers as a pending tool is.
     fn output(output: &Self::Output) -> Option<Json>;
-
-    /// Whether the SDK's refusal of the arguments, as `INPUT` worded it,
-    /// holds a fault whose words this binding has no recording of: the call
-    /// is then answered as a pending tool, not refused in words guessed.
-    fn unjudged(_refusal: &str) -> bool {
-        false
-    }
 }
 
 /// The tools of the ops table, over one ports bundle.
@@ -150,7 +144,9 @@ fn contract<B: Binding>() -> Value {
     serde_json::from_str(B::CONTRACT).unwrap_or_default()
 }
 
-/// One call: the SDK's judgement of the arguments (absent: an empty object),
+/// One call: the SDK's judgement of the arguments (absent: an empty object;
+/// one holding a fault whose words no recording holds, [`lengths::UNJUDGED`],
+/// answered as a pending tool rather than refused in words guessed),
 /// the `workspaceId` address resolved as server-core's tool record resolves
 /// it when the arguments name one (`INPUT` has held it to be a string) and
 /// the operation does not resolve it itself, the operation, and the result
@@ -162,7 +158,11 @@ async fn run<B: Binding, P: Ports>(
     let empty = Map::new();
     let arguments = arguments.unwrap_or(&empty);
     if let Some(text) = input::refusal(B::NAME, &B::INPUT, arguments) {
-        return Err(if B::unjudged(&text) { ToolError::NotFound } else { ToolError::Failed(text) });
+        return Err(if text.contains(lengths::UNJUDGED) {
+            ToolError::NotFound
+        } else {
+            ToolError::Failed(text)
+        });
     }
     let address = arguments.get("workspaceId").and_then(Value::as_str);
     let output = match address.filter(|_| !B::RESOLVES_ITS_WORKSPACE) {
