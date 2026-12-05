@@ -391,7 +391,36 @@ export class CanvasEditSession {
       width: Math.max(given.width ?? 0, covered.width),
       height: Math.max(given.height ?? 0, covered.height),
     }
-    const members = new Set(rects.map((r) => r.id))
+    this.refuseIfWalled(index, opName, group, new Set(rects.map((r) => r.id)), box, given)
+    const placed = { ...group, ...box }
+    // A locked group keeps its box, as it does when growth would reach it.
+    const reshaped =
+      box.x !== group.x ||
+      box.y !== group.y ||
+      box.width !== group.width ||
+      box.height !== group.height
+    if (reshaped && this.nodeLocks.has(group.id)) {
+      fail(
+        index,
+        opName,
+        `"${group.id}" is locked and placing it around its members would reshape it to ${box.width}x${box.height}; unlock it, or keep each node inside it`,
+      )
+    }
+    this.nodes = this.nodes.map((node) => (node.id === group.id ? placed : node))
+    this.touchedNodes.add(group.id)
+    this.geometry.set(group.id, { id: group.id, ...box })
+    this.placedByCursor.set(group.id, { ...given, placed: true })
+    return placed
+  }
+
+  private refuseIfWalled(
+    index: number,
+    opName: string,
+    group: SpatialNode,
+    members: ReadonlySet<string>,
+    box: Rect,
+    given: { placed?: true },
+  ): void {
     // What a placed group already encloses is its own to hold; the box of
     // one still at the cursor covers whatever happened to be there, so a
     // node in it is a bystander like any other.
@@ -417,25 +446,6 @@ export class CanvasEditSession {
         `"${group.id}" placed around its members would reach "${wall.id}"; move "${wall.id}", or give "${group.id}" a position and size`,
       )
     }
-    const placed = { ...group, ...box }
-    // A locked group keeps its box, as it does when growth would reach it.
-    const reshaped =
-      box.x !== group.x ||
-      box.y !== group.y ||
-      box.width !== group.width ||
-      box.height !== group.height
-    if (reshaped && this.nodeLocks.has(group.id)) {
-      fail(
-        index,
-        opName,
-        `"${group.id}" is locked and placing it around its members would reshape it to ${box.width}x${box.height}; unlock it, or keep each node inside it`,
-      )
-    }
-    this.nodes = this.nodes.map((node) => (node.id === group.id ? placed : node))
-    this.touchedNodes.add(group.id)
-    this.geometry.set(group.id, { id: group.id, ...box })
-    this.placedByCursor.set(group.id, { ...given, placed: true })
-    return placed
   }
 
   /** The node ids one target selects, in canvas order; never empty. */

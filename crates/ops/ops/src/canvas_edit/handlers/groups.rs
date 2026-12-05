@@ -134,6 +134,20 @@ fn bounds_of(rects: &[Rect]) -> Option<Rect> {
     Some(Rect { x: left, y: top, width: right - left, height: bottom - top })
 }
 
+/// A locked group keeps its box, as it does when growth would reach it.
+fn refuse_locked_reshape(board: &Board, group: &SpatialNode, to: Rect) -> Step {
+    if to != rect_of(group) && board.node_locked(&group.id) {
+        return Err(format!(
+            "\"{}\" is locked and placing it around its members would reshape it to {}x{}; unlock it, or keep each node inside it",
+            group.id,
+            number(to.width),
+            number(to.height)
+        )
+        .into());
+    }
+    Ok(())
+}
+
 /// `placeAround`: a group the batch put at the cursor, put around `members`
 /// instead: their bounds plus the gutter, joined with the box it already
 /// holds when it holds something, never smaller than a size it was given. A
@@ -180,16 +194,7 @@ pub(super) fn place_around(
         )
         .into());
     }
-    // A locked group keeps its box, as it does when growth would reach it.
-    if to != rect_of(group) && board.node_locked(&group.id) {
-        return Err(format!(
-            "\"{}\" is locked and placing it around its members would reshape it to {}x{}; unlock it, or keep each node inside it",
-            group.id,
-            number(to.width),
-            number(to.height)
-        )
-        .into());
-    }
+    refuse_locked_reshape(board, group, to)?;
     let placed = reshape(board, group, to);
     board.placed_by_cursor.insert(group.id.clone(), Unplaced { placed: true, ..given });
     Ok(placed)
