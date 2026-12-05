@@ -21,26 +21,48 @@ use whiteboard_mcp::{Identity, OpsCatalogue, Server};
 use whiteboard_model::encoding::base64_to_bytes;
 use whiteboard_ops::Ports;
 use whiteboard_port_fakes::{
-    FixedCaller, FixedClock, KeyedLock, MemoryRecordStore, MemoryRegistry, MemoryVersionStore,
-    RecordingNotifier, RecordingObserver, SeqIdMint, block_on,
+    FixedCaller, FixedClock, FixedFonts, KeyedLock, MemoryRecordStore, MemoryRegistry,
+    MemoryVersionStore, RecordingNotifier, RecordingObserver, SeqIdMint, block_on,
 };
-use whiteboard_ports::{WorkspaceEntry, WorkspaceRecordStore};
+use whiteboard_ports::{FontFace, WorkspaceEntry, WorkspaceRecordStore};
 
 const CASES: &str =
     include_str!("../../../../packages/mcp-server/src/server/mcp/oracle/canvas-snapshot.jsonl");
 const W: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
 
-/// The recorded calls this crate leaves pending: a board laid out, whose
-/// `layout` field needs the daemon's text measurer and the host's code
-/// tokeniser, neither of which a port carries yet; and facets whose keys
-/// reach the TypeScript in the order of npm loro's hash map, which a native
-/// build cannot know.
+/// The recorded calls this crate leaves pending: a layout over a fence,
+/// whose tokens the host's tokeniser answers and no port carries; and facets
+/// whose keys reach the TypeScript in the order of npm loro's hash map, which
+/// a native build cannot know.
 const PENDING: &[&str] = &[
-    "the board laid out",
-    "an empty board laid out",
-    "a board past every cap laid out",
+    "a board holding a fence laid out",
     "a facet payload of two keys",
     "a facet bucket of two facets on a line",
+];
+
+/// The faces the recording daemon measured in: the vendored Roboto's four,
+/// its fonts directory holding none installed.
+const ROBOTO: [(&[u8], bool, bool); 4] = [
+    (
+        include_bytes!("../../../../packages/mcp-server/assets/fonts/Roboto/Roboto-Regular.ttf"),
+        false,
+        false,
+    ),
+    (
+        include_bytes!("../../../../packages/mcp-server/assets/fonts/Roboto/Roboto-Bold.ttf"),
+        true,
+        false,
+    ),
+    (
+        include_bytes!("../../../../packages/mcp-server/assets/fonts/Roboto/Roboto-Italic.ttf"),
+        false,
+        true,
+    ),
+    (
+        include_bytes!("../../../../packages/mcp-server/assets/fonts/Roboto/Roboto-BoldItalic.ttf"),
+        true,
+        true,
+    ),
 ];
 
 struct Fakes {
@@ -53,6 +75,7 @@ struct Fakes {
     mint: SeqIdMint,
     notifier: RecordingNotifier,
     observer: RecordingObserver,
+    fonts: FixedFonts,
 }
 
 /// The fakes are lent to the server, so the test reads what a call left.
@@ -66,6 +89,7 @@ impl Ports for &Fakes {
     type Mint = SeqIdMint;
     type Notifier = RecordingNotifier;
     type Observer = RecordingObserver;
+    type Fonts = FixedFonts;
 
     fn records(&self) -> &MemoryRecordStore {
         &self.records
@@ -101,6 +125,10 @@ impl Ports for &Fakes {
 
     fn observer(&self) -> &RecordingObserver {
         &self.observer
+    }
+
+    fn fonts(&self) -> &FixedFonts {
+        &self.fonts
     }
 }
 
@@ -141,6 +169,17 @@ fn fakes(record: &Value) -> Fakes {
         mint: SeqIdMint::one_peer(peer),
         notifier: RecordingNotifier::new(),
         observer: RecordingObserver::new(),
+        fonts: FixedFonts::new(
+            ROBOTO
+                .iter()
+                .map(|&(bytes, bold, italic)| FontFace {
+                    family: "Roboto".to_owned(),
+                    bold,
+                    italic,
+                    bytes: bytes.to_vec(),
+                })
+                .collect(),
+        ),
     }
 }
 
@@ -233,8 +272,8 @@ fn every_recorded_call_is_answered_as_the_daemon_answered_it() {
         assert_eq!((&row["activity"], &row["written"]), (&json!([]), &json!([])), "{case}");
         assert_eq!(stored(ports), expected, "{case}: the stored record");
     }
-    assert_eq!((answered, pending), (22, 5), "the recording's calls, answered and pending");
-    assert_eq!(read, 6, "the calls answered with a board");
+    assert_eq!((answered, pending), (26, 3), "the recording's calls, answered and pending");
+    assert_eq!(read, 10, "the calls answered with a board");
 }
 
 #[cfg(test)]

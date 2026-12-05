@@ -37,6 +37,7 @@ impl Ports for Fakes {
     type Mint = whiteboard_port_fakes::SeqIdMint;
     type Notifier = whiteboard_port_fakes::RecordingNotifier;
     type Observer = whiteboard_port_fakes::RecordingObserver;
+    type Fonts = whiteboard_port_fakes::FixedFonts;
 
     fn records(&self) -> &MemoryRecordStore {
         &self.records
@@ -64,6 +65,10 @@ impl Ports for Fakes {
 
     fn observer(&self) -> &whiteboard_port_fakes::RecordingObserver {
         unreachable!("nothing here writes a record")
+    }
+
+    fn fonts(&self) -> &whiteboard_port_fakes::FixedFonts {
+        whiteboard_port_fakes::FixedFonts::none()
     }
 
     fn lock(&self) -> &KeyedLock {
