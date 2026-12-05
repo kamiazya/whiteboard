@@ -574,7 +574,6 @@ const FUNCTION_SIZE_GRANDFATHER: Record<string, number> = {
   // them. Moved, not grown — recorded at the measurement.
   // Arrow-valued class properties: bound to the session so they can be passed as callbacks.
   'packages/server-core/src/tools/canvas-edit-session.ts#growToHold': 59,
-  'packages/server-core/src/tools/canvas-edit-session.ts#placeAround': 56,
   'packages/server-core/src/tools/document-crud.ts#wbDocumentCreate': 130,
   'packages/server-core/src/tools/document-search.ts#createDocumentSearchTool': 147,
   'packages/server-core/src/tools/document-search.ts#createDocumentSearchTool.execute': 135,

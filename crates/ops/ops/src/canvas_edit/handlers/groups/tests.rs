@@ -125,3 +125,121 @@ fn a_frame_the_box_nests_in_is_no_wall_at_the_boxs_own_size() {
     let box_of = placed.map(|g| (g.x, g.y, g.width, g.height));
     assert_eq!(box_of, Some((60.0, 60.0, 130.0, 130.0)));
 }
+
+#[test]
+fn a_locked_group_at_the_cursor_keeps_its_box_when_a_member_would_reshape_it() {
+    let member = SpatialNode {
+        id: "m".to_owned(),
+        x: 5000.0,
+        y: 5000.0,
+        width: 50.0,
+        height: 50.0,
+        ..SpatialNode::default()
+    };
+    let canvas = SpatialCanvas { nodes: vec![group()], ..SpatialCanvas::default() };
+    let mut board = Board::new(&canvas, &["g".to_owned()], &[]);
+    let refused =
+        place_around(&mut board, &group(), &[member], Unplaced::default()).map_err(refusal);
+    let said = "\"g\" is locked and placing it around its members would reshape it to 130x130; unlock it, or keep each node inside it";
+    assert_eq!(refused.map(|g| g.id), Err(said.to_owned()));
+    assert_eq!(
+        board.node_at("g").map(|g| (g.x, g.y, g.width, g.height)),
+        Some((0.0, 0.0, 400.0, 300.0))
+    );
+}
+
+#[test]
+fn a_group_still_at_the_cursor_refuses_a_bystander_its_box_already_covered() {
+    let node = |id: &str, at: f64, side: f64| SpatialNode {
+        id: id.to_owned(),
+        x: at,
+        y: at,
+        width: side,
+        height: side,
+        resource: Some(whiteboard_model::spatial::NodeResource {
+            mime_type: "application/octet-stream".to_owned(),
+            location: Some(format!("{id}.md")),
+            ..Default::default()
+        }),
+        ..SpatialNode::default()
+    };
+    let cursor = SpatialNode { width: 200.0, height: 200.0, ..group() };
+    let (member, bystander) = (node("a", 100.0, 50.0), node("b", 80.0, 10.0));
+    let canvas = SpatialCanvas {
+        nodes: vec![cursor.clone(), member.clone(), bystander],
+        ..SpatialCanvas::default()
+    };
+    let mut board = Board::new(&canvas, &[], &[]);
+    let refused =
+        place_around(&mut board, &cursor, &[member], Unplaced::default()).map_err(refusal);
+    let said = "\"g\" placed around its members would reach \"b\"; move \"b\", or give \"g\" a position and size";
+    assert_eq!(refused.map(|g| g.id), Err(said.to_owned()));
+}
+
+#[test]
+fn a_locked_group_placed_around_its_members_keeps_its_box_for_a_member_that_fits() {
+    // 10.1 + 123.45 - 10.1 is 123.45000000000002: a box recomputed from its
+    // edges moves by a rounding ulp, which is not a reshape.
+    let held = SpatialNode { x: 10.1, y: 0.0, width: 123.45, height: 300.0, ..group() };
+    let member = SpatialNode {
+        id: "b".to_owned(),
+        x: 70.1,
+        y: 100.0,
+        width: 10.0,
+        height: 10.0,
+        ..SpatialNode::default()
+    };
+    let canvas = SpatialCanvas { nodes: vec![held.clone()], ..SpatialCanvas::default() };
+    let mut board = Board::new(&canvas, &["g".to_owned()], &[]);
+    let placed = place_around(
+        &mut board,
+        &held,
+        &[member],
+        Unplaced { placed: true, ..Unplaced::default() },
+    )
+    .map_err(refusal);
+    assert_eq!(placed.map(|g| (g.x, g.y, g.width, g.height)), Ok((10.1, 0.0, 123.45, 300.0)));
+}
+
+fn placed_around(
+    locked: bool,
+    member: (f64, f64, f64, f64),
+) -> Result<(f64, f64, f64, f64), String> {
+    let held = SpatialNode { x: 10.1, y: 0.0, width: 123.45, height: 300.0, ..group() };
+    let (x, y, width, height) = member;
+    let member = SpatialNode { id: "b".to_owned(), x, y, width, height, ..SpatialNode::default() };
+    let canvas = SpatialCanvas { nodes: vec![held.clone()], ..SpatialCanvas::default() };
+    let locks = if locked { vec!["g".to_owned()] } else { Vec::new() };
+    let mut board = Board::new(&canvas, &locks, &[]);
+    place_around(&mut board, &held, &[member], Unplaced { placed: true, ..Unplaced::default() })
+        .map(|g| (g.x, g.y, g.width, g.height))
+        .map_err(refusal)
+}
+
+#[test]
+fn an_unlocked_group_placed_around_its_members_takes_the_box_they_recompute() {
+    // The kept box is the lock's alone: an unlocked group answers as the
+    // TypeScript does, rounding included.
+    assert_eq!(
+        placed_around(false, (70.1, 100.0, 10.0, 10.0)),
+        Ok((10.1, 0.0, 10.1 + 123.45 - 10.1, 300.0))
+    );
+}
+
+#[test]
+fn a_locked_group_placed_around_its_members_refuses_a_member_past_any_edge() {
+    // Each member pokes, gutter included, past exactly one edge of the box
+    // (10.1, 0) to (133.55, 300).
+    for (edge, member) in [
+        ("left", (40.0, 100.0, 10.0, 10.0)),
+        ("top", (70.1, 30.0, 10.0, 10.0)),
+        ("right", (90.0, 100.0, 10.0, 10.0)),
+        ("bottom", (70.1, 255.0, 10.0, 10.0)),
+    ] {
+        let answer = placed_around(true, member);
+        assert!(
+            answer.as_ref().is_err_and(|said| said.contains("\"g\" is locked")),
+            "a member past the {edge} edge: {answer:?}"
+        );
+    }
+}

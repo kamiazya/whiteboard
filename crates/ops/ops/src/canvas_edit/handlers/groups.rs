@@ -134,6 +134,46 @@ fn bounds_of(rects: &[Rect]) -> Option<Rect> {
     Some(Rect { x: left, y: top, width: right - left, height: bottom - top })
 }
 
+/// A locked group keeps its box, as it does when growth would reach it.
+fn refuse_locked_reshape(board: &Board, group: &SpatialNode, to: Rect) -> Step {
+    if to != rect_of(group) && board.node_locked(&group.id) {
+        return Err(format!(
+            "\"{}\" is locked and placing it around its members would reshape it to {}x{}; unlock it, or keep each node inside it",
+            group.id,
+            number(to.width),
+            number(to.height)
+        )
+        .into());
+    }
+    Ok(())
+}
+
+/// The box `placeAround` puts a group in. A locked box its members already
+/// fit inside is kept as it stands: recomputing it from its edges can move a
+/// width by a rounding ulp, which is not a reshape.
+fn held_box(board: &Board, group: &SpatialNode, around: &[Rect], given: Unplaced) -> Rect {
+    let own = rect_of(group);
+    if given.placed
+        && board.node_locked(&group.id)
+        && around.iter().all(|rect| within_box(rect, &own))
+    {
+        return own;
+    }
+    let covered = bounds_of(around).unwrap_or(own);
+    Rect {
+        width: given.width.unwrap_or(0.0).max(covered.width),
+        height: given.height.unwrap_or(0.0).max(covered.height),
+        ..covered
+    }
+}
+
+fn within_box(inner: &Rect, outer: &Rect) -> bool {
+    inner.x >= outer.x
+        && inner.y >= outer.y
+        && inner.x + inner.width <= outer.x + outer.width
+        && inner.y + inner.height <= outer.y + outer.height
+}
+
 /// `placeAround`: a group the batch put at the cursor, put around `members`
 /// instead: their bounds plus the gutter, joined with the box it already
 /// holds when it holds something, never smaller than a size it was given. A
@@ -157,18 +197,13 @@ pub(super) fn place_around(
     if given.placed {
         around.push(rect_of(group));
     }
-    let covered = bounds_of(&around).unwrap_or_else(|| rect_of(group));
-    let to = Rect {
-        width: given.width.unwrap_or(0.0).max(covered.width),
-        height: given.height.unwrap_or(0.0).max(covered.height),
-        ..covered
-    };
+    let to = held_box(board, group, &around, given);
     let placed =
         SpatialNode { x: to.x, y: to.y, width: to.width, height: to.height, ..group.clone() };
     let wall = board.nodes.iter().find(|node| {
         node.id != group.id
             && members.iter().all(|member| member.id != node.id)
-            && !enclosed_by(group, node)
+            && !(given.placed && enclosed_by(group, node))
             && !board.unsettled(&node.id)
             && overlaps(&rect_of(node), &to)
             && !(is_frame(node) && enclosed_by(node, &placed))
@@ -180,6 +215,7 @@ pub(super) fn place_around(
         )
         .into());
     }
+    refuse_locked_reshape(board, group, to)?;
     let placed = reshape(board, group, to);
     board.placed_by_cursor.insert(group.id.clone(), Unplaced { placed: true, ..given });
     Ok(placed)
