@@ -10,7 +10,7 @@
 use serde_json::{Map, Value};
 use whiteboard_model::checks::canonical_ulid;
 
-use super::lengths::{Bounds, list_issues, string_issues};
+use super::lengths::{Bounds, UNJUDGED, list_issues, string_issues};
 use crate::schema::received;
 
 /// A strict object: each field as its kind requires, and any other key refused.
@@ -100,8 +100,21 @@ pub(crate) struct Refined {
     pub(crate) message: &'static str,
 }
 
-/// The SDK's refusal of `arguments` for the tool `tool`, if it refuses them.
-pub(crate) fn refusal(tool: &str, input: &Input, arguments: &Map<String, Value>) -> Option<String> {
+/// How the SDK refuses a call's arguments: in its words, or with a fault
+/// whose words no recording holds, which the call answers as a pending tool.
+/// The second is told by an issue that IS [`UNJUDGED`], never by a search of
+/// the text, since an issue may quote the caller's own value.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    Unjudged,
+    Words(String),
+}
+
+pub(crate) fn refusal(
+    tool: &str,
+    input: &Input,
+    arguments: &Map<String, Value>,
+) -> Option<Refusal> {
     let mut issues = object_issues("", input.fields, arguments);
     let aborted = input.fields.iter().any(|field| aborts(&field.kind, arguments.get(field.name)));
     if let Some(refine) = input.refine
@@ -110,8 +123,14 @@ pub(crate) fn refusal(tool: &str, input: &Input, arguments: &Map<String, Value>)
     {
         issues.push(message.to_owned());
     }
+    if issues.iter().any(|issue| issue == UNJUDGED) {
+        return Some(Refusal::Unjudged);
+    }
     (!issues.is_empty()).then(|| {
-        format!("Input validation error: Invalid arguments for tool {tool}: {}", issues.join(", "))
+        Refusal::Words(format!(
+            "Input validation error: Invalid arguments for tool {tool}: {}",
+            issues.join(", ")
+        ))
     })
 }
 
@@ -319,7 +338,8 @@ mod tests {
     #[cfg(target_arch = "wasm32")]
     use wasm_bindgen_test::wasm_bindgen_test as test;
 
-    use super::{Field, Input, Kind, field_issues, refusal};
+    use super::{Checked, Field, Input, Kind, Refusal, at, field_issues, refusal};
+    use crate::tools::lengths::UNJUDGED;
 
     const FIELDS: &[Field] = &[
         Field { name: "f", kind: Kind::Flag },
@@ -329,7 +349,9 @@ mod tests {
 
     fn issues(arguments: &Value) -> String {
         let arguments: &Map<String, Value> = arguments.as_object().expect("an object");
-        let text = refusal("t", &REFINED, arguments).expect("a refusal");
+        let Some(Refusal::Words(text)) = refusal("t", &REFINED, arguments) else {
+            panic!("a refusal in words")
+        };
         text.trim_start_matches("Input validation error: Invalid arguments for tool t: ").to_owned()
     }
 
@@ -397,5 +419,45 @@ mod tests {
         );
         assert_eq!(judged(json!({ "length": 3 })), [TYPE]);
         assert_eq!(judged(json!({ "other": 9 })), [TYPE]);
+    }
+
+    /// A member whose issue quotes the caller's text, as a tag's does, and one
+    /// that this binding cannot judge.
+    const QUOTING: &[Field] = &[
+        Field {
+            name: "t",
+            kind: Kind::Checked(Checked {
+                issues: |path, value| {
+                    value.and_then(Value::as_str).map_or_else(Vec::new, |text| {
+                        vec![at(path, &format!("tag \"{text}\" is no tag"))]
+                    })
+                },
+                aborts: None,
+            }),
+        },
+        Field {
+            name: "u",
+            kind: Kind::Checked(Checked {
+                issues: |_, value| value.map_or_else(Vec::new, |_| vec![UNJUDGED.to_owned()]),
+                aborts: None,
+            }),
+        },
+    ];
+
+    fn judged(arguments: &Value) -> Option<Refusal> {
+        let input = Input { fields: QUOTING, refine: None };
+        refusal("t", &input, arguments.as_object().expect("an object"))
+    }
+
+    #[test]
+    fn a_quoted_value_cannot_leave_a_call_unjudged() {
+        let marked = json!({ "t": format!("x:{UNJUDGED}") });
+        let Some(Refusal::Words(text)) = judged(&marked) else {
+            panic!("the quoted marker is refused in words")
+        };
+        assert!(text.ends_with(&format!("t: tag \"x:{UNJUDGED}\" is no tag")), "{text}");
+        assert!(matches!(judged(&json!({ "u": 1 })), Some(Refusal::Unjudged)));
+        assert!(matches!(judged(&json!({ "t": "x", "u": 1 })), Some(Refusal::Unjudged)));
+        assert!(judged(&json!({})).is_none());
     }
 }

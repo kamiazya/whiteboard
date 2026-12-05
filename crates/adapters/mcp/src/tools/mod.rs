@@ -157,12 +157,10 @@ async fn run<B: Binding, P: Ports>(
 ) -> Result<Value, ToolError> {
     let empty = Map::new();
     let arguments = arguments.unwrap_or(&empty);
-    if let Some(text) = input::refusal(B::NAME, &B::INPUT, arguments) {
-        return Err(if text.contains(lengths::UNJUDGED) {
-            ToolError::NotFound
-        } else {
-            ToolError::Failed(text)
-        });
+    match input::refusal(B::NAME, &B::INPUT, arguments) {
+        Some(input::Refusal::Unjudged) => return Err(ToolError::NotFound),
+        Some(input::Refusal::Words(text)) => return Err(ToolError::Failed(text)),
+        None => {}
     }
     let address = arguments.get("workspaceId").and_then(Value::as_str);
     let output = match address.filter(|_| !B::RESOLVES_ITS_WORKSPACE) {
