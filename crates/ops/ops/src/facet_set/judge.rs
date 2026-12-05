@@ -7,11 +7,12 @@ use whiteboard_facet_engine::plugin_manifest::{AssetKind, FacetTarget};
 use whiteboard_facet_engine::registry::{Registry, WriteRefusal};
 use whiteboard_facet_engine::schema::{Code, Issue, PathStep};
 use whiteboard_model::Value;
+use whiteboard_plugin_visual::stencil_library::STENCIL_LIBRARY_PATH;
+use whiteboard_workspace_index::{WorkspaceRecord, list_documents};
 
 /// Whether a bucket writes a facet that takes a stencil: the one question a
-/// workspace's stencil library is read for, which this crate does not answer
-/// yet. Which facets take one is asked of the registry, since that is a
-/// plugin's declaration and not this crate's.
+/// workspace's stencil library is read for. Which facets take one is asked of
+/// the registry, since that is a plugin's declaration and not this crate's.
 pub(crate) fn writes_a_stencil(registry: &Registry, bucket: &[(String, Value)]) -> bool {
     bucket.iter().any(|(key, payload)| {
         *payload != Value::Null
@@ -19,6 +20,15 @@ pub(crate) fn writes_a_stencil(registry: &Registry, bucket: &[(String, Value)]) 
                 .asset_refs_of(key)
                 .is_some_and(|refs| refs.iter().any(|(_, kind)| *kind == AssetKind::Stencils))
     })
+}
+
+/// Whether the workspace keeps a stencil library document, which a write
+/// naming a stencil would be judged beside and this crate does not compose
+/// yet; `None` for a listing the record leaves undecided. A workspace without
+/// one is judged by the deployment's registry alone, as the TypeScript does.
+pub(crate) fn keeps_stencil_library(record: &WorkspaceRecord) -> Option<bool> {
+    let entries = list_documents(record).ok()?;
+    Some(entries.iter().any(|entry| entry.path == STENCIL_LIBRARY_PATH))
 }
 
 /// The bucket as the sets and deletions it stands for, or the refusal its

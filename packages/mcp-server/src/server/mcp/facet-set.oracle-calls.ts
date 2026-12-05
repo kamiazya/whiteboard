@@ -586,15 +586,31 @@ const libraryDocument = (ids: Ids): Asked[] => [
 ]
 
 /**
+ * A facet that takes a stencil, in a workspace that keeps no stencil library
+ * of its own, so the deployment's registry alone judges it.
+ */
+function stencilCalls(ids: Ids): Asked[] {
+  const board = (more: Message): Message => ({ workspaceId: W, documentIds: [ids.board], ...more })
+  return [
+    [
+      'a stencil written',
+      board({ nodeId: 'pad', facets: { 'visual.stencil/v0': { stencil: 'visual.datastore' } } }),
+    ],
+    [
+      'a stencil nothing registered',
+      board({ nodeId: 'pad', facets: { 'visual.stencil/v0': { stencil: 'workspace.nothing' } } }),
+    ],
+  ]
+}
+
+/**
  * The calls the Rust core leaves pending, last because the daemon writes for
  * them and nothing after them may read it: a stored facet payload of several
  * keys is read back in the order npm loro's hash map holds them, which a
- * native build cannot know; a note's facets and tags together change two of
- * its roots; and a facet that takes a stencil reads the workspace's stencil
- * library.
+ * native build cannot know; and a note's facets and tags together change two
+ * of its roots.
  */
 function pendingCalls(ids: Ids): Asked[] {
-  const board = (more: Message): Message => ({ workspaceId: W, documentIds: [ids.board], ...more })
   const note = (more: Message): Message => ({ workspaceId: W, documentIds: [ids.note], ...more })
   return [
     [
@@ -631,14 +647,6 @@ function pendingCalls(ids: Ids): Asked[] {
       'facets and tags together on a note',
       note({ tags: { add: ['both'] }, facets: { 'other.both/v0': 1 } }),
     ],
-    [
-      'a stencil written',
-      board({ nodeId: 'pad', facets: { 'visual.stencil/v0': { stencil: 'visual.datastore' } } }),
-    ],
-    [
-      'a stencil nothing registered',
-      board({ nodeId: 'pad', facets: { 'visual.stencil/v0': { stencil: 'workspace.nothing' } } }),
-    ],
   ]
 }
 
@@ -657,6 +665,7 @@ export function calls(ids: Ids): Asked[] {
     ...libraryDocument(ids),
     ...libraryCalls(ids),
     ...readBack(ids.second, 'the second note after a refused batch'),
+    ...stencilCalls(ids),
     ...pendingCalls(ids),
   ]
 }
