@@ -1,6 +1,6 @@
-import { cleanup, waitFor } from '@testing-library/react'
+import { EditorView } from '@codemirror/view'
+import { act, cleanup, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { userEvent } from 'vitest/browser'
 import { BrowserDocumentIndex } from '../lib/browser-document-index.js'
 import { clearWhiteboardDb, persistedMarkdownBody } from '../test-utils/browser-document.js'
 import '../index.css'
@@ -45,16 +45,37 @@ describe('undo pressed outside the note editor inside the write window', () => {
       expect(el).not.toBeNull()
       return el as HTMLElement
     })
-    await waitFor(() => expect(document.activeElement).toBe(editable), { timeout: 30_000 })
+    // The save state is published beside the header, which can mount after the
+    // editor takes focus; the window below reads it with no wait in between.
+    await waitFor(
+      () => {
+        expect(document.activeElement).toBe(editable)
+        expect(saveState()).toBe('saved')
+      },
+      { timeout: 30_000 },
+    )
 
-    await userEvent.keyboard('bbb')
+    // From the edit to the undo is one synchronous run, so the 300ms write
+    // window cannot close inside it. A `userEvent` action is a CDP round trip
+    // of 130-400ms under load, and fake timers do not stop the clock across
+    // one: vitest's browser client advances them while a command is in flight.
+    const view = EditorView.findFromDOM(editable)
+    expect(view).not.toBeNull()
+    act(() => {
+      view?.dispatch({ changes: { from: 0, insert: 'bbb' }, userEvent: 'input.type' })
+    })
     // Focus leaves the editor, so the press reaches the session's window handler.
-    await userEvent.click(document.body)
+    editable.blur()
     // Still inside the write window: a write that had already landed would
     // make the press undo a committed step and this test pass without the
-    // case it exists for, so a slow run fails here instead.
+    // case it exists for.
+    expect(editorText()).toBe('bbb')
     expect(saveState()).toBe('pending')
-    await userEvent.keyboard('{Control>}z{/Control}')
+    act(() => {
+      document.body.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }),
+      )
+    })
 
     await waitFor(
       async () => {
