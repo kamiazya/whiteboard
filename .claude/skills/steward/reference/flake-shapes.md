@@ -240,6 +240,55 @@ starts from the settled layout. The mutant then fails `expected 568.25 to be
 less than 150` every run. The tell is a mutation check, never a red run:
 nothing about this shape ever fails on its own.
 
+### real-timer-raced-against-userevent
+
+**A browser test asserts it is still INSIDE an app timer's window after a
+`userEvent` action, and under load the action outlasts the window.**
+`BrowserDocumentPage.undo-outside-editor` typed `bbb`, left the editor with
+`userEvent.click(document.body)`, asserted the save state was still `pending`
+inside the 300 ms commit debounce (`COMMIT_DEBOUNCE_MS`), then pressed Ctrl+Z.
+It failed on main five times in 14 days, every time `expected 'saved' to be
+'pending'`, and the trace says why: `keyboard 'bbb'` 127–143 ms, then the
+click alone 349–394 ms. Each `userEvent` call is a CDP round trip, so a slow
+runner closes any window shorter than one. Reproduced locally by holding the
+test 350 ms after the click (2/3 red, same message; 3/3 at 2500 ms) and by 8
+busy loops on 4 cores (1/5 red with no edit).
+
+**Fake timers do not hold the window.** `@vitest/browser`'s action wrapper
+checks `vi.isFakeTimers()` and, while a command is in flight, runs a real
+`setInterval` that calls `vi.advanceTimersByTime(50)` every 50 ms — so the
+faked clock keeps pace with real time across every `userEvent` call, and
+`vi.waitFor` / `expect.poll` advance it on each poll too. Measured: the same
+test with `setTimeout`/`clearTimeout` faked from before the typing still
+failed 8 of 20 runs under 16 busy loops, and a probe on the fake
+`clearTimeout` caught the debounce firing from `clock.tick` under
+`advanceTimersByTime` called from `@vitest/browser/dist/locators-*.js` during
+the click. An injected `await new Promise(...)` delay is NOT that condition —
+it advances nothing, so a fake-timer fix passes it while still failing under
+real load. Prove such a fix under CPU load, not under an injected sleep.
+
+Fix: put nothing that takes real time between the event that opens the window
+and the assertion that relies on it. Here the edit is a CodeMirror
+transaction (`EditorView.findFromDOM(...).dispatch`, `userEvent: 'input.type'`,
+the path a keystroke ends in) inside `act`, the editor is left with `blur()`,
+and the undo is the `keydown` the session's window handler reads (it does not
+require a trusted event) — one synchronous run, so the debounce cannot fire
+inside it. Taking the latency out exposed what it had been hiding: under load
+the save state's hidden fact mounts after the editor takes focus (`expected
+undefined to be 'pending'`, 1 of 15), so the test now waits for it to read
+`saved` before the window opens. With both: 0 of 20 red under the 16-loop
+load, against 4 of 10 red for the old test under the same load, and both
+mutants (undo no longer commits the pending body; the handler ignores the
+press) still fail it.
+Check first that the handler accepts an untrusted event; if it does not, this
+shape needs a seam instead.
+
+The tell: an assertion about a window (`pending`, "before the debounce", "still
+open") sitting after an `await userEvent.*`. Its quieter cousin passes instead
+of failing — a test that fakes timers, types with `userEvent`, and then asserts
+what a flush INSIDE the window did can have the window closed under it by the
+same advance and pass without the case (`BrowserDocumentPage.note-leave`).
+
 ### skip-waiting-ignored-on-the-runner
 
 **The PWA update-lifecycle smoke (`verify`) timed out at "the page to reload
