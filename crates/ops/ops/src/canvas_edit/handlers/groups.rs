@@ -180,6 +180,18 @@ pub(super) fn place_around(
         )
         .into());
     }
+    // A locked group keeps its box, as it does when growth would reach it.
+    let reshaped =
+        to.x != group.x || to.y != group.y || to.width != group.width || to.height != group.height;
+    if reshaped && board.node_locked(&group.id) {
+        return Err(format!(
+            "\"{}\" is locked and placing it around its members would reshape it to {}x{}; unlock it, or keep each node inside it",
+            group.id,
+            number(to.width),
+            number(to.height)
+        )
+        .into());
+    }
     let placed = reshape(board, group, to);
     board.placed_by_cursor.insert(group.id.clone(), Unplaced { placed: true, ..given });
     Ok(placed)

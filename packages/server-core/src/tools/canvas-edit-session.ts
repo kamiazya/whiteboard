@@ -414,6 +414,19 @@ export class CanvasEditSession {
       )
     }
     const placed = { ...group, ...box }
+    // A locked group keeps its box, as it does when growth would reach it.
+    const reshaped =
+      box.x !== group.x ||
+      box.y !== group.y ||
+      box.width !== group.width ||
+      box.height !== group.height
+    if (reshaped && this.nodeLocks.has(group.id)) {
+      fail(
+        index,
+        opName,
+        `"${group.id}" is locked and placing it around its members would reshape it to ${box.width}x${box.height}; unlock it, or keep each node inside it`,
+      )
+    }
     this.nodes = this.nodes.map((node) => (node.id === group.id ? placed : node))
     this.touchedNodes.add(group.id)
     this.geometry.set(group.id, { id: group.id, ...box })

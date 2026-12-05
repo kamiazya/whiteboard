@@ -288,6 +288,29 @@ function placements4(ids: Ids, _crowded: Ids): Asked[] {
   ]
 }
 
+/** Groups at the cursor that are locked, and whose placement is refused (5). */
+function placements5(ids: Ids, _crowded: Ids): Asked[] {
+  const board = on(ids, 'empty')
+  const held = (): Message[] => [
+    { op: 'node.add', node: { id: 'lg', type: 'group' } },
+    { op: 'node.lock', id: 'lg', locked: true },
+  ]
+  return [
+    [
+      'a positioned node within a locked group at the cursor',
+      board([...held(), fileAt('lf', 5000, 5000, 'lg')]),
+    ],
+    [
+      'a region around the members of a locked group at the cursor',
+      board([
+        ...held(),
+        fileAt('lr', 5000, 5000),
+        { op: 'region.set', within: 'lg', nodes: ['lr'] },
+      ]),
+    ],
+  ]
+}
+
 /** Every proposal and placement call, in the order they land. */
 export function groupCalls(ids: Ids, crowded: Ids): Asked[] {
   return [
@@ -298,5 +321,6 @@ export function groupCalls(ids: Ids, crowded: Ids): Asked[] {
     ...placements2(ids, crowded),
     ...placements3(ids, crowded),
     ...placements4(ids, crowded),
+    ...placements5(ids, crowded),
   ]
 }

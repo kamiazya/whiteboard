@@ -738,4 +738,57 @@ describe('wb_canvas_edit — region.set', () => {
     const inner = canvas.nodes.find((node) => node.id === 'inner') as SpatialNode
     expect([inner.x, inner.y, inner.width, inner.height]).toEqual([60, 60, 580, 160])
   })
+
+  test('a locked group placed at the cursor keeps its box when a positioned member is added within it', async () => {
+    const store = new FakeDocumentStore()
+    await seedCanvas(store, EMPTY)
+    const tool = createCanvasEditTool(makeDeps(store))
+
+    await expect(
+      tool.execute({
+        workspaceId: WORKSPACE_ID,
+        documentId: DOCUMENT_ID,
+        mode: 'apply',
+        ops: [
+          { op: 'node.add', node: { id: 'g', type: 'group', label: 'Held' } },
+          { op: 'node.lock', id: 'g', locked: true },
+          {
+            op: 'node.add',
+            within: 'g',
+            node: {
+              type: 'file',
+              id: 'far',
+              file: 'far.md',
+              x: 5000,
+              y: 5000,
+              width: 50,
+              height: 50,
+            },
+          },
+        ],
+      }),
+    ).rejects.toThrow(/"g" is locked/)
+  })
+
+  test('a locked group placed at the cursor is not reshaped around the members region.set lists', async () => {
+    const store = new FakeDocumentStore()
+    await seedCanvas(store, {
+      nodes: [textNode({ id: 'a', x: 5000, y: 5000, width: 50, height: 50, text: 'A' })],
+      edges: [],
+    })
+    const tool = createCanvasEditTool(makeDeps(store))
+
+    await expect(
+      tool.execute({
+        workspaceId: WORKSPACE_ID,
+        documentId: DOCUMENT_ID,
+        mode: 'apply',
+        ops: [
+          { op: 'node.add', node: { id: 'g', type: 'group', label: 'Held' } },
+          { op: 'node.lock', id: 'g', locked: true },
+          { op: 'region.set', within: 'g', nodes: ['a'] },
+        ],
+      }),
+    ).rejects.toThrow(/"g" is locked/)
+  })
 })

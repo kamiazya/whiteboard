@@ -125,3 +125,25 @@ fn a_frame_the_box_nests_in_is_no_wall_at_the_boxs_own_size() {
     let box_of = placed.map(|g| (g.x, g.y, g.width, g.height));
     assert_eq!(box_of, Some((60.0, 60.0, 130.0, 130.0)));
 }
+
+#[test]
+fn a_locked_group_at_the_cursor_keeps_its_box_when_a_member_would_reshape_it() {
+    let member = SpatialNode {
+        id: "m".to_owned(),
+        x: 5000.0,
+        y: 5000.0,
+        width: 50.0,
+        height: 50.0,
+        ..SpatialNode::default()
+    };
+    let canvas = SpatialCanvas { nodes: vec![group()], ..SpatialCanvas::default() };
+    let mut board = Board::new(&canvas, &["g".to_owned()], &[]);
+    let refused =
+        place_around(&mut board, &group(), &[member], Unplaced::default()).map_err(refusal);
+    let said = "\"g\" is locked and placing it around its members would reshape it to 130x130; unlock it, or keep each node inside it";
+    assert_eq!(refused.map(|g| g.id), Err(said.to_owned()));
+    assert_eq!(
+        board.node_at("g").map(|g| (g.x, g.y, g.width, g.height)),
+        Some((0.0, 0.0, 400.0, 300.0))
+    );
+}
