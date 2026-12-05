@@ -170,6 +170,12 @@ pub(super) fn digest(
     if past_caps(&canvas) {
         return Ok(refused());
     }
+    laid_out(faces, &canvas)
+}
+
+/// Lays an admitted canvas out the way the snapshot's request asks: light
+/// theme, clean style, no references, a fence's tokens left to the host.
+fn laid_out(faces: &[FontFace], canvas: &SpatialCanvas) -> Result<SnapshotLayout, SnapshotPending> {
     let (Ok(registry), Some(themes)) = (visual_registry(), theme_table("visual", THEMES)) else {
         return Err(SnapshotPending::UndecidedRead);
     };
@@ -209,7 +215,7 @@ pub(super) fn digest(
         budget: None,
         embed_path: &[],
     };
-    let laid = layout_spatial_canvas(&canvas, &options);
+    let laid = layout_spatial_canvas(canvas, &options);
     if !host.needs().is_empty() {
         return Err(SnapshotPending::Fences);
     }
