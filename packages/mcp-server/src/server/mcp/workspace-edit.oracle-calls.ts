@@ -215,17 +215,14 @@ function quietCalls(ids: Ids): Asked[] {
 }
 
 /**
- * Calls whose daemon answer writes what a replay may leave pending: last. A
- * delete that lands is not among them: the trash blob it evacuates the
+ * Calls whose daemon answer writes the record: last, and among them the ones
+ * that write what a replay may leave pending (a markdown create, which stamps
+ * several of a document's roots in one save, and a minted workspace) last of
+ * all. A delete that lands is not among them: the trash blob it evacuates the
  * document into is a snapshot whose digest differs from run to run.
  */
 function writingCalls(ids: Ids): Asked[] {
   return [
-    ['a markdown create', edit([{ op: 'document.create', path: 'note2', kind: 'markdown' }])],
-    [
-      'a markdown create with a body',
-      edit([{ op: 'document.create', path: 'note3', kind: 'markdown', markdown: 'hi' }]),
-    ],
     ['a body replaced', edit([{ op: 'document.set', documentId: ids.alpha, markdown: 'new' }])],
     [
       'a rename then a body',
@@ -237,6 +234,11 @@ function writingCalls(ids: Ids): Asked[] {
     ['a referenced move', edit([move(ids.alpha, { path: 'alpha2' })])],
     ['a referenced subtree move', edit([move(ids['folder/child'], { path: 'folder/kid' })])],
     ['a delete with descendants', edit([{ op: 'document.delete', documentId: ids.deep }])],
+    ['a markdown create', edit([{ op: 'document.create', path: 'note2', kind: 'markdown' }])],
+    [
+      'a markdown create with a body',
+      edit([{ op: 'document.create', path: 'note3', kind: 'markdown', markdown: 'hi' }]),
+    ],
     ['a minted workspace', { workspaceId: 'fresh-ws', createWorkspace: true, ops: [spatial('x')] }],
   ]
 }

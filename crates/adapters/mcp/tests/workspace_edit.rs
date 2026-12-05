@@ -35,24 +35,17 @@ const CASES: &str =
 const W: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
 
 /// The recorded calls this crate leaves pending: those that would write a
-/// body (a markdown create, `document.set`), a delete (whose evacuation
-/// writes a blob no port here holds), a move whose references other
-/// documents follow, or a workspace the call would mint; and arguments
-/// carrying a length the SDK judges beside their type, past a bound.
+/// body (a markdown create, which stamps several of a document's roots in one
+/// save) or a workspace the call would mint; and arguments carrying a length
+/// the SDK judges beside their type, past a bound.
 const PENDING: &[&str] = &[
     "an object with no length for the ops",
     "an empty string for the ops",
     "an object with a long length for a name",
     "a long list for a name",
-    "a delete with descendants",
-    "a referenced subtree move",
-    "a referenced move",
-    "a rename then a body",
-    "a body replaced",
     "a markdown create with a body",
     "a markdown create",
     "a minted workspace",
-    "a body for nothing",
 ];
 
 struct Fakes {
@@ -293,8 +286,8 @@ fn every_recorded_call_is_answered_as_the_daemon_answered_it() {
         answered += 1;
         refused += usize::from(row["answer"]["isError"] == json!(true));
     }
-    assert_eq!((answered, pending), (91, 13), "the recording's calls, answered and pending");
-    assert_eq!((moved, refused), (26, 65), "the calls that moved the record, and those refused");
+    assert_eq!((answered, pending), (97, 7), "the recording's calls, answered and pending");
+    assert_eq!((moved, refused), (29, 69), "the calls that moved the record, and those refused");
 }
 
 #[cfg(test)]

@@ -21,7 +21,7 @@ fn each_op_reaches_the_operation_as_its_own_arm() {
         WorkspaceOp::CreateSpatial { path: "a".into(), name: Some("A".into()) }
     );
     assert_eq!(op_of(&markdown), WorkspaceOp::CreateMarkdown);
-    assert_eq!(op_of(&set), WorkspaceOp::Set);
+    assert_eq!(op_of(&set), WorkspaceOp::Set { document_id: "d".into(), markdown: "x".into() });
     assert_eq!(op_of(&delete), WorkspaceOp::Delete { document_id: "d".into() });
     assert_eq!(op_of(&folder), WorkspaceOp::FolderRename { path: "f".into(), name: None });
     assert_eq!(
