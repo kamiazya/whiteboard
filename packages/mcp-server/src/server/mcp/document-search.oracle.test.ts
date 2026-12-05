@@ -351,6 +351,19 @@ function validationCalls(): [string, Message | undefined][] {
   ]
 }
 
+/** Values of another type, held to the length bounds of the member they stand for. */
+function lengthCalls(): [string, Message][] {
+  const w = { workspaceId: W }
+  return [
+    ['a query as an object of length zero', { ...w, query: { length: 0 } }],
+    ['a query as an object with a long length', { ...w, query: { length: 1025 } }],
+    ['tags as an object of length zero', { ...w, tags: { length: 0 } }],
+    ['tags as an object with a long length', { ...w, tags: { length: 1025 } }],
+    ['an empty list as a tag', { ...w, tags: [[]] }],
+    ['an object of length zero as a tag', { ...w, tags: ['ok', { length: 0 }] }],
+  ]
+}
+
 /**
  * A result with its `structuredContent` left out once it is shown to be what
  * its text spells, which is how the tool wrapper writes the text.
@@ -385,7 +398,13 @@ async function answer(record: Message): Promise<Message[]> {
   )
   const call = await caller(deps)
   const rows: Message[] = [record]
-  const calls = [...queryCalls(), ...filterCalls(), ...workspaceCalls(), ...validationCalls()]
+  const calls = [
+    ...queryCalls(),
+    ...filterCalls(),
+    ...workspaceCalls(),
+    ...validationCalls(),
+    ...lengthCalls(),
+  ]
   for (const [about, args] of calls) {
     const name = 'wb_document_search'
     const params = args === undefined ? { name } : { name, arguments: args }

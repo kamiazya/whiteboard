@@ -5,8 +5,9 @@ use whiteboard_ops::{DocumentSearch, DocumentSearchAnswer, DocumentSearchInput, 
 
 use super::Binding;
 use super::document_list::WORKSPACE_ADDRESS;
-use super::input::{Field, Input, Kind, Refined};
+use super::input::{Field, Input, Kind};
 use super::json::Json;
+use super::lengths::{Bounds, string_issues};
 
 /// The results a search answers when the caller names no limit.
 const DEFAULT_LIMIT: usize = 10;
@@ -28,14 +29,19 @@ impl Binding for DocumentSearch {
             Field {
                 name: "tags",
                 kind: Kind::Listed {
-                    min: 1,
-                    max: 1024,
-                    too_big: Some(
-                        "more tag filters than the 1024-tag limit for one document, board, node or edge",
-                    ),
-                    item: Refined {
-                        test: |tag| !tag.is_empty(),
-                        message: "Too small: expected string to have >=1 characters",
+                    bounds: Bounds {
+                        min: Some((1, None)),
+                        max: Some((
+                            1024,
+                            Some(
+                                "more tag filters than the 1024-tag limit for one document, board, node or edge",
+                            ),
+                        )),
+                    },
+                    // `z.string().min(1)`.
+                    item: |path, tag| {
+                        let bounds = Bounds { min: Some((1, None)), max: None };
+                        string_issues(path, Some(tag), bounds, None)
                     },
                 },
             },

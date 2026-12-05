@@ -589,6 +589,9 @@ function lengthCalls(ids: Ids): Asked[] {
     ['ops that are a long string', base({ ops: 'o'.repeat(201) })],
     ['ops that are an object with a length', base({ ops: { length: 5 } })],
     ['ops that are an object with no length', base({ ops: {} })],
+    ['ops that are an object of length zero', base({ ops: { length: 0 } })],
+    ['ops that are an object with a long length', base({ ops: { length: 201 } })],
+    ['an author whose length is a text', base({ author: { length: '300' } })],
   ]
 }
 
