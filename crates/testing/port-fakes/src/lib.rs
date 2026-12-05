@@ -8,6 +8,7 @@
 mod block_on;
 mod fixed_caller;
 mod fixed_clock;
+mod fixed_fonts;
 mod keyed_lock;
 mod memory_record_store;
 mod memory_registry;
@@ -21,6 +22,7 @@ mod within;
 pub use block_on::block_on;
 pub use fixed_caller::FixedCaller;
 pub use fixed_clock::FixedClock;
+pub use fixed_fonts::FixedFonts;
 pub use keyed_lock::{Acquire, KeyedGuard, KeyedLock};
 pub use memory_record_store::{MemoryRecordStore, Merge};
 pub use memory_registry::MemoryRegistry;

@@ -11,6 +11,7 @@ pub mod caller;
 pub mod client_notifier;
 pub mod clock;
 pub mod error;
+pub mod font_supply;
 pub mod id_mint;
 pub mod lock;
 pub mod maybe_send;
@@ -26,6 +27,7 @@ pub use client_notifier::{
 };
 pub use clock::Clock;
 pub use error::{PortError, PortErrorKind, SnapshotReassemblyCode, StoredUnreadableCode};
+pub use font_supply::{FontFace, FontSupply};
 pub use id_mint::IdMint;
 pub use lock::WorkspaceLock;
 pub use maybe_send::{MaybeSend, MaybeSync};

@@ -32,8 +32,9 @@ const CASES: &str =
     include_str!("../../../../packages/mcp-server/src/server/mcp/oracle/body-edit.jsonl");
 const W: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
 
-/// The recorded calls this crate leaves pending, none yet.
-const PENDING: &[&str] = &[];
+/// The recorded calls this crate leaves pending: a `length` that is no
+/// number, which Zod compares after JavaScript's coercions.
+const PENDING: &[&str] = &["an author whose length is a text"];
 
 struct Fakes {
     records: MemoryRecordStore,
@@ -58,6 +59,7 @@ impl Ports for &Fakes {
     type Mint = SeqIdMint;
     type Notifier = RecordingNotifier;
     type Observer = RecordingObserver;
+    type Fonts = whiteboard_port_fakes::FixedFonts;
 
     fn records(&self) -> &MemoryRecordStore {
         &self.records
@@ -93,6 +95,10 @@ impl Ports for &Fakes {
 
     fn observer(&self) -> &RecordingObserver {
         &self.observer
+    }
+
+    fn fonts(&self) -> &whiteboard_port_fakes::FixedFonts {
+        whiteboard_port_fakes::FixedFonts::none()
     }
 }
 
@@ -291,7 +297,7 @@ fn every_recorded_call_is_answered_as_the_daemon_answered_it() {
         answered += 1;
         updated += usize::from(row["answer"].get("structuredContent").is_some());
     }
-    assert_eq!((answered, pending), (137, 0), "the recording's calls, answered and pending");
+    assert_eq!((answered, pending), (139, 1), "the recording's calls, answered and pending");
     assert_eq!(updated, 27, "the calls answered with documents");
 }
 

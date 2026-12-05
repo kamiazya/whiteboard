@@ -1,13 +1,13 @@
 //! `wb_document_get` over `whiteboard-ops`'s `DocumentGet`.
 
 use serde_json::{Map, Value};
-use whiteboard_model::checks::canonical_ulid;
 use whiteboard_ops::{DocumentGet, DocumentGetAnswer, DocumentGetInput, FailedRead, ReadDocument};
 
 use super::Binding;
 use super::document_list::WORKSPACE_ADDRESS;
-use super::input::{Field, Input, Kind, Refined};
+use super::input::{Field, Input, Kind, document_id};
 use super::json::Json;
+use super::lengths::Bounds;
 
 /// `MAX_DOCUMENTS`: a judgement on one request, since each document's content
 /// is untruncated.
@@ -21,11 +21,7 @@ impl Binding for DocumentGet {
             WORKSPACE_ADDRESS,
             Field {
                 name: "documentIds",
-                kind: Kind::List {
-                    min: 1,
-                    max: MAX_DOCUMENTS,
-                    item: Refined { test: canonical_ulid, message: "must be a canonical ULID" },
-                },
+                kind: Kind::List { bounds: Bounds::within(1, MAX_DOCUMENTS), item: document_id },
             },
             Field {
                 name: "options",

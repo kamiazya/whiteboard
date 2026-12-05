@@ -1,7 +1,7 @@
 //! The ports an operation runs over, as one bundle.
 
 use whiteboard_ports::{
-    Caller, ClientNotifier, Clock, IdMint, MaybeSync, VersionStore, WorkspaceLock,
+    Caller, ClientNotifier, Clock, FontSupply, IdMint, MaybeSync, VersionStore, WorkspaceLock,
     WorkspaceRecordStore, WorkspaceRegistry, WriteObserver,
 };
 
@@ -30,6 +30,8 @@ pub trait Ports: MaybeSync {
     type Notifier: ClientNotifier + MaybeSync;
     /// What a keeper does once a document's content was written.
     type Observer: WriteObserver + MaybeSync;
+    /// The faces a layout measures text in.
+    type Fonts: FontSupply + MaybeSync;
 
     fn records(&self) -> &Self::Records;
 
@@ -48,4 +50,6 @@ pub trait Ports: MaybeSync {
     fn notifier(&self) -> &Self::Notifier;
 
     fn observer(&self) -> &Self::Observer;
+
+    fn fonts(&self) -> &Self::Fonts;
 }

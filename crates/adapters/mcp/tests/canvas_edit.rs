@@ -33,17 +33,21 @@ const CASES: &str =
 const W: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
 const C: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
 
-/// The recorded calls this crate leaves pending, each recorded last, since
-/// several of them the TypeScript answers by writing.
+/// The recorded calls this crate leaves pending. Each that the TypeScript
+/// answers by writing is recorded last.
 ///
-/// A text node, which a measurer sizes and judges (the measurement port is an
-/// open owner decision). A batch that changes two roots of the document
+/// An object for the ops whose `length` is no number, which Zod compares
+/// after JavaScript's coercions and nothing writes.
+///
+/// A text node, which a measurer sizes and judges (over the faces the font
+/// port holds, which this operation does not read yet). A batch that changes two roots of the document
 /// (nodes and edges, nodes and their locks, or the kind an unkinded board is
 /// claimed with and its locks or a proposal), whose write order is an open
 /// owner decision. And a board whose facets hold several keys, which npm
 /// loro's hash map orders: the stencils recorded before these leave one on
 /// the board most of them edit.
 const PENDING: &[&str] = &[
+    "ops whose length is a text",
     "a facets stored in an order only npm loro knows",
     "a text node, which a measurer sizes",
     "a text node resized, which a measurer judges",
@@ -78,6 +82,7 @@ impl Ports for &Fakes {
     type Mint = SeqIdMint;
     type Notifier = RecordingNotifier;
     type Observer = RecordingObserver;
+    type Fonts = whiteboard_port_fakes::FixedFonts;
 
     fn records(&self) -> &MemoryRecordStore {
         &self.records
@@ -113,6 +118,10 @@ impl Ports for &Fakes {
 
     fn observer(&self) -> &RecordingObserver {
         &self.observer
+    }
+
+    fn fonts(&self) -> &whiteboard_port_fakes::FixedFonts {
+        whiteboard_port_fakes::FixedFonts::none()
     }
 }
 
@@ -345,7 +354,7 @@ fn every_recorded_call_is_answered_as_the_daemon_answered_it() {
         edited += usize::from(row["answer"]["structuredContent"]["snapshot"].is_object());
         followed += usize::from(row["viewport"].as_array().is_some_and(|told| !told.is_empty()));
     }
-    assert_eq!((answered, pending), (170, 9), "the recording's calls, answered and pending");
+    assert_eq!((answered, pending), (174, 10), "the recording's calls, answered and pending");
     seen.sort_unstable();
     let mut named: Vec<&str> = PENDING.to_vec();
     named.sort_unstable();

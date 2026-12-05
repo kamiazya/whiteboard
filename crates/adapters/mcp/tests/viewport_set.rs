@@ -39,6 +39,7 @@ impl Ports for Fakes {
     type Clock = whiteboard_port_fakes::FixedClock;
     type Mint = whiteboard_port_fakes::SeqIdMint;
     type Observer = whiteboard_port_fakes::RecordingObserver;
+    type Fonts = whiteboard_port_fakes::FixedFonts;
     type Notifier = RecordingNotifier;
 
     fn records(&self) -> &MemoryRecordStore {
@@ -67,6 +68,10 @@ impl Ports for Fakes {
 
     fn observer(&self) -> &whiteboard_port_fakes::RecordingObserver {
         unreachable!("nothing here writes a record")
+    }
+
+    fn fonts(&self) -> &whiteboard_port_fakes::FixedFonts {
+        whiteboard_port_fakes::FixedFonts::none()
     }
 
     fn lock(&self) -> &KeyedLock {
@@ -191,6 +196,6 @@ fn every_recorded_call_is_answered_as_the_daemon_answered_it() {
         told += sent.len();
         replayed += 1;
     }
-    assert_eq!(replayed, 76, "the recording's calls, every one answered");
+    assert_eq!(replayed, 80, "the recording's calls, every one answered");
     assert_eq!((answered, told), (21, 17), "the calls answered, and those a page was told of");
 }
