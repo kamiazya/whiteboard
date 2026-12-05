@@ -76,7 +76,7 @@ pub use canvas_edit::{
 pub use canvas_snapshot::{
     CanvasSnapshot, CanvasSnapshotAnswer, CanvasSnapshotInput, CanvasSnapshotOutput,
     SNAPSHOT_MAX_EDGES, SNAPSHOT_MAX_NODES, SNAPSHOT_TEXT_MAX_CHARS, Shown, SnapshotEdge,
-    SnapshotLine, SnapshotNode, SnapshotPending,
+    SnapshotLayout, SnapshotLine, SnapshotNode, SnapshotPending,
 };
 pub use document_get::{
     DocumentGet, DocumentGetAnswer, DocumentGetInput, DocumentGetOutput, FailedRead, Pending,

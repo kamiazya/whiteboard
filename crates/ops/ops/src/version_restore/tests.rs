@@ -56,6 +56,7 @@ impl<O: WriteObserver + MaybeSend + Sync> Ports for Fakes<O> {
     type Mint = SeqIdMint;
     type Notifier = RecordingNotifier;
     type Observer = O;
+    type Fonts = whiteboard_port_fakes::FixedFonts;
 
     fn records(&self) -> &MemoryRecordStore {
         &self.records
@@ -91,6 +92,10 @@ impl<O: WriteObserver + MaybeSend + Sync> Ports for Fakes<O> {
 
     fn observer(&self) -> &O {
         &self.observer
+    }
+
+    fn fonts(&self) -> &whiteboard_port_fakes::FixedFonts {
+        whiteboard_port_fakes::FixedFonts::none()
     }
 }
 

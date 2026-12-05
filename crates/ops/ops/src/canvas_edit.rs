@@ -11,8 +11,8 @@
 //! applied ([`propose`]): the difference it would make, beside the content.
 //!
 //! What is not answered yet is [`CanvasEditPending`]: a text node a measurer
-//! would size or judge (the measurement
-//! port is an open owner decision), a write the content
+//! would size or judge (over the faces `Ports::fonts` holds, not wired here
+//! yet), a write the content
 //! sync declines (one
 //! that changes more than one root of the document, whose order is an open
 //! owner decision), an answer spelling facets whose order only npm loro's

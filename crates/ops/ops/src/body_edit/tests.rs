@@ -40,6 +40,7 @@ impl Ports for Fakes {
     type Mint = SeqIdMint;
     type Notifier = RecordingNotifier;
     type Observer = RecordingObserver;
+    type Fonts = whiteboard_port_fakes::FixedFonts;
 
     fn records(&self) -> &MemoryRecordStore {
         &self.records
@@ -75,6 +76,10 @@ impl Ports for Fakes {
 
     fn observer(&self) -> &RecordingObserver {
         &self.observer
+    }
+
+    fn fonts(&self) -> &whiteboard_port_fakes::FixedFonts {
+        whiteboard_port_fakes::FixedFonts::none()
     }
 }
 

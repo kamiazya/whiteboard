@@ -14,6 +14,8 @@ import {
   calls,
   crowdedBatchesForTests,
   documentsForTests,
+  fencedOpsForTests,
+  measuredOpsForTests,
   wideOpsForTests,
 } from './canvas-snapshot.oracle-calls.js'
 
@@ -26,6 +28,9 @@ import {
  * record (`snapshot`, kept as `W`) holding a note, a board with every kind of
  * node dressed and plain, locked and not, with edges and lines in every
  * shape, an empty board, a board one past each of the snapshot's caps, one
+ * whose words fit their boxes in some of the vendored faces and not others
+ * (and one box too short for its word, which no tool writes),
+ * one holding a code fence, one
  * in a shape no tool writes any more, two whose facets hold several keys and
  * two whose own kind disagrees with their index row's, the registry rows that address it, the
  * caller's namespace, the handles a refusal may name, the ids of its
@@ -169,6 +174,8 @@ async function populate(call: Call): Promise<Record<string, string>> {
   }
   await edit(ids.board, boardLocksForTests)
   for (const batch of crowdedBatchesForTests()) await edit(ids.crowded, batch)
+  await edit(ids.measured, measuredOpsForTests)
+  await edit(ids.fenced, fencedOpsForTests)
   for (const [path, ops] of Object.entries(wideOpsForTests)) await edit(ids[path], ops)
   return ids
 }
@@ -197,6 +204,14 @@ function restate(copy: LoroDoc, documentId: string, kind: string): void {
   envelope.set('kind', kind)
 }
 
+/** What no tool writes: a node's box shorter than its text, which a layout finds `overflows`. */
+function squeeze(copy: LoroDoc, documentId: string, nodeId: string, height: number): void {
+  const nodes = hostOf(copy, documentId).get('nodes') as LoroMap | undefined
+  const node = nodes?.get(nodeId) as Record<string, unknown> | undefined
+  if (nodes === undefined || node === undefined) throw new Error(`${documentId} holds no ${nodeId}`)
+  nodes.set(nodeId, { ...node, height })
+}
+
 async function buildRecord(): Promise<Message> {
   const known = [SEGMENT]
   const deps = await freshDeps(known)
@@ -205,6 +220,7 @@ async function buildRecord(): Promise<Message> {
     retire(copy, ids.elderly ?? '')
     restate(copy, ids.turned ?? '', 'markdown')
     restate(copy, ids.relabelled ?? '', 'spatial')
+    squeeze(copy, ids.measured ?? '', 'squeezed', 30)
   })
   const record = await workspaceRecordCopy(W)
   const registry = (await deps.documentIndex.listWorkspaces()).filter(

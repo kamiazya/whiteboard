@@ -1,9 +1,10 @@
 /**
  * The calls `canvas-snapshot.oracle.test.ts` records, by what each one is
  * about: the boards the tool reads, the refusals it owns, the arguments the
- * SDK refuses, and the calls the Rust core leaves pending, last: a layout
- * pass, which needs a measurer and a code tokeniser no port carries yet, and
- * facets whose key order only npm loro's hash map knows.
+ * SDK refuses, the boards laid out, and the calls the Rust core leaves
+ * pending, last: a layout holding a fence, whose tokens the host's tokeniser
+ * answers and no port carries, and facets whose key order only npm loro's
+ * hash map knows.
  */
 
 type Message = Record<string, unknown>
@@ -25,6 +26,8 @@ export const documentsForTests: Message[] = [
   { op: 'document.create', path: 'wide', kind: 'spatial' },
   { op: 'document.create', path: 'wide-ink', kind: 'spatial' },
   { op: 'document.create', path: 'turned', kind: 'spatial' },
+  { op: 'document.create', path: 'measured', kind: 'spatial' },
+  { op: 'document.create', path: 'fenced', kind: 'spatial' },
   {
     op: 'document.create',
     path: 'relabelled',
@@ -124,6 +127,48 @@ export const boardOpsForTests: Message[] = [
       from: { kind: 'point', point: { x: 0, y: 0 } },
       to: { kind: 'point', point: { x: 10, y: 10 } },
     },
+  },
+]
+
+/** A text node of one unbreakable word in a box of one line's height, `width` wide, at `x`. */
+const word = (id: string, text: string, width: number, x: number): Message => ({
+  op: 'node.add',
+  node: { id, type: 'text', text, x, y: 0, width, height: 65 },
+})
+
+/**
+ * Words whose boxes fit them on one line in the vendored Roboto, each `width`
+ * short of what another measurer makes of the word (the constant-ratio
+ * estimate for the `i`s, the regular face for an italic, a bold or a bold
+ * italic run, the bold face for an italic one, the italic face for a bold
+ * italic one or a bold one: Roboto's slash is wider in Italic than in Bold),
+ * so a layout measured in the wrong face wraps it and finds it
+ * `overflows`.
+ */
+export const measuredOpsForTests: Message[] = [
+  word('narrow', 'iiiiiiiiiiii', 100, 0),
+  word('italic', '*WWWWWWWW*', 127, 200),
+  word('bold', '**mmmmmmmm**', 127, 400),
+  word('both', '***WWWWWWWW***', 125, 600),
+  word('slashes', '**//////////////**', 102, 800),
+  {
+    op: 'node.add',
+    node: {
+      id: 'squeezed',
+      type: 'text',
+      text: 'word '.repeat(8).trim(),
+      x: 1000,
+      y: 0,
+      width: 100,
+    },
+  },
+]
+
+/** A fence the default highlighter colours. */
+export const fencedOpsForTests: Message[] = [
+  {
+    op: 'node.add',
+    node: { id: 'code', type: 'text', text: '```js\nconst a = 1\n```', x: 0, y: 0 },
   },
 ]
 
@@ -259,9 +304,21 @@ function malformed(ids: Ids): Asked[] {
   ]
 }
 
+/** Boards laid out, their digest and the nodes too small for their content beside them. */
+function layouts(ids: Ids): Asked[] {
+  const of = (path: string): Message => ({ workspaceId: W, documentId: ids[path], layout: true })
+  return [
+    ['the board laid out', of('board')],
+    ['an empty board laid out', of('empty')],
+    ['a board past every cap laid out', of('crowded')],
+    ['a board measured in each face laid out', of('measured')],
+  ]
+}
+
 /**
- * What the Rust core leaves pending: a layout pass over a board it holds, and
- * facets whose order only npm loro's hash map knows.
+ * What the Rust core leaves pending: a layout over a fence, whose tokens the
+ * host's tokeniser answers, and facets whose order only npm loro's hash map
+ * knows.
  */
 function pending(ids: Ids): Asked[] {
   const of = (path: string, more: Message = {}): Message => ({
@@ -270,14 +327,12 @@ function pending(ids: Ids): Asked[] {
     ...more,
   })
   return [
-    ['the board laid out', of('board', { layout: true })],
-    ['an empty board laid out', of('empty', { layout: true })],
-    ['a board past every cap laid out', of('crowded', { layout: true })],
+    ['a board holding a fence laid out', of('fenced', { layout: true })],
     ['a facet payload of two keys', of('wide')],
     ['a facet bucket of two facets on a line', of('wide-ink')],
   ]
 }
 
 export function calls(ids: Ids): Asked[] {
-  return [...reads(ids), ...refusals(ids), ...malformed(ids), ...pending(ids)]
+  return [...reads(ids), ...refusals(ids), ...malformed(ids), ...layouts(ids), ...pending(ids)]
 }

@@ -1868,6 +1868,7 @@ dependencies = [
  "whiteboard-port-fakes",
  "whiteboard-ports",
  "whiteboard-reference-graph",
+ "whiteboard-scene",
  "whiteboard-search",
  "whiteboard-workspace-index",
 ]
