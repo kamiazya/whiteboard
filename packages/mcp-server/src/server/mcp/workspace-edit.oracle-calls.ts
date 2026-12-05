@@ -109,6 +109,38 @@ function boundCalls(ids: Ids): Asked[] {
       edit([{ op: 'document.create', path: 'x', kind: 'markdown', markdown: 1 }]),
     ],
     ['a create naming no kind', edit([{ op: 'document.create', path: 'x' }])],
+    ...lengthCalls(ids),
+  ]
+}
+
+/** Values of another type, held to the length bounds of the member they stand for. */
+function lengthCalls(ids: Ids): Asked[] {
+  const body = (markdown: unknown): Message => ({
+    op: 'document.set',
+    documentId: ids.beta,
+    markdown,
+  })
+  return [
+    ['an object with a long length for the ops', edit({ length: 201 })],
+    ['a long string for the ops', edit('o'.repeat(201))],
+    ['an object with a text length for the ops', edit({ length: '0' })],
+    ['an object with no length for a path', edit([move(ids.beta, { path: { length: 0 } })])],
+    ['an empty list for a path', edit([move(ids.beta, { path: [] })])],
+    ['an object with a long length for a path', edit([move(ids.beta, { path: { length: 1025 } })])],
+    [
+      'a long list for a create path',
+      edit([
+        { op: 'document.create', path: Array.from({ length: 1025 }, () => 'p'), kind: 'spatial' },
+      ]),
+    ],
+    ['an object with a long length for a body', edit([body({ length: 262145 })])],
+    ['an object with a length for a body', edit([body({ length: 0 })])],
+    ['an object with no length for an actor', edit([folder('shelf')], { actor: { length: 0 } })],
+    [
+      'a long list for an actor',
+      edit([folder('shelf')], { actor: Array.from({ length: 257 }, () => 'a') }),
+    ],
+    ['an empty list for a folder name', edit([folder('shelf', [] as unknown as string)])],
   ]
 }
 

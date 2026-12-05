@@ -607,6 +607,14 @@ function invalidCalls(ids: Ids, v: Ids): Asked[] {
     restore('an empty array for the version id', { ...base, versionId: [] }),
     restore('a number for the version id', { ...base, versionId: 7 }),
     restore('a lowercase document id', { ...base, documentId: ids.plan?.toLowerCase() }),
+    restore('a version id of an object of length zero', { ...base, versionId: { length: 0 } }),
+    restore('a version id of an object of a long length', { ...base, versionId: { length: 257 } }),
+    restore('a version id whose length is a text', { ...base, versionId: { length: '0' } }),
+    restore('a target path of an object of a long length', {
+      ...base,
+      targetPath: { length: 1025 },
+    }),
+    restore('a target path of an object of length zero', { ...base, targetPath: { length: 0 } }),
   ]
 }
 

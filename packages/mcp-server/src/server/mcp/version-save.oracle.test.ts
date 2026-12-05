@@ -365,6 +365,27 @@ function wrongValueCalls(ids: Record<string, string>): Asked[] {
       auto: true,
     }),
     save('every field wrong', { workspaceId: 1, documentIds: null, label: [], extra: true }),
+    ...lengthCalls(ids),
+  ]
+}
+
+/** Arguments the SDK refuses before the tool runs: values of another type, held to a length. */
+function lengthCalls(ids: Record<string, string>): Asked[] {
+  const plan = { workspaceId: W, documentIds: [ids.plan] }
+  return [
+    save('an object of length zero for the list', {
+      ...plan,
+      documentIds: { length: 0 },
+      label: 'x',
+    }),
+    save('an object with a long length for the list', {
+      ...plan,
+      documentIds: { length: 51 },
+      label: 'x',
+    }),
+    save('an object of length zero for the label', { ...plan, label: { length: 0 } }),
+    save('an object with a long length for the label', { ...plan, label: { length: 201 } }),
+    save('a long list for the label', { ...plan, label: Array.from({ length: 201 }, () => 'l') }),
   ]
 }
 

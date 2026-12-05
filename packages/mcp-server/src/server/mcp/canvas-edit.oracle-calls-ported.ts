@@ -30,6 +30,17 @@ function sdkRefusals1(ids: Ids, _crowded: Ids): Asked[] {
     ['ops that are a text past a call', board([tidy], { ops: 'x'.repeat(201) })],
     ['ops that are true', board([tidy], { ops: true })],
     ['more ops than a call takes', board(Array.from({ length: 201 }, () => tidy))],
+    ['ops that are an object of length zero', board([tidy], { ops: { length: 0 } })],
+    ['ops that are an object with a long length', board([tidy], { ops: { length: 201 } })],
+    ['ops whose length is a text', board([tidy], { ops: { length: '0' } })],
+    [
+      'more ops than a call takes, none an object',
+      board([tidy], { ops: Array.from({ length: 201 }, () => 'tidy') }),
+    ],
+    [
+      'more ops than a call takes, each with a stray key',
+      board(Array.from({ length: 201 }, () => ({ op: 'tidy', stray: 1 }))),
+    ],
   ]
 }
 
