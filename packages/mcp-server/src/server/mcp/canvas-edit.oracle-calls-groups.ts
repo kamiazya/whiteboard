@@ -288,7 +288,7 @@ function placements4(ids: Ids, _crowded: Ids): Asked[] {
   ]
 }
 
-/** Groups at the cursor that are locked, and whose placement is refused (5). */
+/** Groups at the cursor a batch locks or removes, and the placements refused for it (5). */
 function placements5(ids: Ids, _crowded: Ids): Asked[] {
   const board = on(ids, 'empty')
   const held = (): Message[] => [
@@ -306,6 +306,18 @@ function placements5(ids: Ids, _crowded: Ids): Asked[] {
         ...held(),
         fileAt('lr', 5000, 5000),
         { op: 'region.set', within: 'lg', nodes: ['lr'] },
+      ]),
+    ],
+    [
+      'a group removed and added again at a position, a member placed before it',
+      board([
+        { op: 'node.add', node: { id: 'rg', type: 'group' } },
+        { op: 'node.remove', id: 'rg' },
+        {
+          op: 'node.add',
+          node: { id: 'rg', type: 'group', x: 1000, y: 1000, width: 300, height: 300 },
+        },
+        fileAt('rf', 0, 0, 'rg'),
       ]),
     ],
   ]

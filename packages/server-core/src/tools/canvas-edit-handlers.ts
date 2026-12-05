@@ -390,6 +390,7 @@ function dropOmittedMembers(
   for (const node of dropped) {
     ctx.s.touchedNodes.add(node.id)
     ctx.s.nodeLocks.delete(node.id)
+    ctx.s.placedByCursor.delete(node.id)
   }
   ctx.s.nodes = ctx.s.nodes.filter((node) => !droppedIds.has(node.id))
   return droppedIds
@@ -561,6 +562,9 @@ const CANVAS_EDIT_HANDLERS: {
     ctx.s.nodes = ctx.s.nodes.filter((node) => !ids.has(node.id))
     for (const id of ids) {
       ctx.s.nodeLocks.delete(id)
+      // Cursor placement belongs to the node instance that was placed; a
+      // node added later under the same id was not.
+      ctx.s.placedByCursor.delete(id)
       ctx.s.touchedNodes.add(id)
     }
     return

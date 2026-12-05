@@ -791,4 +791,39 @@ describe('wb_canvas_edit — region.set', () => {
       }),
     ).rejects.toThrow(/"g" is locked/)
   })
+
+  test('a group removed and added again is no longer cursor-placed, so a member before its top-left is refused', async () => {
+    const store = new FakeDocumentStore()
+    await seedCanvas(store, EMPTY)
+    const tool = createCanvasEditTool(makeDeps(store))
+
+    await expect(
+      tool.execute({
+        workspaceId: WORKSPACE_ID,
+        documentId: DOCUMENT_ID,
+        mode: 'apply',
+        ops: [
+          { op: 'node.add', node: { id: 'g', type: 'group', label: 'First' } },
+          { op: 'node.remove', id: 'g' },
+          {
+            op: 'node.add',
+            node: {
+              id: 'g',
+              type: 'group',
+              label: 'Second',
+              x: 1000,
+              y: 1000,
+              width: 300,
+              height: 300,
+            },
+          },
+          {
+            op: 'node.add',
+            within: 'g',
+            node: { type: 'file', id: 'a', file: 'a.md', x: 0, y: 0, width: 50, height: 50 },
+          },
+        ],
+      }),
+    ).rejects.toThrow(/would not be inside "g"/)
+  })
 })

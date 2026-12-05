@@ -202,3 +202,73 @@ fn a_bucket_is_wide_when_it_holds_several_facets_or_a_payload_of_several_keys() 
     canvas.lines = Some(vec![CanvasLine { facets: wide, ..ink(0) }]);
     assert!(super::holds_wide_facets(&canvas), "a line's");
 }
+
+fn add(draft: NodeDraft, within: Option<&str>) -> CanvasOp {
+    CanvasOp::NodeAdd { node: draft, within: within.map(str::to_owned), stencil: None }
+}
+
+fn cursor_group(id: &str) -> NodeDraft {
+    NodeDraft { id: Some(id.to_owned()), x: None, y: None, ..group_draft() }
+}
+
+fn run(board: &mut Board, ops: &[CanvasOp]) -> Result<(), String> {
+    let vocabulary = Vocabulary::new();
+    ops.iter()
+        .enumerate()
+        .try_for_each(|(at, op)| apply(board, &vocabulary, op, at))
+        .map_err(|halt| refusal(&halt))
+}
+
+#[test]
+fn a_group_added_again_after_it_was_removed_is_not_cursor_placed() {
+    let mut board = Board::new(&SpatialCanvas::default(), &[], &[]);
+    let chosen = NodeDraft {
+        id: Some("g".to_owned()),
+        x: Some(1000.0),
+        y: Some(1000.0),
+        width: Some(300.0),
+        height: Some(300.0),
+        ..group_draft()
+    };
+    let member = NodeDraft {
+        id: Some("a".to_owned()),
+        kind: DraftKind::File { file: "a.md".into(), subpath: None },
+        x: Some(0.0),
+        y: Some(0.0),
+        width: Some(50.0),
+        height: Some(50.0),
+        ..group_draft()
+    };
+    let refused = run(
+        &mut board,
+        &[
+            add(cursor_group("g"), None),
+            CanvasOp::NodeRemove(Target::Id("g".into())),
+            add(chosen, None),
+            add(member, Some("g")),
+        ],
+    );
+    let said = refused.expect_err("a member before the top-left of a group the caller placed");
+    assert!(said.contains("would not be inside \"g\""), "{said}");
+}
+
+#[test]
+fn a_region_that_drops_a_cursor_placed_group_forgets_where_the_cursor_put_it() {
+    let group = |id: &str, side: f64| SpatialNode {
+        id: id.to_owned(),
+        x: 100.0,
+        y: 100.0,
+        width: side,
+        height: side,
+        ..SpatialNode::default()
+    };
+    let outer = SpatialNode { x: 0.0, y: 0.0, ..group("outer", 1000.0) };
+    let loaded =
+        SpatialCanvas { nodes: vec![outer, group("inner", 50.0)], ..SpatialCanvas::default() };
+    let mut board = Board::new(&loaded, &[], &[]);
+    board.placed_by_cursor.insert("inner".to_owned(), super::board::Unplaced::default());
+    let set = CanvasOp::RegionSet { within: "outer".to_owned(), nodes: Vec::new(), edges: None };
+    assert_eq!(run(&mut board, &[set]), Ok(()));
+    assert!(board.node_at("inner").is_none(), "the region dropped the group");
+    assert!(board.placed_by_cursor.is_empty(), "{:?}", board.placed_by_cursor);
+}

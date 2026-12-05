@@ -163,6 +163,7 @@ pub(super) fn set(board: &mut Board, region: &Region<'_>) -> Step {
     for id in &dropped {
         board.touched_nodes.insert(id.clone());
         board.node_locks.remove(id);
+        board.placed_by_cursor.remove(id);
     }
     board.nodes.retain(|node| !dropped.contains(&node.id));
     bring_in(board, &group, region.nodes, &in_scope)?;
