@@ -648,3 +648,26 @@ describe('every workflow that builds the web app restores the core wasm first', 
     )
   })
 })
+
+// The nightly fuzzes every registry target back to back. A fixed time per
+// target grows the run with every target added until the job's timeout
+// cancels it, and a cancelled run saves no corpus and reports no finding:
+// it reads as "cancelled", not as red. So the run is given one budget that
+// the script divides between the targets, and the budget leaves the job room
+// for what follows the fuzzing. Measured with 11 targets: build 1 min,
+// corpus minimisation 5 min, coverage 2 min.
+describe('the nightly fuzz run fits its timeout whatever the target count', () => {
+  const job = nightly.jobs.fuzz as Job & { 'timeout-minutes'?: number }
+  const env = job.env ?? {}
+
+  it('sets one budget for every target rather than a time per target', () => {
+    expect(Object.keys(env)).not.toContain('RUST_FUZZ_SECONDS')
+    expect(Number(env.RUST_FUZZ_BUDGET_SECONDS)).toBeGreaterThan(0)
+    expect(read('tools/checks/src/rust-fuzz.mjs')).toContain('process.env.RUST_FUZZ_BUDGET_SECONDS')
+  })
+
+  it('leaves 30 minutes of the timeout for setup, minimisation and coverage', () => {
+    const budgetMinutes = Number(env.RUST_FUZZ_BUDGET_SECONDS) / 60
+    expect(budgetMinutes + 30).toBeLessThanOrEqual(Number(job['timeout-minutes']))
+  })
+})
