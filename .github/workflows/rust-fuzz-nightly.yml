@@ -40,7 +40,11 @@ jobs:
       contents: read
     env:
       CARGO_TERM_COLOR: always
-      RUST_FUZZ_SECONDS: '600'
+      # One total for every target, divided by rust-fuzz.mjs: a time per
+      # target grew the run past the timeout as targets were added, and a
+      # cancelled run saves no corpus. 80 min leaves 40 for the build, the
+      # corpus minimisation and the coverage report.
+      RUST_FUZZ_BUDGET_SECONDS: '4800'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

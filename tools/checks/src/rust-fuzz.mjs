@@ -4,7 +4,8 @@
 //
 //   pr       the targets whose entry the change can reach, ~30 s each
 //            (RUST_FUZZ_SECONDS), no sanitizer, debug assertions on.
-//   nightly  every target, 600 s each by default, under AddressSanitizer
+//   nightly  every target, 600 s each by default (or RUST_FUZZ_BUDGET_SECONDS
+//            divided between them), under AddressSanitizer
 //            with cargo-fuzz's `--careful` std (debug assertions and the
 //            extra UB checks rustc has — Rust has no UBSan of its own; the
 //            C/C++ a dependency builds would take `-fsanitize=undefined`
@@ -189,7 +190,19 @@ if (targets.length === 0) {
   process.exit(0)
 }
 
-const seconds = Number(process.env.RUST_FUZZ_SECONDS ?? (mode === 'pr' ? 30 : 600))
+// RUST_FUZZ_BUDGET_SECONDS is a total for the run, divided between the
+// selected targets, so a scheduled job with a timeout keeps fitting it as
+// targets are added. RUST_FUZZ_SECONDS, a time per target, wins when set.
+const budget = Number(process.env.RUST_FUZZ_BUDGET_SECONDS ?? 0)
+const seconds =
+  process.env.RUST_FUZZ_SECONDS !== undefined
+    ? Number(process.env.RUST_FUZZ_SECONDS)
+    : budget > 0
+      ? Math.max(1, Math.floor(budget / targets.length))
+      : mode === 'pr'
+        ? 30
+        : 600
+process.stdout.write(`rust:fuzz: ${seconds} s per target\n`)
 const build = mode === 'pr' ? ['-a', '-s', 'none'] : ['-a', '-s', 'address', '--careful']
 const findings = []
 const report = []
