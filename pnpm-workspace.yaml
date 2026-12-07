@@ -78,12 +78,7 @@ minimumReleaseAge: 10080
 # `minimum-release-age-exclude.test.ts` fails once that day arrives, because a
 # hole nobody closes is a hole in the supply-chain hardening above. Empty is
 # the healthy state: every locked version has aged past the window.
-minimumReleaseAgeExclude:
-  # GHSA-ghv9-86vm-4v8m (critical) is cleared only by cross-spawn releases
-  # published 2026-11-28/29; 7.1.2 is the newest 7.x (7.1.1/7.1.2 harden the
-  # same batch-file escaping 7.1.0 fixed). Exact version, so no other release
-  # skips the window. prune on or after 2026-12-07
-  - cross-spawn@7.1.2
+minimumReleaseAgeExclude: []
 minimumReleaseAgeIgnoreMissingTime: false
 minimumReleaseAgeStrict: true
 
