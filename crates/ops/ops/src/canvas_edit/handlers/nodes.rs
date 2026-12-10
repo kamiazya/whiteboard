@@ -279,6 +279,9 @@ pub(super) fn remove(board: &mut Board, target: &Target) -> Step {
     board.nodes.retain(|node| !on(&node.id));
     for id in ids {
         board.node_locks.remove(&id);
+        // Cursor placement belongs to the node instance that was placed; a
+        // node added later under the same id was not.
+        board.placed_by_cursor.remove(&id);
         board.touched_nodes.insert(id);
     }
     Ok(())

@@ -385,13 +385,52 @@ export class CanvasEditSession {
       height: r.height + 2 * PLACEMENT_GUTTER_PX,
     }))
     const covered = boundsOf(holding ? [...around, group] : around) ?? group
-    const box = {
-      x: covered.x,
-      y: covered.y,
-      width: Math.max(given.width ?? 0, covered.width),
-      height: Math.max(given.height ?? 0, covered.height),
+    // A locked box its members already fit inside is kept as it stands:
+    // recomputing it from its edges can move a width by a rounding ulp.
+    const keeps =
+      holding && this.nodeLocks.has(group.id) && around.every((rect) => frameHolds(group, rect))
+    const box = keeps
+      ? { x: group.x, y: group.y, width: group.width, height: group.height }
+      : {
+          x: covered.x,
+          y: covered.y,
+          width: Math.max(given.width ?? 0, covered.width),
+          height: Math.max(given.height ?? 0, covered.height),
+        }
+    this.refuseIfWalled(index, opName, group, new Set(rects.map((r) => r.id)), box, given)
+    const placed = { ...group, ...box }
+    // A locked group keeps its box, as it does when growth would reach it.
+    const reshaped =
+      box.x !== group.x ||
+      box.y !== group.y ||
+      box.width !== group.width ||
+      box.height !== group.height
+    if (reshaped && this.nodeLocks.has(group.id)) {
+      fail(
+        index,
+        opName,
+        `"${group.id}" is locked and placing it around its members would reshape it to ${box.width}x${box.height}; unlock it, or keep each node inside it`,
+      )
     }
-    const members = new Set(rects.map((r) => r.id))
+    this.nodes = this.nodes.map((node) => (node.id === group.id ? placed : node))
+    this.touchedNodes.add(group.id)
+    this.geometry.set(group.id, { id: group.id, ...box })
+    this.placedByCursor.set(group.id, { ...given, placed: true })
+    return placed
+  }
+
+  private refuseIfWalled(
+    index: number,
+    opName: string,
+    group: SpatialNode,
+    members: ReadonlySet<string>,
+    box: Rect,
+    given: { placed?: true },
+  ): void {
+    // What a placed group already encloses is its own to hold; the box of
+    // one still at the cursor covers whatever happened to be there, so a
+    // node in it is a bystander like any other.
+    //
     // Another group this batch put at the cursor, still holding
     // nothing, is not a wall: it follows its own members when they
     // come, and until then the cursor's spot is nobody's choice.
@@ -401,7 +440,7 @@ export class CanvasEditSession {
       (node) =>
         node.id !== group.id &&
         !members.has(node.id) &&
-        !this.enclosedBy(group)(node) &&
+        !(given.placed === true && this.enclosedBy(group)(node)) &&
         !unsettled(node) &&
         overlaps(node, box) &&
         !(isFrame(node) && this.enclosedBy(node)({ ...group, ...box })),
@@ -413,12 +452,6 @@ export class CanvasEditSession {
         `"${group.id}" placed around its members would reach "${wall.id}"; move "${wall.id}", or give "${group.id}" a position and size`,
       )
     }
-    const placed = { ...group, ...box }
-    this.nodes = this.nodes.map((node) => (node.id === group.id ? placed : node))
-    this.touchedNodes.add(group.id)
-    this.geometry.set(group.id, { id: group.id, ...box })
-    this.placedByCursor.set(group.id, { ...given, placed: true })
-    return placed
   }
 
   /** The node ids one target selects, in canvas order; never empty. */

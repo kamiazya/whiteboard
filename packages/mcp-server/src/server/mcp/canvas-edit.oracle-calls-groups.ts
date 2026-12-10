@@ -288,6 +288,56 @@ function placements4(ids: Ids, _crowded: Ids): Asked[] {
   ]
 }
 
+/** Groups at the cursor a batch locks or removes, and the placements refused for it (5). */
+function placements5(ids: Ids, _crowded: Ids): Asked[] {
+  const board = on(ids, 'empty')
+  const held = (): Message[] => [
+    { op: 'node.add', node: { id: 'lg', type: 'group' } },
+    { op: 'node.lock', id: 'lg', locked: true },
+  ]
+  return [
+    [
+      'a positioned node within a locked group at the cursor',
+      board([...held(), fileAt('lf', 5000, 5000, 'lg')]),
+    ],
+    [
+      'a region around the members of a locked group at the cursor',
+      board([
+        ...held(),
+        fileAt('lr', 5000, 5000),
+        { op: 'region.set', within: 'lg', nodes: ['lr'] },
+      ]),
+    ],
+    [
+      'a group removed and added again at a position, a member placed before it',
+      board([
+        { op: 'node.add', node: { id: 'rg', type: 'group' } },
+        { op: 'node.remove', id: 'rg' },
+        {
+          op: 'node.add',
+          node: { id: 'rg', type: 'group', x: 1000, y: 1000, width: 300, height: 300 },
+        },
+        fileAt('rf', 0, 0, 'rg'),
+      ]),
+    ],
+    [
+      'a region around one of two nodes a cursor group already covered',
+      board([
+        { op: 'node.add', node: { id: 'wg2', type: 'group', width: 200, height: 200 } },
+        {
+          op: 'node.add',
+          node: { id: 'wa', type: 'file', file: 'wa.md', x: 100, y: 100, width: 50, height: 50 },
+        },
+        {
+          op: 'node.add',
+          node: { id: 'wb', type: 'file', file: 'wb.md', x: 80, y: 80, width: 10, height: 10 },
+        },
+        { op: 'region.set', within: 'wg2', nodes: ['wa'] },
+      ]),
+    ],
+  ]
+}
+
 /** Every proposal and placement call, in the order they land. */
 export function groupCalls(ids: Ids, crowded: Ids): Asked[] {
   return [
@@ -298,5 +348,6 @@ export function groupCalls(ids: Ids, crowded: Ids): Asked[] {
     ...placements2(ids, crowded),
     ...placements3(ids, crowded),
     ...placements4(ids, crowded),
+    ...placements5(ids, crowded),
   ]
 }
