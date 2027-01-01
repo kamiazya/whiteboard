@@ -184,7 +184,7 @@ jobs:
       # sonar.host.url or the API base URL cannot redirect it. The organization
       # and project key are pinned beside them and held equal to the file's by
       # workflow-credentials.test.ts.
-      - uses: SonarSource/sonarqube-scan-action@ba9859eae8dd6bd29e412f25ddbbef3d032000f4 # v8.2.2
+      - uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079 # v9.0.0
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         with:
