@@ -1144,7 +1144,7 @@ jobs:
       # Prebuilt binaries at the versions the scripts name; `fallback: none`
       # so a version the action cannot provide fails here instead of quietly
       # building from source or installing another one.
-      - uses: taiki-e/install-action@c509219cf42fba86913069efd0ade2458c59337b # v2.90.1
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         if: steps.scope.outputs.run == 'true'
         with:
           tool: cargo-deny@0.20.2,wasm-bindgen@0.2.130,cargo-auditable@0.7.7,cargo-about@0.9.3,cargo-llvm-cov@0.9.1
@@ -1259,7 +1259,7 @@ jobs:
 
       # wasm-bindgen-test-runner, the wasm32 runner .cargo/config.toml names,
       # at the version Cargo.toml pins; `fallback: none` as in `rust`.
-      - uses: taiki-e/install-action@c509219cf42fba86913069efd0ade2458c59337b # v2.90.1
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         if: steps.scope.outputs.run == 'true'
         with:
           tool: wasm-bindgen@0.2.130
