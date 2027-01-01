@@ -226,7 +226,7 @@ jobs:
         run: node ../../tools/checks/src/verify-pack-contents.mjs
 
       - name: Upload npm SBOM artifact
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: npm-sbom-${{ github.run_id }}
           path: packages/mcp-server/_artifacts/npm-sbom.cdx.json
@@ -258,7 +258,7 @@ jobs:
         run: pnpm audit:published --tarball "$TARBALL"
 
       - name: Upload the tarball for publish-mcp
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: npm-tarball-${{ github.run_id }}
           path: ${{ runner.temp }}/npm-tarball/${{ steps.pack.outputs.tarball }}
@@ -392,7 +392,7 @@ jobs:
         run: echo "sha256=$(sha256sum "$RUNNER_TEMP/docker-image/image.tar" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
       - name: Upload the image archive for docker-publish-sign
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: docker-image-${{ github.run_id }}
           path: ${{ runner.temp }}/docker-image/image.tar
@@ -573,7 +573,7 @@ jobs:
           echo "sha256=$(sha256sum "$RUNNER_TEMP/web-site/site.tar" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
       - name: Upload the site for deploy-web
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: web-site-${{ github.run_id }}
           path: ${{ runner.temp }}/web-site/site.tar
