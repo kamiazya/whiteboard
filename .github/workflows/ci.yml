@@ -397,7 +397,7 @@ jobs:
 
       - name: Upload browser traces of failed tests
         if: failure()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: browser-traces-test-browser-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
           path: |
@@ -588,7 +588,7 @@ jobs:
       # there is to read.
       - name: Upload browser traces of failed tests
         if: failure() && matrix.leg == 'browser'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: browser-traces-stress-changed-tests-attempt-${{ github.run_attempt }}
           path: |
@@ -811,7 +811,7 @@ jobs:
         run: pnpm publish:dry-run:npm
 
       - name: Upload npm dry-run artifacts
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: npm-tarball-dry-run-${{ github.run_id }}
           path: packages/mcp-server/tmp/publish-dry-run/
@@ -1027,7 +1027,7 @@ jobs:
 
       - name: Upload docker dry-run metadata
         if: steps.detect.outputs.docker == 'true'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: docker-image-dry-run-${{ github.run_id }}
           path: packages/mcp-server/tmp/publish-dry-run/docker-image-metadata.json
@@ -1357,7 +1357,7 @@ jobs:
 
       - name: Upload fuzz findings
         if: failure() && steps.scope.outputs.run == 'true'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rust-fuzz-pr-findings
           path: |
@@ -1514,7 +1514,7 @@ jobs:
 
       - name: Upload the mutants report
         if: failure() && steps.scope.outputs.run == 'true'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rust-mutants-${{ matrix.key }}
           path: mutants.out

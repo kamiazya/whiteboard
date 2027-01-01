@@ -57,7 +57,7 @@ jobs:
           tar -C apps/web/dist -cf "$RUNNER_TEMP/web-site/site.tar" .
           echo "sha256=$(sha256sum "$RUNNER_TEMP/web-site/site.tar" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Upload the site for deploy-latest
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: web-site-${{ github.run_id }}
           path: ${{ runner.temp }}/web-site/site.tar
